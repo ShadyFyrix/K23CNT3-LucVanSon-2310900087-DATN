@@ -10,7 +10,7 @@
 export const uiTheme = {
   // ── 1. KHUNG CHỨA TRANG (PAGE WRAPPER) ──
   page: {
-    container: "space-y-6 font-sans pb-12 animate-in fade-in duration-300",
+    container: "space-y-6 font-sans pb-12",
     header: "flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800",
     title: "text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center space-x-3",
     subtitle: "text-xs text-slate-500 dark:text-slate-400 mt-1",
@@ -22,7 +22,7 @@ export const uiTheme = {
     // Banner lớn (Dashboard, Bản tin doanh nghiệp, Ngân hàng đề thi)
     // Sáng: Gradient Xanh dương - Indigo hoàng gia sang trọng
     // Tối: Gradient Slate sâu - Xanh thẫm huyền bí
-    hero: "relative overflow-hidden rounded-3xl bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-800 dark:from-slate-950 dark:via-[#0c1222] dark:to-slate-900 text-white p-6 lg:p-8 border border-blue-500/20 dark:border-slate-800 shadow-xl",
+    hero: "relative overflow-hidden rounded-2xl bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-800 dark:from-slate-950 dark:via-[var(--color-paper-2)] dark:to-slate-900 text-white p-6 lg:p-8 border border-blue-500/20 dark:border-slate-800 shadow-xl",
     
     // Banner trung bình (Thông báo ghim, chỉ dẫn)
     accent: "relative overflow-hidden rounded-2xl bg-gradient-to-r from-teal-600 via-cyan-600 to-teal-700 dark:from-slate-900 dark:via-teal-950 dark:to-slate-900 text-white p-5 border border-teal-500/20 dark:border-slate-800 shadow-md",
@@ -61,15 +61,15 @@ export const uiTheme = {
 
   // ── 6. NÚT BẤM (BUTTONS) ──
   btn: {
-    primary: "px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl text-xs shadow-md shadow-blue-600/20 transition active:scale-95 flex items-center justify-center space-x-2 cursor-pointer",
-    success: "px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs shadow-md shadow-emerald-600/20 transition active:scale-95 flex items-center justify-center space-x-2 cursor-pointer",
+    primary: "px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl text-xs shadow-md transition active:scale-95 flex items-center justify-center space-x-2 cursor-pointer",
+    success: "px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs shadow-md transition active:scale-95 flex items-center justify-center space-x-2 cursor-pointer",
     secondary: "px-4 py-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold transition active:scale-95 cursor-pointer shadow-xs",
-    danger: "px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs shadow-md shadow-rose-600/20 transition active:scale-95 flex items-center justify-center space-x-1.5 cursor-pointer",
+    danger: "px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl text-xs shadow-md transition active:scale-95 flex items-center justify-center space-x-1.5 cursor-pointer",
   },
 
   // ── 7. TABS ĐIỀU HƯỚNG (NAV TABS) ──
   tab: {
-    active: "bg-blue-600 text-white font-bold shadow-md shadow-blue-600/20 rounded-lg px-3 py-1.5 text-xs transition",
+    active: "bg-blue-600 text-white font-bold shadow-md rounded-lg px-3 py-1.5 text-xs transition",
     inactive: "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-lg px-3 py-1.5 text-xs transition font-medium",
   },
 
@@ -84,6 +84,6 @@ export const uiTheme = {
   // ── 9. MODAL CỬA SỔ PHỤ (POPUP MODALS) ──
   modal: {
     backdrop: "fixed inset-0 z-50 bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto",
-    container: "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-4xl w-full p-6 md:p-8 shadow-2xl animate-in zoom-in-95 my-8 relative text-slate-900 dark:text-white",
+    container: "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-4xl w-full p-6 md:p-8 shadow-2xl my-8 relative text-slate-900 dark:text-white",
   }
 };

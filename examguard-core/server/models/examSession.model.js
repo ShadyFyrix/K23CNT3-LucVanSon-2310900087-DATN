@@ -43,8 +43,38 @@ const ExamSessionSchema = new mongoose.Schema({
   },
   examType: { 
     type: String, 
-    enum: ['LAB_PC', 'BYOD_LAPTOP', 'ONLINE_QUIZ'], 
+    enum: ['LAB_PC', 'BYOD_LAPTOP', 'ONLINE_EXAM', 'ONLINE_QUIZ'], 
     default: 'ONLINE_QUIZ' 
+  },
+  proctorConfig: {
+    enableFaceCheckIn: { type: Boolean, default: true },
+    enableContinuousFaceVerify: { type: Boolean, default: true },
+    enableHeadPoseTracking: { type: Boolean, default: true },
+    enableFaceOcclusionCheck: { type: Boolean, default: true },
+    enableEyeGazeTracking: { type: Boolean, default: true },
+    enableLivenessCheck: { type: Boolean, default: true },
+    livenessMode: { type: String, enum: ['ONNX_MINIFASNET', 'OPENCV_MULTICUE', 'OFF'], default: 'OPENCV_MULTICUE' },
+    enableYoloForWebcam: { type: Boolean, default: false },
+    enableCctvSurveillance: { type: Boolean, default: true },
+    enableStaffWhitelist: { type: Boolean, default: true },
+    enableMultipleFacesFilter: { type: Boolean, default: true },
+    enableAntiCheatBrowser: { type: Boolean, default: true },
+    allowInternalCopyPaste: { type: Boolean, default: true },
+    enableWindowBlurCheck: { type: Boolean, default: true },
+    enableEarlyEntryLimit: { type: Boolean, default: true },
+    earlyCheckInMinutes: { type: Number, default: 30 },
+    enableLateLock15m: { type: Boolean, default: true },
+    lateLockMinutes: { type: Number, default: 15 },
+    webcamCaptureFps: { type: Number, default: 15 },
+    proctorLiveFeedFps: { type: Number, default: 2 },
+    cctvAiTargetFps: { type: Number, default: 3 },
+    maxCheckInAttempts: { type: Number, default: 3 },
+    consecutiveNoFaceLimit: { type: Number, default: 3 },
+    consecutiveImpersonationLimit: { type: Number, default: 2 },
+    consecutivePoseLimit: { type: Number, default: 2 },
+    consecutiveGazeLimit: { type: Number, default: 2 },
+    consecutiveOccludedLimit: { type: Number, default: 2 },
+    consecutiveSpoofLimit: { type: Number, default: 2 }
   },
   status: { 
     type: String, 
@@ -112,12 +142,12 @@ const ExamSessionSchema = new mongoose.Schema({
   gameRules: {
     scoringType: { 
       type: String, 
-      enum: ['CLASSIC', 'SPEED_BONUS', 'STREAK_MULTIPLIER'], 
+      enum: ['CLASSIC', 'STANDARD', 'SPEED_BONUS', 'STREAK_MULTIPLIER'], 
       default: 'SPEED_BONUS' 
     },
     timerType: { 
       type: String, 
-      enum: ['PER_EXAM_TIMER', 'PER_QUESTION_TIMER'], 
+      enum: ['PER_EXAM_TIMER', 'PER_QUESTION_TIMER', 'MANUAL_HOST'], 
       default: 'PER_QUESTION_TIMER' 
     },
     secondsPerQuestion: { 
@@ -147,5 +177,8 @@ const ExamSessionSchema = new mongoose.Schema({
     }
   }
 }, { timestamps: true });
+
+ExamSessionSchema.index({ room: 1, startTime: 1, endTime: 1, status: 1 });
+ExamSessionSchema.index({ startTime: 1, endTime: 1, status: 1 });
 
 module.exports = mongoose.model('ExamSession', ExamSessionSchema);

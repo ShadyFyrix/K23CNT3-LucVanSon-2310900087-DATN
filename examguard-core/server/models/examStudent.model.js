@@ -39,12 +39,52 @@ const ExamStudentSchema = new mongoose.Schema({
   },
   status: { 
     type: String, 
-    enum: ['ASSIGNED', 'CHECKED_IN', 'IN_EXAM', 'SUBMITTED', 'SUSPENDED', 'ABSENT'], 
+    enum: ['ASSIGNED', 'CHECKED_IN', 'IN_EXAM', 'SUSPICIOUS', 'SUBMITTED', 'COMPLETED', 'SUSPENDED', 'ABSENT'], 
     default: 'ASSIGNED' 
   },
   checkinAt: { type: Date },
   checkinFaceSimilarity: { type: Number },
   checkinPhoto: { type: String },
+
+  // Check-in 1:1 Lock & Force Check-in đặc cách
+  checkInAttemptCount: { type: Number, default: 0 },
+  isCheckInLocked: { type: Boolean, default: false },
+  checkInLockReason: { type: String, default: '' },
+  deviceSessionId: { type: String, default: '' },
+  forceCheckIn: {
+    isForced: { type: Boolean, default: false },
+    reason: { type: String, default: '' },
+    reasonCategory: {
+      type: String,
+      enum: ['NONE', 'NO_KYC', 'CAMERA_ERROR', 'LIGHTING_FAIL', 'TWIN_AMBIGUITY', 'MEDICAL_BANDAGE', 'OTHER'],
+      default: 'NONE'
+    },
+    approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    approvedAt: { type: Date }
+  },
+  biometricMonitorMode: {
+    type: String,
+    enum: ['KYC_1_TO_1', 'SESSION_ANCHOR_1_TO_1', 'POSE_AND_BROWSER_ONLY', 'MANUAL_PROCTOR_ONLY'],
+    default: 'KYC_1_TO_1'
+  },
+  sessionAnchorEmbedding: [{ type: Number }],
+
+  // Bộ đếm liên tiếp chống báo giả & kỷ luật quy chế
+  consecutiveNoFaceCount: { type: Number, default: 0 },
+  consecutiveImpersonationCount: { type: Number, default: 0 },
+  consecutiveOccludedCount: { type: Number, default: 0 },
+  consecutivePoseCount: { type: Number, default: 0 },
+  consecutiveGazeCount: { type: Number, default: 0 },
+  consecutiveSpoofCount: { type: Number, default: 0 },
+  pendingMultiFaceSince: { type: Date, default: null },
+  disciplinePenalty: {
+    type: String,
+    enum: ['NONE', 'REPRIMAND_25', 'WARNING_50', 'SUSPENSION_0'],
+    default: 'NONE'
+  },
+  disciplineReason: { type: String, default: '' },
+  disciplineBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  disciplineAt: { type: Date, default: null },
   
   trustScore: { 
     type: Number, 

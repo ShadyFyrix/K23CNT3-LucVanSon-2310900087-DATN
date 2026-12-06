@@ -1,0 +1,154 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: examguard-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-ChangeMe_MySQL_Root_2026!}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-examguard_db}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./database/init_mysql.sql:/docker-entrypoint-initdb.d/01_init_mysql.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - examguard-net
+
+  mongo:
+    image: mongo:7.0
+    container_name: examguard-mongo
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - examguard-net
+
+  examguard-ai:
+    build:
+      context: ./examguard-ai
+    container_name: examguard-ai
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      MONGO_URI: mongodb://mongo:27017/${MONGO_DB_NAME:-examguard_ai_db}
+      MONGODB_URI: mongodb://mongo:27017/${MONGO_DB_NAME:-examguard_ai_db}
+      MONGODB_DB_NAME: ${MONGO_DB_NAME:-examguard_ai_db}
+      INTERNAL_AI_SECRET: ${INTERNAL_AI_SECRET:-ChangeMe_Internal_Secret_2026!}
+      REQUIRE_HMAC_AUTH: "true"
+      FACE_AI_HOST: 0.0.0.0
+      FACE_AI_PORT: 8000
+      STORAGE_TYPE: mongodb
+      FACE_DATA_DIR: /app/data
+      LIVENESS_MODE: ONNX_MINIFASNET
+      LIVENESS_THRESHOLD: "0.55"
+      ENABLE_HEAD_POSE_PNP: "true"
+      SIMILARITY_THRESHOLD: "0.68"
+    volumes:
+      - ai_face_data:/app/data
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - examguard-net
+
+  examguard-flask:
+    build:
+      context: ./examguard-flask
+    container_name: examguard-flask
+    restart: unless-stopped
+    environment:
+      FLASK_APP: app.py
+      FLASK_ENV: production
+      FLASK_PORT: 5000
+      PORT: 5000
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-ChangeMe_MySQL_Root_2026!}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-examguard_db}
+      MONGO_URI: mongodb://mongo:27017/${MONGO_DB_NAME:-examguard_ai_db}
+      INTERNAL_AI_SECRET: ${INTERNAL_AI_SECRET:-ChangeMe_Internal_Secret_2026!}
+      NODE_CORE_WEBHOOK_URL: http://examguard-core:3011/api/proctor/webhook
+      SURVEILLANCE_ONNX_THREADS: "4"
+      SURVEILLANCE_MODELS_DIR: ./surveillance/models
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    networks:
+      - examguard-net
+
+  examguard-core:
+    build:
+      context: ./examguard-core
+      args:
+        VITE_DOMAIN: ${APP_DOMAIN:-examguard.shadyfyrix.id.vn}
+    container_name: examguard-core
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${CORE_PORT:-3011}:3011"
+    environment:
+      NODE_ENV: production
+      SERVE_STATIC: "true"
+      PORT: 3011
+      APP_NAME: ExamGuard AI
+      APP_DOMAIN: ${APP_DOMAIN:-examguard.shadyfyrix.id.vn}
+      VITE_DOMAIN: ${APP_DOMAIN:-examguard.shadyfyrix.id.vn}
+      COOKIE_DOMAIN: ""
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://examguard.shadyfyrix.id.vn,https://shadyfyrix.id.vn}
+      MONGO_URI: mongodb://mongo:27017/${MONGO_DB_NAME:-examguard_ai_db}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-ChangeMe_MySQL_Root_2026!}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-examguard_db}
+      JWT_SECRET: ${JWT_SECRET:-ChangeMe_JWT_Secret_AtLeast32Chars!}
+      JWT_EXPIRES_IN: 7d
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-ChangeMe_Refresh_Secret_AtLeast32Chars!}
+      JWT_REFRESH_EXPIRES: 7d
+      INTERNAL_AI_SECRET: ${INTERNAL_AI_SECRET:-ChangeMe_Internal_Secret_2026!}
+      REQUIRE_HMAC_AUTH: "true"
+      FACE_AI_URL: http://examguard-ai:8000
+      FACE_AI_HOST: examguard-ai
+      FACE_AI_PORT: 8000
+      FLASK_URL: http://examguard-flask:5000
+      UPLOAD_DIR: ./uploads
+      RESOURCE_UPLOAD_DIR: ./uploads/data
+      FACE_DATA_DIR: ./face_data
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+    volumes:
+      - core_uploads:/app/uploads
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      examguard-ai:
+        condition: service_started
+      examguard-flask:
+        condition: service_started
+    networks:
+      - examguard-net
+
+volumes:
+  mysql_data:
+  mongo_data:
+  ai_face_data:
+  core_uploads:
+
+networks:
+  examguard-net:
+    driver: bridge

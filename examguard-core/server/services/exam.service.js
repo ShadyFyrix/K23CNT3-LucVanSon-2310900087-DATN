@@ -329,13 +329,15 @@ class ExamService {
     for (let i = 0; i < examPaper.questions.length; i++) {
       const q = examPaper.questions[i];
       const qKey = q._id.toString();
-      const studentChoice = submittedAnswers[qKey] !== undefined 
-        ? submittedAnswers[qKey] 
-        : submittedAnswers[i];
+      const studentChoice = submittedAnswers[qKey] !== undefined
+        ? submittedAnswers[qKey]
+        : (submittedAnswers[i] !== undefined ? submittedAnswers[i] : submittedAnswers[q.stt]);
 
-      // Đánh giá điểm qua Strategy Pattern
+      // Đánh giá điểm qua Strategy Pattern (hỗ trợ cả chấm bất đồng bộ testcase code)
       const strategy = ScoringStrategyFactory.getStrategy(q.type);
-      const evalResult = strategy.evaluate(q, studentChoice);
+      const evalResult = typeof strategy.evaluateAsync === 'function'
+        ? await strategy.evaluateAsync(q, studentChoice)
+        : strategy.evaluate(q, studentChoice);
 
       if (evalResult.status === 'SKIPPED') {
         totalSkipped++;
@@ -352,7 +354,12 @@ class ExamService {
         questionId: q._id.toString(),
         type: q.type,
         studentAnswer: studentChoice,
-        correctAnswer: q.type === 'MULTIPLE_CHOICE' ? q.correctAnswer : null,
+        correctAnswer:
+          q.type === 'ESSAY' || q.type === 'CODING_PROBLEM'
+            ? null
+            : q.type === 'FILL_IN_BLANK'
+            ? q.blankAnswers
+            : q.correctAnswer,
         isCorrect: evalResult.isCorrect,
         scoreEarned: evalResult.scoreEarned,
         maxScore: q.score,

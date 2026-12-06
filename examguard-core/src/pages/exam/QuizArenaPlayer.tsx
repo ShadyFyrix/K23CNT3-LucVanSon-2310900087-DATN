@@ -1,16 +1,24 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
-import axios from 'axios';
 import { toast } from 'react-hot-toast';
-import confetti from 'canvas-confetti';
-import { 
-  Trophy, Clock, Heart, Flame, Shield, CheckCircle2, 
-  XCircle, Zap, Volume2, VolumeX, ArrowLeft, Sparkles, 
-  Award, HelpCircle
+import {
+  Trophy,
+  Clock,
+  Heart,
+  Flame,
+  CheckCircle2,
+  XCircle,
+  Zap,
+  Volume2,
+  VolumeX,
+  ArrowLeft,
+  Info,
+  Award
 } from 'lucide-react';
 import { useQuizSound } from './hooks/useQuizSound';
 import { useAuth } from '../../context/AuthContext';
+import { useAuthStore } from '../../store/useAuthStore';
 
 interface Question {
   stt: number;
@@ -33,7 +41,7 @@ export default function QuizArenaPlayer() {
   const [totalQ, setTotalQ] = useState(0);
   const [timeRemaining, setTimeRemaining] = useState(30);
   const [currentQuestion, setCurrentQuestion] = useState<Question | null>(null);
-  
+
   // Student Personal Gameplay Stats
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
@@ -46,16 +54,23 @@ export default function QuizArenaPlayer() {
   const [eliminatedOptions, setEliminatedOptions] = useState<number[]>([]);
   const [used5050, setUsed5050] = useState(false);
   const [questionStartTime, setQuestionStartTime] = useState<number>(Date.now());
-  const [isScreenShaking, setIsScreenShaking] = useState(false);
+  const [isWrongFlash, setIsWrongFlash] = useState(false);
 
   const [soundEnabled, setSoundEnabled] = useState(true);
   const { playQuizSound } = useQuizSound(soundEnabled);
+  const playQuizSoundRef = useRef(playQuizSound);
+  useEffect(() => {
+    playQuizSoundRef.current = playQuizSound;
+  }, [playQuizSound]);
 
   useEffect(() => {
     if (!sessionId) return;
 
+    const token = useAuthStore.getState().accessToken;
     const socket = io({
-      transports: ['websocket', 'polling']
+      transports: ['websocket', 'polling'],
+      withCredentials: true,
+      auth: token ? { token } : undefined,
     });
     socketRef.current = socket;
 
@@ -93,13 +108,13 @@ export default function QuizArenaPlayer() {
       setAnswerFeedback(null);
       setEliminatedOptions([]);
       setQuestionStartTime(Date.now());
-      playQuizSound('flag');
+      playQuizSoundRef.current('flag');
     });
 
     socket.on('arena:timer_tick', (data) => {
       setTimeRemaining(data.timeRemaining);
       if (data.timeRemaining <= 5 && data.timeRemaining > 0) {
-        playQuizSound('tick');
+        playQuizSoundRef.current('tick');
       }
     });
 
@@ -112,50 +127,55 @@ export default function QuizArenaPlayer() {
       setIsKnockedOut(fb.isKnockedOut);
 
       if (fb.isCorrect) {
-        playQuizSound('correct');
-        confetti({ particleCount: 60, spread: 50, origin: { y: 0.7 } });
+        playQuizSoundRef.current('correct');
         if (fb.currentStreak >= 3) {
-          setTimeout(() => playQuizSound('streak'), 300);
+          setTimeout(() => playQuizSoundRef.current('streak'), 300);
         }
       } else {
-        playQuizSound('wrong');
-        setIsScreenShaking(true);
-        setTimeout(() => setIsScreenShaking(false), 500);
+        playQuizSoundRef.current('wrong');
+        setIsWrongFlash(true);
+        setTimeout(() => setIsWrongFlash(false), 500);
       }
     });
 
     socket.on('arena:question_timeup', (data) => {
       setStatus('QUESTION_REVEALED');
-      if (currentQuestion) {
-        setCurrentQuestion({
-          ...currentQuestion,
-          correctAnswer: data.correctAnswer,
-          explanation: data.explanation
-        });
-      }
+      setCurrentQuestion((prev) =>
+        prev
+          ? {
+              ...prev,
+              correctAnswer: data.correctAnswer,
+              explanation: data.explanation
+            }
+          : prev
+      );
     });
 
-    socket.on('arena:game_finished', (data) => {
+    socket.on('arena:game_finished', () => {
       setStatus('FINISHED');
-      playQuizSound('fanfare');
-      confetti({ particleCount: 150, spread: 90, origin: { y: 0.5 } });
+      playQuizSoundRef.current('fanfare');
     });
 
     socket.on('arena:powerup_50_50_result', (data) => {
       setEliminatedOptions(data.eliminated || []);
       toast.success('Đã loại bỏ 2 phương án sai!');
-      playQuizSound('select');
+      playQuizSoundRef.current('select');
+    });
+
+    socket.on('arena:warned', (data) => {
+      if (typeof data.hearts === 'number') setHearts(data.hearts);
+      toast.error(data.message || 'Bạn nhận cảnh báo từ Giảng viên');
     });
 
     socket.on('arena:kicked', (data) => {
-      alert(`Bạn đã bị Giảng viên trục xuất khỏi trận đấu! Lý do: ${data.reason}`);
+      toast.error(`Bạn đã bị Giảng viên trục xuất khỏi trận đấu! Lý do: ${data.reason}`, { duration: 6000 });
       navigate('/student-portal');
     });
 
     return () => {
       socket.disconnect();
     };
-  }, [sessionId, user]);
+  }, [sessionId, user, navigate]);
 
   // Submit Answer
   const handleSelectOption = (idx: number) => {
@@ -163,7 +183,7 @@ export default function QuizArenaPlayer() {
 
     setSelectedOption(idx);
     setIsAnswered(true);
-    playQuizSound('select');
+    playQuizSoundRef.current('select');
 
     const timeSpentMs = Date.now() - questionStartTime;
     const u = user as any;
@@ -189,62 +209,70 @@ export default function QuizArenaPlayer() {
   };
 
   const CARD_THEMES = [
-    { bg: 'bg-rose-600 hover:bg-rose-500 border-rose-400', activeBg: 'ring-4 ring-rose-400 bg-rose-500', shape: '▲', label: 'A' },
-    { bg: 'bg-sky-600 hover:bg-sky-500 border-sky-400', activeBg: 'ring-4 ring-sky-400 bg-sky-500', shape: '◆', label: 'B' },
-    { bg: 'bg-amber-600 hover:bg-amber-500 border-amber-400', activeBg: 'ring-4 ring-amber-400 bg-amber-500', shape: '●', label: 'C' },
-    { bg: 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400', activeBg: 'ring-4 ring-emerald-400 bg-emerald-500', shape: '■', label: 'D' }
+    { bg: 'bg-rose-700 hover:bg-rose-600 border-rose-500 text-white', activeBg: 'ring-4 ring-rose-300 bg-rose-600 text-white', shape: '▲', label: 'A' },
+    { bg: 'bg-blue-700 hover:bg-blue-600 border-blue-500 text-white', activeBg: 'ring-4 ring-blue-300 bg-blue-600 text-white', shape: '◆', label: 'B' },
+    { bg: 'bg-amber-400 hover:bg-amber-300 border-amber-300 text-slate-950', activeBg: 'ring-4 ring-amber-200 bg-amber-300 text-slate-950', shape: '●', label: 'C' },
+    { bg: 'bg-emerald-700 hover:bg-emerald-600 border-emerald-500 text-white', activeBg: 'ring-4 ring-emerald-300 bg-emerald-600 text-white', shape: '■', label: 'D' }
   ];
 
   return (
-    <div className={`min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans select-none transition-transform ${isScreenShaking ? 'animate-shake' : ''}`}>
+    <div className={`min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans transition-shadow ${isWrongFlash ? 'ring-2 ring-inset ring-rose-500/60' : ''}`}>
       {/* ── TOP HUD BAR ── */}
-      <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur-md px-6 py-3 flex items-center justify-between sticky top-0 z-50">
+      <header className="border-b border-slate-800 bg-slate-900/90 backdrop-blur-md px-6 py-3 flex items-center justify-between sticky top-0 z-50 gap-3 flex-wrap">
         <div className="flex items-center gap-3">
-          <button 
+          <button
+            type="button"
             onClick={() => navigate('/student-portal')}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+            aria-label="Quay lại cổng sinh viên"
+            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <span className="font-black text-lg bg-gradient-to-r from-amber-400 to-rose-400 bg-clip-text text-transparent">
-            ⚡ QUIZ ARENA
+          <span className="font-bold text-lg text-white flex items-center gap-1.5">
+            <Zap className="w-4 h-4 text-[var(--color-azure)]" /> Đấu trường trắc nghiệm
           </span>
         </div>
 
         {/* Realtime Stats HUD */}
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 flex-wrap">
           {/* Hearts remaining */}
-          <div className="flex items-center gap-1 bg-slate-800/80 px-3 py-1.5 rounded-full border border-slate-700">
+          <div
+            aria-label={`Còn ${hearts} trên 3 tim`}
+            className="flex items-center gap-1 bg-slate-800/80 px-3 py-1.5 rounded-full border border-slate-700"
+          >
             {[1, 2, 3].map(h => (
-              <Heart 
-                key={h} 
-                className={`w-4 h-4 ${h <= hearts ? 'text-rose-500 fill-rose-500' : 'text-slate-600'}`} 
+              <Heart
+                key={h}
+                className={`w-4 h-4 ${h <= hearts ? 'text-rose-500 fill-rose-500' : 'text-slate-600'}`}
               />
             ))}
           </div>
 
           {/* Streak Flame */}
           {streak >= 2 && (
-            <div className="flex items-center gap-1 bg-rose-500/20 text-rose-400 px-3 py-1 rounded-full border border-rose-500/40 font-bold text-xs animate-bounce">
+            <div className="flex items-center gap-1 bg-rose-500/20 text-rose-300 px-3 py-1 rounded-full border border-rose-500/40 font-bold text-xs tabular-nums">
               <Flame className="w-4 h-4 fill-rose-500" /> {streak} Streak
             </div>
           )}
 
           {/* Current Rank */}
-          <div className="flex items-center gap-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-300 px-3 py-1 rounded-full text-xs font-bold">
+          <div className="flex items-center gap-1.5 bg-amber-500/15 border border-amber-500/30 text-amber-300 px-3 py-1 rounded-full text-xs font-bold tabular-nums">
             <Trophy className="w-3.5 h-3.5" /> Hạng #{rank}
           </div>
 
           {/* Score Counter */}
-          <div className="font-mono font-black text-cyan-400 text-base">
+          <div className="font-mono tabular-nums font-black text-cyan-400 text-base">
             {score.toLocaleString()} <span className="text-xs text-slate-400">đ</span>
           </div>
 
           <button
+            type="button"
             onClick={() => setSoundEnabled(!soundEnabled)}
-            className="p-1.5 rounded-lg bg-slate-800 text-slate-300"
+            aria-pressed={soundEnabled}
+            aria-label={soundEnabled ? 'Tắt âm thanh' : 'Bật âm thanh'}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
           >
-            {soundEnabled ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
+            {soundEnabled ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
           </button>
         </div>
       </header>
@@ -253,16 +281,18 @@ export default function QuizArenaPlayer() {
       <main className="flex-1 p-4 md:p-8 flex flex-col justify-center max-w-4xl mx-auto w-full">
         {/* 1. LOBBY WAITING SCREEN */}
         {status === 'LOBBY' && (
-          <div className="text-center py-12 flex flex-col items-center">
-            <div className="w-24 h-24 rounded-3xl bg-cyan-500/10 border-2 border-cyan-500/30 flex items-center justify-center text-4xl mb-6 shadow-xl shadow-cyan-500/10 animate-pulse">
-              🎮
-            </div>
-            <h2 className="text-3xl font-black text-white mb-3">Đã Vào Phòng Đấu!</h2>
-            <p className="text-slate-400 text-sm max-w-sm mb-8">
-              Chào bạn <strong className="text-white">{user?.fullName || 'Thí sinh'}</strong>! Hãy tập trung tinh thần, Giảng viên sẽ bấm bắt đầu trận đấu trong giây lát...
-            </p>
-            <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-slate-900 border border-slate-800 text-xs text-slate-400">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" /> Đang đồng bộ thời gian thực...
+          <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 text-center py-14 px-6 flex flex-col items-center">
+            <div className="relative z-10 flex flex-col items-center">
+              <div className="w-20 h-20 rounded-2xl bg-[var(--color-electric)]/15 border border-[var(--color-electric)]/40 flex items-center justify-center mb-6 shadow-xl shadow-[var(--accent-glow)]">
+                <Trophy className="w-10 h-10 text-[var(--color-frosted-ice)]" />
+              </div>
+              <h2 className="text-3xl font-black text-white mb-3">Đã Vào Phòng Đấu!</h2>
+              <p className="text-slate-300 text-sm max-w-sm mb-8">
+                Chào bạn <strong className="text-white">{user?.fullName || 'Thí sinh'}</strong>! Hãy tập trung tinh thần, Giảng viên sẽ bấm bắt đầu trận đấu trong giây lát...
+              </p>
+              <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-300 font-semibold">
+                <span className="w-2 h-2 rounded-full bg-emerald-400" /> Đang đồng bộ thời gian thực...
+              </div>
             </div>
           </div>
         )}
@@ -271,17 +301,17 @@ export default function QuizArenaPlayer() {
         {status === 'QUESTION_ACTIVE' && (
           <div className="flex flex-col gap-6 flex-1 justify-center">
             {/* Top Question Info & Timer Bar */}
-            <div className="flex items-center justify-between text-xs text-slate-400 font-bold uppercase">
+            <div className="flex items-center justify-between text-xs text-slate-400 font-bold uppercase tabular-nums">
               <span>CÂU HỎI {currentIdx + 1} / {totalQ}</span>
-              <span className={`font-mono text-base font-black flex items-center gap-1 ${
-                timeRemaining <= 5 ? 'text-rose-400 animate-pulse' : 'text-cyan-400'
+              <span className={`font-mono tabular-nums text-base font-black flex items-center gap-1 ${
+                timeRemaining <= 5 ? 'text-rose-400' : 'text-cyan-400'
               }`}>
                 <Clock className="w-4 h-4" /> {timeRemaining}s
               </span>
             </div>
 
             {/* Question Text */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 md:p-8 text-center shadow-xl">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 md:p-8 text-center shadow-xl">
               <h2 className="text-xl md:text-2xl font-bold text-white leading-relaxed">
                 {currentQuestion?.content || 'Đang tải câu hỏi...'}
               </h2>
@@ -291,10 +321,11 @@ export default function QuizArenaPlayer() {
             {!used5050 && (
               <div className="flex justify-end">
                 <button
+                  type="button"
                   onClick={handleUse5050}
-                  className="px-4 py-1.5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold transition flex items-center gap-1.5 shadow"
+                  className="px-4 py-1.5 rounded-full bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-300 text-xs font-bold transition flex items-center gap-1.5 shadow cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-400" /> Dùng Trợ Giúp [50:50]
+                  <Zap className="w-3.5 h-3.5 text-indigo-400" /> Dùng Trợ Giúp [50:50]
                 </button>
               </div>
             )}
@@ -309,17 +340,18 @@ export default function QuizArenaPlayer() {
                 return (
                   <button
                     key={idx}
+                    type="button"
                     disabled={isAnswered || isEliminated || isKnockedOut}
                     onClick={() => handleSelectOption(idx)}
-                    className={`p-6 rounded-2xl border-2 text-left font-bold text-lg md:text-xl text-white transition-all transform active:scale-95 flex items-center gap-4 shadow-xl ${
-                      isEliminated 
-                        ? 'opacity-20 pointer-events-none bg-slate-900 border-slate-800'
-                        : isSelected 
+                    className={`p-6 rounded-2xl border-2 text-left font-bold text-lg md:text-xl transition-all transform active:scale-95 flex items-center gap-4 shadow-xl cursor-pointer ${
+                      isEliminated
+                        ? 'opacity-20 pointer-events-none bg-slate-900 border-slate-800 text-slate-500'
+                        : isSelected
                         ? `${theme.activeBg} scale-[1.02] shadow-2xl`
                         : `${theme.bg}`
                     }`}
                   >
-                    <span className="w-10 h-10 rounded-xl bg-black/20 flex items-center justify-center font-black text-xl">
+                    <span className="w-10 h-10 rounded-xl bg-black/20 flex items-center justify-center font-black text-xl shrink-0">
                       {theme.shape}
                     </span>
                     <span className="flex-1">{opt}</span>
@@ -330,8 +362,8 @@ export default function QuizArenaPlayer() {
 
             {/* Answered State Notice */}
             {isAnswered && (
-              <div className="text-center py-2 text-cyan-300 text-sm font-semibold animate-pulse">
-                ✓ Đã ghi nhận câu trả lời! Đang chờ Giảng viên mở đáp án...
+              <div className="text-center py-2 text-cyan-300 text-sm font-semibold">
+                Đã ghi nhận câu trả lời! Đang chờ Giảng viên mở đáp án...
               </div>
             )}
           </div>
@@ -343,38 +375,48 @@ export default function QuizArenaPlayer() {
             {/* Feedback Icon & Message */}
             {answerFeedback?.isCorrect ? (
               <div className="flex flex-col items-center mb-6">
-                <div className="w-20 h-20 rounded-full bg-emerald-500/20 text-emerald-400 border-2 border-emerald-400 flex items-center justify-center mb-3 shadow-xl shadow-emerald-500/20 animate-bounce">
+                <div className="w-20 h-20 rounded-full bg-emerald-500/20 text-emerald-400 border-2 border-emerald-400 flex items-center justify-center mb-3 shadow-lg transition-transform duration-300">
                   <CheckCircle2 className="w-12 h-12 stroke-[2.5]" />
                 </div>
                 <h2 className="text-3xl font-black text-emerald-400">CHÍNH XÁC!</h2>
-                <span className="text-lg font-mono font-bold text-cyan-300 mt-1">
+                <span className="text-lg font-mono tabular-nums font-bold text-cyan-300 mt-1">
                   +{answerFeedback?.pointsEarned?.toLocaleString()} Điểm
                 </span>
                 {answerFeedback?.speedBonus > 0 && (
-                  <span className="text-xs text-amber-300">
-                    ⚡ Thưởng tốc độ: +{answerFeedback.speedBonus} đ {answerFeedback.multiplier > 1 && `(Combo x${answerFeedback.multiplier})`}
+                  <span className="text-xs text-amber-300 inline-flex items-center gap-1 mt-1 tabular-nums">
+                    <Zap className="w-3.5 h-3.5 inline" /> Thưởng tốc độ: +{answerFeedback.speedBonus} đ {answerFeedback.multiplier > 1 && `(Combo x${answerFeedback.multiplier})`}
                   </span>
                 )}
               </div>
-            ) : (
+            ) : answerFeedback ? (
               <div className="flex flex-col items-center mb-6">
-                <div className="w-20 h-20 rounded-full bg-rose-500/20 text-rose-400 border-2 border-rose-400 flex items-center justify-center mb-3 shadow-xl shadow-rose-500/20">
+                <div className="w-20 h-20 rounded-full bg-rose-500/20 text-rose-400 border-2 border-rose-400 flex items-center justify-center mb-3 shadow-lg">
                   <XCircle className="w-12 h-12 stroke-[2.5]" />
                 </div>
                 <h2 className="text-3xl font-black text-rose-400">RẤT TIẾC! SAI RỒI</h2>
                 <span className="text-xs text-slate-400 mt-1">Bị trừ 1 Trái tim và ngắt chuỗi Streak.</span>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center mb-6">
+                <div className="w-20 h-20 rounded-full bg-amber-500/20 text-amber-400 border-2 border-amber-400 flex items-center justify-center mb-3 shadow-lg">
+                  <Clock className="w-12 h-12 stroke-[2.2]" />
+                </div>
+                <h2 className="text-3xl font-black text-amber-400">HẾT GIỜ!</h2>
+                <span className="text-xs text-slate-400 mt-1">Bạn chưa kịp chọn đáp án cho câu hỏi này.</span>
               </div>
             )}
 
             {/* Question Explanation */}
             {currentQuestion?.explanation && (
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-left max-w-lg w-full mb-6 text-sm text-slate-300">
-                <span className="font-bold text-amber-400 block mb-1">💡 Giải thích chi tiết:</span>
+                <span className="font-bold text-amber-400 flex items-center gap-1 mb-1">
+                  <Info className="w-3.5 h-3.5 inline mr-1" /> Giải thích chi tiết:
+                </span>
                 {currentQuestion.explanation}
               </div>
             )}
 
-            <span className="text-xs text-slate-500 animate-pulse">
+            <span className="text-xs text-slate-400">
               Chờ Giảng viên chuyển sang câu tiếp theo...
             </span>
           </div>
@@ -383,23 +425,26 @@ export default function QuizArenaPlayer() {
         {/* 4. FINISHED SCREEN */}
         {status === 'FINISHED' && (
           <div className="text-center py-8 flex flex-col items-center">
-            <div className="text-6xl mb-4">🎖️</div>
-            <h2 className="text-3xl font-black text-white mb-2">Trận Đấu Đã Khép Lại!</h2>
-            <p className="text-slate-400 text-sm mb-6">Bạn đã thi đấu rất xuất sắc hôm nay:</p>
+            <div className="w-20 h-20 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mb-4">
+              <Award className="w-10 h-10" />
+            </div>
+            <h2 className="text-3xl font-black text-white mb-2">Trận đấu đã kết thúc!</h2>
+            <p className="text-slate-400 text-sm mb-6">Bạn đã hoàn thành phần thi hôm nay:</p>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-sm w-full mb-8 shadow-xl">
-              <div className="text-xs text-slate-400 font-bold uppercase mb-1">XẾP HẠNG CHUNG CUỘC</div>
-              <div className="text-4xl font-black text-amber-400 mb-4">HẠNG #{rank}</div>
-              <div className="text-xs text-slate-400 font-bold uppercase mb-1">TỔNG ĐIỂM ĐẠT ĐƯỢC</div>
-              <div className="text-2xl font-mono font-black text-cyan-300 mb-4">{score.toLocaleString()} đ</div>
-              <div className="text-xs text-slate-400">
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 max-w-sm w-full mb-8 shadow-xl">
+              <div className="text-xs text-slate-400 font-bold uppercase mb-1">Xếp hạng chung cuộc</div>
+              <div className="text-4xl font-black text-amber-400 tabular-nums mb-4">Hạng #{rank}</div>
+              <div className="text-xs text-slate-400 font-bold uppercase mb-1">Tổng điểm</div>
+              <div className="text-2xl font-mono tabular-nums font-black text-cyan-300 mb-4">{score.toLocaleString()} đ</div>
+              <div className="text-xs text-slate-400 tabular-nums">
                 Chuỗi đúng dài nhất: <strong className="text-rose-400">{streak} câu</strong>
               </div>
             </div>
 
             <button
+              type="button"
               onClick={() => navigate('/student-portal')}
-              className="px-8 py-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm transition"
+              className="px-8 py-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm transition cursor-pointer"
             >
               Về Cổng Sinh Viên
             </button>

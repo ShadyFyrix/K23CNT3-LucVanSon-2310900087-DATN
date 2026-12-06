@@ -9,7 +9,6 @@ import {
   Trash2,
   ShieldCheck,
   CheckCircle,
-  AlertCircle,
   LayoutGrid,
   List as ListIcon,
   Download,
@@ -17,10 +16,10 @@ import {
   GraduationCap,
   ScanFace,
   KeyRound,
-  Sparkles,
   Users
 } from 'lucide-react';
 import { Modal } from '../components/Modal';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StudentForm } from '../components/forms/StudentForm';
 import { UserForm } from '../components/forms/UserForm';
 import { FaceRegistrationModal } from '../components/FaceRegistrationModal';
@@ -28,6 +27,7 @@ import { apiClient } from '../api/apiClient';
 import { toast } from 'react-hot-toast';
 import { exportStudentsToExcel, exportStudentsToCSV } from '../utils/studentExport';
 import { useAuth } from '../context/AuthContext';
+import { AceternityPageBanner } from '../components/ui/aceternity-examguard';
 import StudentPortalPage from './student/StudentPortalPage';
 
 // Mapping trạng thái sinh viên
@@ -39,11 +39,7 @@ const STATUS_MAP: Record<string, { label: string; color: string }> = {
 
 export default function Students() {
   const { hasRole } = useAuth();
-
-  // Nếu là sinh viên đăng nhập, hiển thị Cổng Sinh Viên cá nhân
-  if (hasRole('student') && !hasRole('admin')) {
-    return <StudentPortalPage />;
-  }
+  const isStudentOnly = hasRole('student') && !hasRole('admin');
 
   const [students, setStudents] = useState<any[]>([]);
   const [roles, setRoles] = useState<any[]>([]);
@@ -68,6 +64,7 @@ export default function Students() {
   const [exportFormat, setExportFormat] = useState<'xlsx' | 'csv'>('xlsx');
   const [exporting, setExporting] = useState(false);
   const [bulkLoading, setBulkLoading] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{ type: 'delete' | 'bulk' | 'reset'; target?: any } | null>(null);
 
   const fetchRoles = useCallback(async () => {
     try {
@@ -108,10 +105,11 @@ export default function Students() {
   }, [searchTerm, selectedDeptFilter, selectedStatusFilter]);
 
   useEffect(() => {
+    if (isStudentOnly) return;
     fetchStudents();
     fetchRoles();
     fetchDepartments();
-  }, [fetchStudents, fetchRoles, fetchDepartments]);
+  }, [isStudentOnly, fetchStudents, fetchRoles, fetchDepartments]);
 
   // Bộ lọc danh sách sinh viên trên client
   const filteredStudents = useMemo(() => {
@@ -157,54 +155,49 @@ export default function Students() {
     }
   };
 
-  // Xóa sinh viên
-  const handleDelete = async (id: string) => {
-    if (!window.confirm("Bạn có chắc chắn muốn xóa hồ sơ sinh viên này?")) return;
-    try {
-      const res = await apiClient.delete(`/students/${id}`);
-      if (res.data.success) {
-        toast.success("Đã xóa sinh viên");
-        fetchStudents();
+  const handleConfirmAction = async () => {
+    if (!confirmAction) return;
+    if (confirmAction.type === 'delete') {
+      try {
+        const res = await apiClient.delete(`/students/${confirmAction.target._id}`);
+        if (res.data.success) {
+          toast.success("Đã xóa sinh viên");
+          fetchStudents();
+        }
+      } catch (error) {
+        toast.error("Lỗi khi xóa dữ liệu");
+      } finally {
+        setConfirmAction(null);
       }
-    } catch (error) {
-      toast.error("Lỗi khi xóa dữ liệu");
-    }
-  };
-
-  // Cấp tài khoản hàng loạt cho tất cả sinh viên
-  const handleBulkCreateAccounts = async () => {
-    if (!window.confirm("Hệ thống sẽ đồng bộ và cấp tài khoản dự thi với MẬT KHẨU MẶC ĐỊNH là 123456 cho toàn bộ thí sinh. Bạn có muốn thực hiện ngay?")) {
-      return;
-    }
-    try {
-      setBulkLoading(true);
-      const res = await apiClient.post('/students/bulk-create-accounts');
-      if (res.data?.success) {
-        toast.success(res.data.message || "Đã cấp tài khoản thành công! Mật khẩu mặc định: 123456");
-        fetchStudents();
+    } else if (confirmAction.type === 'bulk') {
+      try {
+        setBulkLoading(true);
+        const res = await apiClient.post('/students/bulk-create-accounts');
+        if (res.data?.success) {
+          toast.success(res.data.message || "Đã cấp tài khoản thành công! Mật khẩu mặc định: 123456");
+          fetchStudents();
+        }
+      } catch (error: any) {
+        toast.error(error.response?.data?.message || "Lỗi khi cấp tài khoản hàng loạt");
+      } finally {
+        setBulkLoading(false);
+        setConfirmAction(null);
       }
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Lỗi khi cấp tài khoản hàng loạt");
-    } finally {
-      setBulkLoading(false);
-    }
-  };
-
-  // Đặt lại mật khẩu về mặc định 123456 cho sinh viên
-  const handleResetPassword = async (student: any) => {
-    if (!window.confirm(`Bạn có chắc muốn đặt lại mật khẩu của sinh viên "${student.fullName}" (${student.email}) về mặc định "123456"?`)) {
-      return;
-    }
-    try {
-      const res = await apiClient.put(`/students/${student._id}`, {
-        password: '123456'
-      });
-      if (res.data?.success) {
-        toast.success(`Đã đặt lại mật khẩu cho ${student.fullName} thành "123456"!`);
-        fetchStudents();
+    } else if (confirmAction.type === 'reset') {
+      const student = confirmAction.target;
+      try {
+        const res = await apiClient.put(`/students/${student._id}`, {
+          password: '123456'
+        });
+        if (res.data?.success) {
+          toast.success(`Đã đặt lại mật khẩu cho ${student.fullName} thành "123456"!`);
+          fetchStudents();
+        }
+      } catch (error: any) {
+        toast.error(error.response?.data?.message || "Lỗi khi đặt lại mật khẩu");
+      } finally {
+        setConfirmAction(null);
       }
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Lỗi khi đặt lại mật khẩu");
     }
   };
 
@@ -247,6 +240,11 @@ export default function Students() {
     }
   };
 
+  // Nếu là sinh viên đăng nhập, hiển thị Cổng Sinh Viên cá nhân
+  if (isStudentOnly) {
+    return <StudentPortalPage />;
+  }
+
   const containerVariants = {
     hidden: { opacity: 0 },
     show: {
@@ -257,7 +255,7 @@ export default function Students() {
 
   const itemVariants = {
     hidden: { opacity: 0, y: 16 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] } }
+    show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] as const } }
   };
 
   return (
@@ -265,79 +263,71 @@ export default function Students() {
       variants={containerVariants}
       initial="hidden"
       animate="show"
-      className="space-y-6 max-w-7xl mx-auto pb-16 font-sans select-none"
+      className="space-y-6 max-w-7xl mx-auto pb-16 font-sans"
     >
       {/* ─── 1. BENTO HERO HEADER STAGE ─── */}
-      <motion.div
-        variants={itemVariants}
-        className="eg-hero-card p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6"
-      >
-        <div className="space-y-2 max-w-2xl">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full eg-glass-pill shadow-xs">
-            <Users className="w-3.5 h-3.5 text-[var(--color-azure)]" />
-            <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[var(--color-azure)]">
-              Hệ Thống Thí Sinh & Face KYC
-            </span>
+      <AceternityPageBanner
+        title="Sinh viên"
+        description="Quản lý hồ sơ sinh viên, tài khoản thi và xác thực khuôn mặt."
+        icon={<Users className="w-3.5 h-3.5 text-[var(--color-azure)]" />}
+        actions={
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setConfirmAction({ type: 'bulk' })}
+              disabled={bulkLoading}
+              className="eg-glass-pill px-4 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 disabled:opacity-50 shadow-md"
+              title="Đồng bộ và cấp tài khoản thi mặc định (123456) cho toàn bộ sinh viên"
+            >
+              <GraduationCap className="w-4 h-4 text-[var(--color-azure)]" />
+              <span>{bulkLoading ? 'Đang cấp tài khoản...' : 'Cấp tài khoản hàng loạt'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsExportModalOpen(true)}
+              className="eg-glass-pill px-4 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md"
+            >
+              <Download className="w-4 h-4 text-[var(--color-azure)]" />
+              <span>Xuất Excel / CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => { setEditingStudent(null); setIsModalOpen(true); }}
+              className="eg-btn-gradient px-5 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md"
+            >
+              <Plus className="w-4 h-4 stroke-[3]" />
+              <span>Thêm sinh viên</span>
+            </button>
           </div>
-          <h1 className="text-2xl sm:text-4xl font-black text-slate-900 dark:text-white tracking-tight">
-            Quản Lý <span className="eg-text-gradient">Sinh Viên & Thí Sinh</span>
-          </h1>
-          <p className="text-slate-600 dark:text-slate-300 text-xs sm:text-sm font-medium leading-relaxed">
-            Quản lý hồ sơ thí sinh toàn trường, định danh sinh trắc học Face KYC 5 góc ArcFace và cấp phát tài khoản thi trực tuyến.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <button
-            onClick={handleBulkCreateAccounts}
-            disabled={bulkLoading}
-            className="eg-glass-pill px-4 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 disabled:opacity-50 shadow-md"
-            title="Đồng bộ & cấp tài khoản thi (Pass: 123456) cho tất cả sinh viên"
-          >
-            <Sparkles className="w-4 h-4 text-[var(--color-azure)]" />
-            <span>{bulkLoading ? 'Đang cấp TK...' : '⚡ Cấp TK hàng loạt (Pass: 123456)'}</span>
-          </button>
-
-          <button
-            onClick={() => setIsExportModalOpen(true)}
-            className="eg-glass-pill px-4 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md"
-          >
-            <Download className="w-4 h-4 text-[var(--color-azure)]" />
-            <span>Xuất Excel / CSV</span>
-          </button>
-
-          <button
-            onClick={() => { setEditingStudent(null); setIsModalOpen(true); }}
-            className="eg-btn-gradient px-5 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md"
-          >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            <span>Thêm sinh viên</span>
-          </button>
-        </div>
-      </motion.div>
+        }
+      />
 
       {/* ─── 2. SEARCH & FILTER TOOLBAR ─── */}
       <motion.div
         variants={itemVariants}
-        className="bg-white/95 dark:bg-[#0B0C1E]/80 backdrop-blur-2xl p-4 rounded-3xl border border-slate-200/80 dark:border-white/10 shadow-lg flex flex-col md:flex-row gap-4 justify-between items-center"
+        className="relative bg-white/95 dark:bg-[var(--color-paper-2)] p-4 rounded-2xl border border-slate-200/80 dark:border-white/10 shadow-lg flex flex-col md:flex-row gap-4 justify-between items-center"
       >
         <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
           <div className="relative flex-1 md:w-72">
             <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
+              aria-label="Tìm sinh viên theo MSSV, tên, email hoặc lớp"
               placeholder="Tìm theo MSSV, tên, email, lớp..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pr-4 py-2 bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-full text-xs font-bold text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[var(--color-azure)] transition-all"
+              className="w-full pr-4 py-2 bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-full text-base sm:text-xs font-bold text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[var(--color-azure)] transition-all"
               style={{ paddingLeft: '2.5rem' }}
             />
           </div>
 
           <select
+            aria-label="Lọc theo Khoa hoặc Viện"
             value={selectedDeptFilter}
             onChange={(e) => setSelectedDeptFilter(e.target.value)}
-            className="px-4 py-2 bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-full text-xs text-slate-800 dark:text-slate-200 font-bold focus:outline-none focus:border-[var(--color-azure)] transition-all cursor-pointer"
+            className="px-4 py-2 bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-full text-base sm:text-xs text-slate-800 dark:text-slate-200 font-bold focus:outline-none focus:border-[var(--color-azure)] transition-all cursor-pointer"
           >
             <option value="all">Tất cả Khoa / Viện</option>
             {departments.map(d => (
@@ -346,9 +336,10 @@ export default function Students() {
           </select>
 
           <select
+            aria-label="Lọc theo trạng thái học tập"
             value={selectedStatusFilter}
             onChange={(e) => setSelectedStatusFilter(e.target.value)}
-            className="px-4 py-2 bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-full text-xs text-slate-800 dark:text-slate-200 font-bold focus:outline-none focus:border-[var(--color-azure)] transition-all cursor-pointer"
+            className="px-4 py-2 bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-full text-base sm:text-xs text-slate-800 dark:text-slate-200 font-bold focus:outline-none focus:border-[var(--color-azure)] transition-all cursor-pointer"
           >
             <option value="all">Tất cả trạng thái</option>
             <option value="active">Đang theo học</option>
@@ -360,21 +351,27 @@ export default function Students() {
         <div className="flex items-center gap-3 shrink-0">
           <div className="flex bg-slate-100 dark:bg-white/5 p-1 rounded-full border border-slate-200 dark:border-white/10">
             <button
+              type="button"
+              aria-label="Xem dạng lưới"
+              aria-pressed={viewMode === 'grid'}
               onClick={() => setViewMode('grid')}
-              className={`p-2 rounded-full transition-all cursor-pointer ${viewMode === 'grid' ? 'bg-white dark:bg-[var(--color-electric)] shadow-sm text-[var(--color-royal)] dark:text-white font-bold' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'}`}
+              className={`p-2 rounded-full transition-all cursor-pointer ${viewMode === 'grid' ? 'bg-white dark:bg-[var(--color-electric)] shadow-sm text-[var(--color-royal)] dark:text-white font-bold' : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'}`}
               title="Xem dạng lưới"
             >
               <LayoutGrid className="w-4 h-4" />
             </button>
             <button
+              type="button"
+              aria-label="Xem dạng danh sách"
+              aria-pressed={viewMode === 'list'}
               onClick={() => setViewMode('list')}
-              className={`p-2 rounded-full transition-all cursor-pointer ${viewMode === 'list' ? 'bg-white dark:bg-[var(--color-electric)] shadow-sm text-[var(--color-royal)] dark:text-white font-bold' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'}`}
+              className={`p-2 rounded-full transition-all cursor-pointer ${viewMode === 'list' ? 'bg-white dark:bg-[var(--color-electric)] shadow-sm text-[var(--color-royal)] dark:text-white font-bold' : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300'}`}
               title="Xem dạng danh sách"
             >
               <ListIcon className="w-4 h-4" />
             </button>
           </div>
-          <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 px-2">
+          <span className="text-xs font-mono tabular-nums font-bold text-slate-600 dark:text-slate-300 px-2">
             {filteredStudents.length} thí sinh
           </span>
         </div>
@@ -383,11 +380,11 @@ export default function Students() {
       {/* ─── 3. CONTENT DISPLAY (GRID OR LIST) ─── */}
       {loading ? (
         <div className="flex items-center justify-center py-20">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#1951fc]"></div>
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--color-electric)]"></div>
         </div>
       ) : filteredStudents.length === 0 ? (
         <div className="eg-cyber-card p-12 text-center">
-          <GraduationCap className="w-12 h-12 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
+          <GraduationCap className="w-12 h-12 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
           <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200">Chưa có sinh viên nào</h3>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Không tìm thấy hồ sơ sinh viên phù hợp với bộ lọc hiện tại.</p>
         </div>
@@ -406,9 +403,9 @@ export default function Students() {
                 <div className="p-6">
                   <div className="flex justify-between items-start mb-4">
                     <div className="flex items-center">
-                      <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-[#0b2cb1] to-[#1951fc] flex items-center justify-center text-white font-black text-lg mr-3 shadow-md shadow-blue-600/20 shrink-0 border border-white/20">
+                      <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-[var(--color-royal)] to-[var(--color-electric)] flex items-center justify-center text-white font-black text-lg mr-3 shadow-md shrink-0 border border-white/20">
                         {student.avatar ? (
-                          <img src={student.avatar} alt="avatar" className="w-full h-full object-cover rounded-2xl" />
+                          <img src={student.avatar} alt={student.fullName} className="w-full h-full object-cover rounded-2xl" />
                         ) : (
                           student.fullName?.charAt(0) || 'S'
                         )}
@@ -424,14 +421,18 @@ export default function Students() {
                     </div>
                     <div className="flex gap-1 opacity-90 group-hover:opacity-100 transition-opacity">
                       <button
+                        type="button"
                         onClick={() => { setEditingStudent(student); setIsModalOpen(true); }}
+                        aria-label={`Sửa hồ sơ ${student.fullName}`}
                         className="p-1.5 text-[var(--color-azure)] hover:bg-[var(--color-electric)]/15 rounded-lg cursor-pointer transition-colors"
                         title="Sửa hồ sơ"
                       >
                         <Edit2 className="w-4 h-4" />
                       </button>
                       <button
-                        onClick={() => handleDelete(student._id)}
+                        type="button"
+                        onClick={() => setConfirmAction({ type: 'delete', target: student })}
+                        aria-label={`Xóa hồ sơ ${student.fullName}`}
                         className="p-1.5 text-rose-600 hover:bg-rose-50 dark:hover:bg-white/10 rounded-lg cursor-pointer transition-colors"
                         title="Xóa hồ sơ"
                       >
@@ -442,11 +443,12 @@ export default function Students() {
 
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${STATUS_MAP[student.status]?.color || 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'}`}>
+                      <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${STATUS_MAP[student.status]?.color || 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300'}`}>
                         {STATUS_MAP[student.status]?.label || student.status}
                       </span>
                       {isKyc ? (
                         <button
+                          type="button"
                           onClick={() => {
                             setSelectedStudentForFace({
                               _id: student._id,
@@ -460,10 +462,11 @@ export default function Students() {
                           className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 rounded-full border border-emerald-500/30 transition-all cursor-pointer"
                           title="Bấm để xem hoặc cập nhật lại khuôn mặt"
                         >
-                          <CheckCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Đã KYC Face
+                          <CheckCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Đã xác thực
                         </button>
                       ) : (
                         <button
+                          type="button"
                           onClick={() => {
                             setSelectedStudentForFace({
                               _id: student._id,
@@ -475,9 +478,9 @@ export default function Students() {
                             setIsFaceModalOpen(true);
                           }}
                           className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[var(--color-azure)] bg-[var(--color-electric)]/15 hover:bg-[var(--color-electric)]/25 px-2.5 py-1 rounded-full border border-[var(--color-azure)]/30 transition-all cursor-pointer"
-                          title="Bấm để quét webcam 5 góc khuôn mặt chuẩn KYC"
+                          title="Quét webcam 5 góc khuôn mặt"
                         >
-                          <ScanFace className="w-3.5 h-3.5 text-[var(--color-azure)]" /> Đăng ký Face ID
+                          <ScanFace className="w-3.5 h-3.5 text-[var(--color-azure)]" /> Đăng ký khuôn mặt
                         </button>
                       )}
                     </div>
@@ -492,12 +495,12 @@ export default function Students() {
                         <span>Lớp: {student.class?.name || student.class?.code || 'Chưa phân lớp'}</span>
                       </div>
                       <div className="flex items-center gap-2">
-                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <Mail className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                         <span className="truncate">{student.email || 'Chưa có email'}</span>
                       </div>
                       {student.phone && (
                         <div className="flex items-center gap-2">
-                          <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <Phone className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                           <span>{student.phone}</span>
                         </div>
                       )}
@@ -508,14 +511,15 @@ export default function Students() {
                 <div className="px-6 py-3 bg-slate-50/70 dark:bg-white/[0.02] border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400">
                     <KeyRound className="w-3 h-3 text-indigo-500" />
-                    <span>Pass: 123456</span>
+                    <span>MK: 123456</span>
                   </div>
                   <button
-                    onClick={() => handleResetPassword(student)}
+                    type="button"
+                    onClick={() => setConfirmAction({ type: 'reset', target: student })}
                     className="px-2.5 py-1 bg-indigo-500/10 hover:bg-indigo-600 hover:text-white text-indigo-600 dark:text-indigo-300 border border-indigo-500/20 text-[11px] font-bold rounded-full transition-all cursor-pointer"
                     title="Đặt lại mật khẩu về mặc định 123456"
                   >
-                    Reset MK
+                    Đặt lại MK
                   </button>
                 </div>
               </motion.div>
@@ -528,12 +532,12 @@ export default function Students() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-100/90 dark:bg-white/[0.04] border-b border-slate-200 dark:border-white/10">
-                  <th className="px-4 py-3.5 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 text-center w-12">STT</th>
-                  <th className="px-6 py-3.5 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Sinh viên</th>
-                  <th className="px-6 py-3.5 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Lớp & Khoa</th>
-                  <th className="px-6 py-3.5 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Định danh Face AI</th>
-                  <th className="px-6 py-3.5 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Trạng thái</th>
-                  <th className="px-6 py-3.5 text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 text-right">Thao tác</th>
+                  <th className="px-4 py-3.5 text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 text-center w-12">STT</th>
+                  <th className="px-6 py-3.5 text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Sinh viên</th>
+                  <th className="px-6 py-3.5 text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Lớp &amp; Khoa</th>
+                  <th className="px-6 py-3.5 text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Khuôn mặt</th>
+                  <th className="px-6 py-3.5 text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Trạng thái</th>
+                  <th className="px-6 py-3.5 text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 dark:divide-white/[0.06] text-sm">
@@ -541,21 +545,21 @@ export default function Students() {
                   const isKyc = student.isFaceKyc || student.userId?.isFaceRegistered;
                   return (
                     <tr key={student._id} className="hover:bg-blue-50/50 dark:hover:bg-white/[0.04] transition-colors group">
-                      <td className="px-4 py-3.5 text-center text-xs font-bold text-slate-500 dark:text-slate-400">{index + 1}</td>
+                      <td className="px-4 py-3.5 text-center text-xs font-mono tabular-nums font-bold text-slate-500 dark:text-slate-400">{index + 1}</td>
                       <td className="px-6 py-3.5">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#0b2cb1] to-[#1951fc] flex items-center justify-center text-white font-bold text-xs shrink-0 shadow-xs">
+                          <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[var(--color-royal)] to-[var(--color-electric)] flex items-center justify-center text-white font-bold text-xs shrink-0 shadow-xs">
                             {student.avatar ? (
-                              <img src={student.avatar} alt="avatar" className="w-full h-full object-cover rounded-xl" />
+                              <img src={student.avatar} alt={student.fullName} className="w-full h-full object-cover rounded-xl" />
                             ) : (
                               student.fullName?.charAt(0) || 'S'
                             )}
                           </div>
                           <div>
-                            <p className="font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-[#3781fc] transition-colors flex items-center gap-2">
+                            <p className="font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-[var(--color-azure)] transition-colors flex items-center gap-2">
                               {student.fullName}
                               {student.studentCode && (
-                                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 bg-blue-500/10 text-blue-700 dark:text-[#cbe9fd] rounded border border-blue-500/20">
+                                <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 bg-blue-500/10 text-blue-700 dark:text-sky-200 rounded border border-blue-500/20">
                                   {student.studentCode}
                                 </span>
                               )}
@@ -563,7 +567,7 @@ export default function Students() {
                             <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                               {student.email && <span>{student.email}</span>}
                               {student.phone && <span>{student.phone}</span>}
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 px-1.5 py-0.5 rounded border border-indigo-500/20" title="Mật khẩu tài khoản đăng nhập mặc định là 123456">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 px-1.5 py-0.5 rounded border border-indigo-500/20" title="Mật khẩu tài khoản đăng nhập mặc định là 123456">
                                 <KeyRound className="w-2.5 h-2.5 text-indigo-500" /> Pass: 123456
                               </span>
                             </div>
@@ -579,6 +583,7 @@ export default function Students() {
                       <td className="px-6 py-3.5">
                         {isKyc ? (
                           <button
+                            type="button"
                             onClick={() => {
                               setSelectedStudentForFace({
                                 _id: student._id,
@@ -589,13 +594,15 @@ export default function Students() {
                               });
                               setIsFaceModalOpen(true);
                             }}
+                            aria-label={`Cập nhật khuôn mặt cho ${student.fullName}`}
                             className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 rounded-full border border-emerald-500/30 transition-all cursor-pointer"
                             title="Bấm để xem hoặc cập nhật lại khuôn mặt"
                           >
-                            <ScanFace className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Đã KYC Face
+                            <ScanFace className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Đã xác thực
                           </button>
                         ) : (
                           <button
+                            type="button"
                             onClick={() => {
                               setSelectedStudentForFace({
                                 _id: student._id,
@@ -606,21 +613,24 @@ export default function Students() {
                               });
                               setIsFaceModalOpen(true);
                             }}
-                            className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-700 dark:text-[#cbe9fd] bg-blue-500/10 hover:bg-blue-500/20 px-2.5 py-1 rounded-full border border-blue-500/30 transition-all cursor-pointer"
-                            title="Bật webcam quét 5 góc khuôn mặt chuẩn KYC"
+                            aria-label={`Đăng ký khuôn mặt cho ${student.fullName}`}
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-700 dark:text-sky-200 bg-blue-500/10 hover:bg-blue-500/20 px-2.5 py-1 rounded-full border border-blue-500/30 transition-all cursor-pointer"
+                            title="Quét webcam 5 góc khuôn mặt"
                           >
-                            <ScanFace className="w-3.5 h-3.5 text-blue-600 dark:text-[#3781fc]" /> Đăng ký Face ID
+                            <ScanFace className="w-3.5 h-3.5 text-blue-600 dark:text-[var(--color-azure)]" /> Đăng ký khuôn mặt
                           </button>
                         )}
                       </td>
                       <td className="px-6 py-3.5">
-                        <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${STATUS_MAP[student.status]?.color || 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'}`}>
+                        <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border ${STATUS_MAP[student.status]?.color || 'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400'}`}>
                           {STATUS_MAP[student.status]?.label || student.status}
                         </span>
                       </td>
                       <td className="px-6 py-3.5 text-right">
                         <div className="flex gap-1 justify-end items-center">
                           <button
+                            type="button"
+                            aria-label={`Quét khuôn mặt cho ${student.fullName}`}
                             onClick={() => {
                               setSelectedStudentForFace({
                                 _id: student._id,
@@ -632,18 +642,22 @@ export default function Students() {
                               setIsFaceModalOpen(true);
                             }}
                             className="p-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded-lg transition-colors cursor-pointer"
-                            title="Quét & Đăng ký Face ID (KYC)"
+                            title="Quét và đăng ký khuôn mặt"
                           >
                             <ScanFace className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={() => handleResetPassword(student)}
+                            type="button"
+                            aria-label={`Đặt lại mật khẩu cho ${student.fullName}`}
+                            onClick={() => setConfirmAction({ type: 'reset', target: student })}
                             className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 rounded-lg transition-colors cursor-pointer"
                             title="Đặt lại mật khẩu về mặc định 123456"
                           >
                             <KeyRound className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
+                            aria-label={`Phân quyền tài khoản cho ${student.fullName}`}
                             onClick={() => {
                               setSelectedForUser({
                                 fullName: student.fullName,
@@ -654,20 +668,24 @@ export default function Students() {
                               });
                               setIsUserModalOpen(true);
                             }}
-                            className="p-1.5 text-slate-500 hover:text-blue-600 dark:hover:text-[#3781fc] hover:bg-slate-100 dark:hover:bg-white/5 rounded-lg transition-colors cursor-pointer"
-                            title="Phân quyền & Kiểm tra tài khoản User"
+                            className="p-1.5 text-slate-500 hover:text-blue-600 dark:hover:text-[var(--color-azure)] hover:bg-slate-100 dark:hover:bg-white/5 rounded-lg transition-colors cursor-pointer"
+                            title="Phân quyền tài khoản"
                           >
                             <ShieldCheck className="w-4 h-4" />
                           </button>
                           <button
+                            type="button"
+                            aria-label={`Sửa hồ sơ ${student.fullName}`}
                             onClick={() => { setEditingStudent(student); setIsModalOpen(true); }}
-                            className="p-1.5 text-blue-600 dark:text-[#3781fc] hover:bg-blue-50 dark:hover:bg-white/5 rounded-lg cursor-pointer transition-colors"
+                            className="p-1.5 text-blue-600 dark:text-[var(--color-azure)] hover:bg-blue-50 dark:hover:bg-white/5 rounded-lg cursor-pointer transition-colors"
                             title="Sửa hồ sơ"
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={() => handleDelete(student._id)}
+                            type="button"
+                            aria-label={`Xóa hồ sơ ${student.fullName}`}
+                            onClick={() => setConfirmAction({ type: 'delete', target: student })}
                             className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-white/5 rounded-lg cursor-pointer transition-colors"
                             title="Xóa hồ sơ"
                           >
@@ -730,32 +748,35 @@ export default function Students() {
       >
         <div className="space-y-5">
           <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Phạm vi xuất</label>
-            <div className="grid grid-cols-2 gap-3">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-300 block">Phạm vi xuất</span>
+            <div className="grid grid-cols-2 gap-3" role="group" aria-label="Phạm vi xuất dữ liệu">
               <button
                 type="button"
+                aria-pressed={exportScope === 'all'}
                 onClick={() => setExportScope('all')}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${exportScope === 'all' ? 'border-blue-600 bg-blue-50/60 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200 font-bold shadow-2xs' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
               >
                 <p className="text-xs font-black">Tất cả sinh viên</p>
-                <p className="text-[11px] opacity-75 mt-0.5">{students.length} bản ghi</p>
+                <p className="text-[11px] opacity-75 mt-0.5 tabular-nums">{students.length} bản ghi</p>
               </button>
               <button
                 type="button"
+                aria-pressed={exportScope === 'filtered'}
                 onClick={() => setExportScope('filtered')}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${exportScope === 'filtered' ? 'border-blue-600 bg-blue-50/60 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200 font-bold shadow-2xs' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
               >
                 <p className="text-xs font-black">Theo bộ lọc</p>
-                <p className="text-[11px] opacity-75 mt-0.5">{filteredStudents.length} bản ghi</p>
+                <p className="text-[11px] opacity-75 mt-0.5 tabular-nums">{filteredStudents.length} bản ghi</p>
               </button>
             </div>
           </div>
 
           <div className="space-y-2">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Định dạng tệp tin</label>
-            <div className="grid grid-cols-2 gap-3">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-300 block">Định dạng tệp tin</span>
+            <div className="grid grid-cols-2 gap-3" role="group" aria-label="Định dạng tệp xuất">
               <button
                 type="button"
+                aria-pressed={exportFormat === 'xlsx'}
                 onClick={() => setExportFormat('xlsx')}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${exportFormat === 'xlsx' ? 'border-teal-600 bg-teal-50/60 dark:bg-teal-950/40 text-teal-900 dark:text-teal-200 font-bold shadow-2xs' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
               >
@@ -764,6 +785,7 @@ export default function Students() {
               </button>
               <button
                 type="button"
+                aria-pressed={exportFormat === 'csv'}
                 onClick={() => setExportFormat('csv')}
                 className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${exportFormat === 'csv' ? 'border-teal-600 bg-teal-50/60 dark:bg-teal-950/40 text-teal-900 dark:text-teal-200 font-bold shadow-2xs' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'}`}
               >
@@ -805,10 +827,40 @@ export default function Students() {
           user={selectedStudentForFace}
           onSuccess={() => {
             fetchStudents();
-            toast.success(`Đã cập nhật khuôn mặt Face ID cho sinh viên ${selectedStudentForFace.fullName}!`);
+            toast.success(`Đã cập nhật khuôn mặt cho sinh viên ${selectedStudentForFace.fullName}!`);
           }}
         />
       )}
+
+      <ConfirmDialog
+        isOpen={!!confirmAction}
+        onClose={() => setConfirmAction(null)}
+        onConfirm={handleConfirmAction}
+        loading={bulkLoading}
+        variant={confirmAction?.type === 'delete' ? 'danger' : 'warning'}
+        title={
+          confirmAction?.type === 'delete'
+            ? 'Xác nhận xóa hồ sơ sinh viên'
+            : confirmAction?.type === 'bulk'
+            ? 'Cấp tài khoản dự thi hàng loạt'
+            : 'Đặt lại mật khẩu sinh viên'
+        }
+        description={
+          confirmAction?.type === 'delete'
+            ? `Bạn có chắc chắn muốn xóa hồ sơ sinh viên "${confirmAction.target?.fullName || ''}"?`
+            : confirmAction?.type === 'bulk'
+            ? 'Hệ thống sẽ đồng bộ và cấp tài khoản dự thi với mật khẩu mặc định là 123456 cho toàn bộ thí sinh. Bạn có muốn thực hiện ngay?'
+            : `Bạn có chắc muốn đặt lại mật khẩu của sinh viên "${confirmAction?.target?.fullName || ''}" (${confirmAction?.target?.email || ''}) về mặc định "123456"?`
+        }
+        confirmLabel={
+          confirmAction?.type === 'delete'
+            ? 'Xóa hồ sơ'
+            : confirmAction?.type === 'bulk'
+            ? 'Cấp tài khoản'
+            : 'Đặt lại MK'
+        }
+        cancelLabel="Hủy"
+      />
     </motion.div>
   );
 }

@@ -1,19 +1,99 @@
 /**
  * =========================================================================
  * EXAM PAPER CONTROLLER (Tuân thủ Single Responsibility Principle - SRP)
- * Quản lý vòng đời của Đề thi (Exam Papers): Upload, phân tích ma trận câu hỏi,
- * tạo đề thủ công / tự động, tra cứu và cập nhật cấu trúc đề thi.
+ * Quản lý vòng đời của Đề thi (Exam Papers): Upload, kiểm định đề hợp lệ,
+ * kiểm tra lạc chủ đề / sai môn học, phân tích ma trận câu hỏi, tạo / cập nhật /
+ * xóa đề thi và chạy kiểm thử mã nguồn.
  * =========================================================================
  */
 
+const fs = require('fs');
+const path = require('path');
 const mongoose = require('mongoose');
 const ExamPaper = require('../models/examPaper.model');
+const ExamSession = require('../models/examSession.model');
 const Course = require('../models/course.model');
 const User = require('../models/user.model');
 const { parseExamFile } = require('../utils/examFileParser');
-const { toPaperSummaryDTO } = require('../dtos/examPaper.dto');
+const { analyzeSubjectTopicMatch } = require('../utils/subjectTopicMatcher');
+const codeRunnerService = require('../services/codeRunner.service');
+const aiQuizGeneratorService = require('../services/aiQuizGenerator.service');
+const documentRagService = require('../services/documentRag.service');
 
-// Tải lên file đề thi (PDF, DOCX, Ảnh) kèm phân tích câu hỏi & ma trận đáp án tự động
+const VALID_PAPER_TYPES = new Set(['STRUCTURED_QUIZ', 'FILE_ATTACHED', 'STRUCTURED']);
+const VALID_SUBMISSION_MODES = new Set(['OMR_BUBBLE_SHEET', 'ESSAY_TEXT', 'FILE_UPLOAD', 'HYBRID', 'ONLINE_ONLY']);
+
+/**
+ * Chuẩn hóa từng câu hỏi từ payload client gửi lên (hỗ trợ cả 8 dạng câu hỏi)
+ */
+function normalizeIncomingQuestion(q, idx) {
+  const qType = q.type || 'MULTIPLE_CHOICE';
+  const isNoOptionType = qType === 'ESSAY' || qType === 'CODING_PROBLEM' || qType === 'FILL_IN_BLANK';
+
+  let corrList = [];
+  if (!isNoOptionType) {
+    if (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0) {
+      corrList = q.correctAnswers.map(Number).filter((n) => !Number.isNaN(n));
+    } else if (Array.isArray(q.correctAnswer)) {
+      corrList = q.correctAnswer.map(Number).filter((n) => !Number.isNaN(n));
+    } else if (q.correctAnswer !== undefined && q.correctAnswer !== null && q.correctAnswer !== '') {
+      const num = Number(q.correctAnswer);
+      if (!Number.isNaN(num)) corrList = [num];
+    }
+  }
+
+  const rawOptions = Array.isArray(q.options) ? q.options : [];
+  const hasOptions = rawOptions.some((o) => String(o || '').trim() !== '');
+  let options = [];
+  if (!isNoOptionType) {
+    if (qType === 'GEOMETRY_CANVAS' || qType === 'CODE_DEBUG') {
+      options = hasOptions ? rawOptions : [];
+    } else {
+      options = rawOptions.length >= 2 ? rawOptions : ['A', 'B', 'C', 'D'];
+    }
+  }
+
+  const corrValue = isNoOptionType
+    ? null
+    : corrList.length > 1
+    ? corrList
+    : corrList.length === 1
+    ? corrList[0]
+    : 0;
+
+  return {
+    stt: q.stt || idx + 1,
+    type: qType,
+    content: q.content || q.prompt || `Câu ${idx + 1}`,
+    image: q.image || q.imageUrl || null,
+    imageCaption: q.imageCaption || '',
+    options,
+    correctAnswer: corrValue,
+    correctAnswers: corrList,
+    selectionMode: q.selectionMode || (corrList.length > 1 ? 'MULTIPLE' : 'SINGLE'),
+    scoringMode: q.scoringMode || 'ALL_OR_NOTHING',
+    score: Number(q.score) > 0 ? Number(q.score) : 0.5,
+    minWords: Number(q.minWords) || 0,
+    submissionMethod: q.submissionMethod || (qType === 'ESSAY' ? 'TEXT_EDITOR' : 'AUTO'),
+    allowAttachment: q.allowAttachment !== undefined ? Boolean(q.allowAttachment) : true,
+    explanation: q.explanation || '',
+    gradingGuide: q.gradingGuide || '',
+    timeLimitSeconds: q.timeLimitSeconds ? Number(q.timeLimitSeconds) : 20,
+    blankTemplate: q.blankTemplate || '',
+    blankAnswers: Array.isArray(q.blankAnswers) ? q.blankAnswers : [],
+    audioUrl: q.audioUrl || null,
+    audioName: q.audioName || null,
+    playLimit: Number(q.playLimit) > 0 ? Number(q.playLimit) : 2,
+    geometryData: q.geometryData || null,
+    buggyCode: q.buggyCode || '',
+    fixedCode: q.fixedCode || '',
+    codeLanguage: q.codeLanguage || 'cpp',
+    starterCode: q.starterCode || '',
+    testCases: Array.isArray(q.testCases) ? q.testCases : []
+  };
+}
+
+// 1. Tải lên file đề thi (PDF, DOCX, TXT, Ảnh) kèm kiểm định cấu trúc & kiểm tra lạc chủ đề
 exports.uploadPaperFile = async (req, res) => {
   try {
     if (!req.file) {
@@ -21,7 +101,6 @@ exports.uploadPaperFile = async (req, res) => {
     }
     const fileUrl = `/uploads/exam-papers/${req.file.filename}`;
 
-    // Tự động phân tích câu hỏi & đáp án đúng từ file
     let parsedData = null;
     try {
       parsedData = await parseExamFile(req.file.path, req.file.originalname);
@@ -29,7 +108,51 @@ exports.uploadPaperFile = async (req, res) => {
       console.warn('Lỗi phân tích file đề thi tự động:', parseErr.message);
     }
 
+    // Nếu file là văn bản (Word/PDF/TXT) nhưng hoàn toàn không phải đề thi -> Báo lỗi rõ & xóa file rác
+    if (parsedData && parsedData.isValidExam === false) {
+      try {
+        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+
+      return res.status(422).json({
+        success: false,
+        code: parsedData.documentKind || 'INVALID_EXAM_STRUCTURE',
+        message: parsedData.validationError || 'Tệp tải lên không đúng cấu trúc đề thi hợp lệ!'
+      });
+    }
+
+    // Đối chiếu chủ đề / môn học với học phần đang chọn
+    const courseId = req.body?.courseId || req.query?.courseId;
+    let topicCheck = {
+      isMismatch: false,
+      severity: 'NONE',
+      detectedTopic: parsedData?.metadata?.subject || null,
+      selectedCourseName: null,
+      suggestedCourse: null,
+      reason: ''
+    };
+
+    try {
+      const allCourses = await Course.find().lean();
+      const selectedCourse =
+        (courseId && mongoose.Types.ObjectId.isValid(courseId)
+          ? allCourses.find((c) => String(c._id) === String(courseId))
+          : null) || allCourses[0] || null;
+
+      if (parsedData && selectedCourse) {
+        topicCheck = analyzeSubjectTopicMatch({
+          parsed: parsedData,
+          selectedCourse,
+          allCourses
+        });
+      }
+    } catch (topicErr) {
+      console.warn('Lỗi kiểm tra chủ đề đề thi:', topicErr.message);
+    }
+
     const hasParsedQuestions = parsedData && parsedData.canParseText && parsedData.detectedQuestionsCount > 0;
+    const containsEmbeddedAnswers = Boolean(parsedData?.containsEmbeddedAnswers);
+    const autoHideOriginalFile = containsEmbeddedAnswers;
 
     return res.json({
       success: true,
@@ -41,7 +164,10 @@ exports.uploadPaperFile = async (req, res) => {
         fileName: req.file.originalname,
         fileSize: req.file.size,
         mimeType: req.file.mimetype,
-        parsed: parsedData
+        parsed: parsedData,
+        topicCheck,
+        containsEmbeddedAnswers,
+        autoHideOriginalFile
       }
     });
   } catch (err) {
@@ -49,17 +175,207 @@ exports.uploadPaperFile = async (req, res) => {
   }
 };
 
-// Tạo đề thi mới (Thủ công hoặc kèm File đề thi)
+// 1b. Tải lên hình ảnh / âm thanh minh họa câu hỏi vào thư mục bền vững
+exports.uploadQuestionMedia = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Chưa có tệp media nào được tải lên!' });
+    }
+    return res.json({
+      success: true,
+      message: 'Tải lên tệp media thành công!',
+      data: {
+        url: `/uploads/question-media/${req.file.filename}`,
+        fileName: req.file.originalname,
+        fileSize: req.file.size,
+        mimeType: req.file.mimetype
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// 1c. Chạy kiểm thử mã nguồn thật theo testCases
+exports.runCodeTests = async (req, res) => {
+  try {
+    const { code, language, testCases } = req.body || {};
+    const result = await codeRunnerService.runCodeTests({ code, language, testCases });
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// 1d. Sinh bộ câu hỏi Quiz tự động từ tài liệu (PDF/Slide/DOCX/TXT/Ảnh) hoặc kho RAG bằng Gemini AI
+exports.generateQuizFromDocument = async (req, res) => {
+  if (typeof req.setTimeout === 'function') req.setTimeout(180000);
+  if (typeof res.setTimeout === 'function') res.setTimeout(180000);
+
+  try {
+    const {
+      knowledgeId = null,
+      pageRange = '',
+      questionCount = 10,
+      difficulty = 'MIXED',
+      questionMode = 'PURE_MCQ',
+      focusTopic = '',
+      existingPrompts = [],
+      secondsPerQuestion = 20,
+      scorePerQuestion = 1.0,
+      courseId = null
+    } = req.body || {};
+
+    if (!req.file && !knowledgeId) {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_DOCUMENT_FILE',
+        message: 'Vui lòng chọn tệp tài liệu hoặc chọn một tài liệu đã nạp trong kho RAG!'
+      });
+    }
+
+    let parsedExistingPrompts = [];
+    if (Array.isArray(existingPrompts)) {
+      parsedExistingPrompts = existingPrompts;
+    } else if (typeof existingPrompts === 'string' && existingPrompts.trim()) {
+      try {
+        const arr = JSON.parse(existingPrompts);
+        if (Array.isArray(arr)) parsedExistingPrompts = arr;
+      } catch (_) {}
+    }
+
+    const result = await aiQuizGeneratorService.generateQuizFromDocument({
+      filePath: req.file?.path || null,
+      originalName: req.file?.originalname || '',
+      knowledgeId: knowledgeId ? String(knowledgeId).trim() : null,
+      pageRange: String(pageRange || '').trim(),
+      questionCount,
+      difficulty,
+      questionMode,
+      focusTopic,
+      existingPrompts: parsedExistingPrompts,
+      secondsPerQuestion,
+      scorePerQuestion,
+      courseId: courseId && mongoose.Types.ObjectId.isValid(String(courseId)) ? courseId : null,
+      userId: req.user?._id || null
+    });
+
+    const sourceLabel = req.file?.originalname || result.suggestedTitle || 'Kho tài liệu RAG';
+    return res.json({
+      success: true,
+      message: result.tokenUsage?.cacheHit
+        ? `RAG Cache Hit (${result.modelUsed}): Tạo ${result.generatedCount} câu hỏi từ "${sourceLabel}" — Tiết kiệm ~${result.tokenUsage.estimatedSavedPercent}% token!`
+        : `AI (${result.modelUsed}) đã lập chỉ mục & tạo ${result.generatedCount} câu hỏi từ "${sourceLabel}"!`,
+      data: result
+    });
+  } catch (err) {
+    console.error('Lỗi generateQuizFromDocument:', err.message);
+    return res.status(err.statusCode || 500).json({
+      success: false,
+      code: err.code || 'AI_QUIZ_GENERATION_FAILED',
+      message: err.message || 'Không thể sinh câu hỏi Quiz từ tài liệu này.'
+    });
+  } finally {
+    if (req.file?.path) {
+      try {
+        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+    }
+  }
+};
+
+// 1e. Lấy danh sách tài liệu đã lập chỉ mục trong kho RAG (để tái sử dụng 0 token đọc lại file)
+exports.getKnowledgeDocuments = async (req, res) => {
+  try {
+    const docs = await documentRagService.listRecentKnowledge({
+      courseId: req.query?.courseId || null,
+      limit: 25
+    });
+    return res.json({
+      success: true,
+      data: docs
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// 1f. Bóc tách câu hỏi từ đề thi PDF scan / ảnh bằng AI (có cache SHA-256)
+exports.extractScanPaperWithAi = async (req, res) => {
+  if (typeof req.setTimeout === 'function') req.setTimeout(180000);
+  if (typeof res.setTimeout === 'function') res.setTimeout(180000);
+
+  let tempUploaded = false;
+  let targetPath = null;
+  let targetName = '';
+
+  try {
+    if (req.file) {
+      tempUploaded = true;
+      targetPath = req.file.path;
+      targetName = req.file.originalname;
+    } else if (req.body?.fileUrl) {
+      const rawUrl = String(req.body.fileUrl).trim();
+      const baseName = path.basename(rawUrl);
+      const examPapersDir = path.resolve(__dirname, '..', '..', 'uploads', 'exam-papers');
+      const resolvedPath = path.resolve(examPapersDir, baseName);
+      if (!resolvedPath.startsWith(examPapersDir) || !fs.existsSync(resolvedPath)) {
+        return res.status(404).json({
+          success: false,
+          code: 'SCAN_FILE_NOT_FOUND',
+          message: 'Không tìm thấy tệp đề thi scan đã tải lên trên máy chủ.'
+        });
+      }
+      targetPath = resolvedPath;
+      targetName = req.body?.fileName || baseName;
+    } else {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_SCAN_FILE',
+        message: 'Vui lòng tải lên tệp đề thi scan hoặc cung cấp fileUrl hợp lệ.'
+      });
+    }
+
+    const result = await aiQuizGeneratorService.extractScannedExamPaper({
+      filePath: targetPath,
+      originalName: targetName,
+      pageRange: String(req.body?.pageRange || '').trim()
+    });
+
+    return res.json({
+      success: true,
+      message: result.tokenUsage?.cacheHit
+        ? `Đã khôi phục ${result.parsed.detectedQuestionsCount} câu hỏi từ Cache đề Scan (0 token)!`
+        : `AI đã bóc tách thành công ${result.parsed.detectedQuestionsCount} câu hỏi từ đề thi Scan!`,
+      data: result
+    });
+  } catch (err) {
+    console.error('Lỗi extractScanPaperWithAi:', err.message);
+    return res.status(err.statusCode || 500).json({
+      success: false,
+      code: err.code || 'SCAN_EXTRACTION_FAILED',
+      message: err.message || 'Không thể bóc tách đề thi scan bằng AI.'
+    });
+  } finally {
+    if (tempUploaded && targetPath) {
+      try {
+        if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+      } catch (_) {}
+    }
+  }
+};
+
+// 2. Tạo đề thi mới (Thủ công, Studio 8 khối hoặc kèm File đề thi)
 exports.createExamPaper = async (req, res) => {
   try {
-    const { 
-      code, 
-      title, 
-      subject, 
-      durationMinutes, 
-      totalScore = 10.0, 
-      shuffleQuestions, 
-      shuffleOptions, 
+    const {
+      code,
+      title,
+      subject,
+      durationMinutes,
+      totalScore = 10.0,
+      shuffleQuestions,
+      shuffleOptions,
       questions,
       paperType = 'STRUCTURED_QUIZ',
       structureType = 'PURE_MCQ',
@@ -71,16 +387,21 @@ exports.createExamPaper = async (req, res) => {
       totalQuestions = 0,
       submissionMode = 'OMR_BUBBLE_SHEET',
       answerKeyString = '',
-      answerKey = [] // mảng đáp án index [0, 1, 2, 3...] hoặc mảng các đáp án [[0], [1, 2], ...]
+      answerKey = [],
+      containsEmbeddedAnswers = false,
+      hideOriginalFileFromCandidate = false
     } = req.body;
 
-    // Kiểm tra mã trùng
+    if (!code || !title) {
+      return res.status(400).json({ success: false, message: 'Vui lòng cung cấp đầy đủ Mã đề và Tiêu đề đề thi!' });
+    }
+
     const existing = await ExamPaper.findOne({ code: code.trim().toUpperCase() });
     if (existing) {
       return res.status(400).json({ success: false, message: `Mã đề thi "${code}" đã tồn tại trên hệ thống!` });
     }
 
-    // 1. Giải quyết Course / Subject an toàn tuyệt đối (tránh CastError khi truyền string name)
+    // 1. Giải quyết Course / Subject
     let courseDoc = null;
     if (subject && mongoose.Types.ObjectId.isValid(subject)) {
       courseDoc = await Course.findById(subject);
@@ -106,7 +427,7 @@ exports.createExamPaper = async (req, res) => {
       });
     }
 
-    // 2. Giải quyết createdBy an toàn
+    // 2. Giải quyết createdBy
     let createdByUserId = req.user ? req.user._id : null;
     if (!createdByUserId || !mongoose.Types.ObjectId.isValid(createdByUserId)) {
       const adminUser = await User.findOne({ email: 'admin@examguard.edu.vn' }) || await User.findOne();
@@ -118,50 +439,13 @@ exports.createExamPaper = async (req, res) => {
     let finalQuestions = [];
 
     if (Array.isArray(questions) && questions.length > 0) {
-      // Đã có danh sách câu hỏi chi tiết từ client (hỗ trợ cả trắc nghiệm đơn, nhiều đáp án đúng, và tự luận)
-      finalQuestions = questions.map((q, idx) => {
-        const isEssay = q.type === 'ESSAY' || q.type === 'CODING_PROBLEM';
-        const corrAns = isEssay ? null : (q.correctAnswer !== undefined ? q.correctAnswer : 0);
-        const corrList = Array.isArray(corrAns) 
-          ? corrAns.map(Number) 
-          : (corrAns !== null && corrAns !== undefined ? [Number(corrAns)] : []);
-
-        return {
-          stt: q.stt || (idx + 1),
-          type: q.type || 'MULTIPLE_CHOICE',
-          content: q.content || q.prompt || `Câu ${idx + 1}`,
-          image: q.image || q.imageUrl || null,
-          options: isEssay ? [] : (q.options || ['A', 'B', 'C', 'D']),
-          correctAnswer: corrAns,
-          correctAnswers: corrList,
-          selectionMode: q.selectionMode || (corrList.length > 1 ? 'MULTIPLE' : 'SINGLE'),
-          scoringMode: q.scoringMode || 'ALL_OR_NOTHING',
-          score: Number(q.score) > 0 ? Number(q.score) : 0.5,
-          minWords: q.minWords || 0,
-          submissionMethod: q.submissionMethod || 'TEXT_EDITOR',
-          allowAttachment: Boolean(q.allowAttachment),
-          explanation: q.explanation || (isEssay ? 'Câu hỏi tự luận' : `Đáp án câu số ${idx + 1}`),
-          timeLimitSeconds: q.timeLimitSeconds ? Number(q.timeLimitSeconds) : 20,
-          blankTemplate: q.blankTemplate || '',
-          blankAnswers: q.blankAnswers || [],
-          audioUrl: q.audioUrl || null,
-          audioName: q.audioName || null,
-          playLimit: q.playLimit || 2,
-          geometryData: q.geometryData || null,
-          buggyCode: q.buggyCode || '',
-          fixedCode: q.fixedCode || '',
-          codeLanguage: q.codeLanguage || 'cpp',
-          starterCode: q.starterCode || '',
-          testCases: q.testCases || []
-        };
-      });
+      finalQuestions = questions.map((q, idx) => normalizeIncomingQuestion(q, idx));
     } else if (fileUrl && totalQuestions > 0) {
-      // Đề thi dạng File đính kèm + Phiếu trả lời trắc nghiệm (OMR Bubble Sheet)
       const count = Number(totalQuestions);
       const scorePerQ = count > 0 ? parseFloat((Number(totalScore) / count).toFixed(3)) : 0.25;
 
       for (let i = 0; i < count; i++) {
-        let corr = 0; // Mặc định đáp án A (index 0)
+        let corr = 0;
         let corrList = [0];
 
         if (Array.isArray(answerKey) && answerKey[i] !== undefined) {
@@ -173,7 +457,7 @@ exports.createExamPaper = async (req, res) => {
             corrList = [corr];
           }
         } else if (answerKeyString && answerKeyString[i]) {
-          const charMap = { 'A': 0, 'B': 1, 'C': 2, 'D': 3, 'E': 4, 'F': 5 };
+          const charMap = { A: 0, B: 1, C: 2, D: 3, E: 4, F: 5 };
           const c = answerKeyString[i].toUpperCase();
           if (charMap[c] !== undefined) {
             corr = charMap[c];
@@ -194,7 +478,6 @@ exports.createExamPaper = async (req, res) => {
         });
       }
     } else {
-      // Mặc định tạo khung 5 câu mẫu
       finalQuestions = [
         {
           stt: 1,
@@ -210,48 +493,53 @@ exports.createExamPaper = async (req, res) => {
           correctAnswers: [0],
           score: 2.0,
           explanation: 'Kế thừa (Inheritance) cho phép lớp con tái sử dụng mã nguồn của lớp cha.'
-        },
-        {
-          stt: 2,
-          type: 'MULTIPLE_CHOICE',
-          content: 'Độ phức tạp thời gian trung bình của thuật toán QuickSort là gì?',
-          options: ['O(n)', 'O(n log n)', 'O(n^2)', 'O(1)'],
-          correctAnswer: 1,
-          correctAnswers: [1],
-          score: 2.0,
-          explanation: 'QuickSort có độ phức tạp trung bình là O(n log n).'
         }
       ];
     }
 
     const calculatedTotalScore = finalQuestions.reduce((acc, q) => acc + (Number(q.score) || 0), 0);
+    const safePaperType = VALID_PAPER_TYPES.has(paperType)
+      ? paperType
+      : fileUrl
+      ? 'FILE_ATTACHED'
+      : 'STRUCTURED_QUIZ';
+    const safeSubmissionMode = VALID_SUBMISSION_MODES.has(submissionMode)
+      ? submissionMode
+      : fileUrl
+      ? 'OMR_BUBBLE_SHEET'
+      : 'ONLINE_ONLY';
+
+    const autoMcqCount = finalQuestions.filter((q) => q.type !== 'ESSAY' && q.type !== 'CODING_PROBLEM').length;
+    const autoEssayCount = finalQuestions.filter((q) => q.type === 'ESSAY' || q.type === 'CODING_PROBLEM').length;
 
     const paper = await ExamPaper.create({
       code: code.trim().toUpperCase(),
       title: title.trim(),
       subject: courseDoc._id,
+      subjectName: courseDoc.name || '',
       durationMinutes: Number(durationMinutes) || 60,
       totalScore: calculatedTotalScore > 0 ? parseFloat(calculatedTotalScore.toFixed(2)) : Number(totalScore),
       totalQuestions: finalQuestions.length,
       shuffleQuestions: Boolean(shuffleQuestions),
       shuffleOptions: Boolean(shuffleOptions),
-      paperType: paperType || (fileUrl ? 'FILE_ATTACHED_QUIZ' : 'STRUCTURED_QUIZ'),
-      structureType: structureType || 'PURE_MCQ',
-      mcqCount: Number(mcqCount) || finalQuestions.filter(q => q.type !== 'ESSAY' && q.type !== 'CODING_PROBLEM').length,
-      essayCount: Number(essayCount) || finalQuestions.filter(q => q.type === 'ESSAY' || q.type === 'CODING_PROBLEM').length,
+      paperType: safePaperType,
+      structureType: structureType || (autoEssayCount > 0 && autoMcqCount > 0 ? 'HYBRID' : autoEssayCount > 0 ? 'PURE_ESSAY' : 'PURE_MCQ'),
+      mcqCount: Number(mcqCount) || autoMcqCount,
+      essayCount: Number(essayCount) || autoEssayCount,
       fileUrl: fileUrl || null,
       fileName: fileName || null,
       fileSize: Number(fileSize) || 0,
-      submissionMode: submissionMode || (fileUrl ? 'OMR_BUBBLE_SHEET' : 'HYBRID_ONLINE'),
+      submissionMode: safeSubmissionMode,
       answerKeyString: answerKeyString || '',
+      containsEmbeddedAnswers: Boolean(containsEmbeddedAnswers),
+      hideOriginalFileFromCandidate: Boolean(hideOriginalFileFromCandidate || containsEmbeddedAnswers),
       isQuizArena: Boolean(req.body.isQuizArena),
       quizSettings: req.body.quizSettings || {
-        enableTimeLimitPerQuestion: false,
-        timeLimitPerQuestionSeconds: 20,
-        enablePointMultiplier: true,
-        enableStreakBonus: true
+        defaultTimePerQuestion: 20,
+        speedBonus: true
       },
       questions: finalQuestions,
+      status: 'APPROVED',
       createdBy: createdByUserId
     });
 
@@ -266,7 +554,7 @@ exports.createExamPaper = async (req, res) => {
   }
 };
 
-// Lấy danh sách đề thi
+// 3. Lấy danh sách đề thi
 exports.getExamPapers = async (req, res) => {
   try {
     const { subject, status, search } = req.query;
@@ -291,7 +579,7 @@ exports.getExamPapers = async (req, res) => {
   }
 };
 
-// Lấy chi tiết đề thi (Dành cho Giảng viên/Admin soạn đề)
+// 4. Lấy chi tiết đề thi
 exports.getExamPaperDetail = async (req, res) => {
   try {
     const paper = await ExamPaper.findById(req.params.id)
@@ -308,7 +596,7 @@ exports.getExamPaperDetail = async (req, res) => {
   }
 };
 
-// Cập nhật đề thi (Dành cho Giảng viên/Admin lưu chỉnh sửa từ Builder)
+// 5. Cập nhật đề thi
 exports.updateExamPaper = async (req, res) => {
   try {
     const { id } = req.params;
@@ -322,7 +610,13 @@ exports.updateExamPaper = async (req, res) => {
       shuffleQuestions,
       shuffleOptions,
       paperType,
-      submissionMode
+      submissionMode,
+      structureType,
+      fileUrl,
+      fileName,
+      fileSize,
+      containsEmbeddedAnswers,
+      hideOriginalFileFromCandidate
     } = req.body;
 
     const paper = await ExamPaper.findById(id);
@@ -330,57 +624,82 @@ exports.updateExamPaper = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy đề thi cần cập nhật!' });
     }
 
+    if (code && code.trim().toUpperCase() !== paper.code) {
+      const dup = await ExamPaper.findOne({ code: code.trim().toUpperCase(), _id: { $ne: id } });
+      if (dup) {
+        return res.status(400).json({ success: false, message: `Mã đề thi "${code}" đã tồn tại trên hệ thống!` });
+      }
+      paper.code = code.trim().toUpperCase();
+    }
+
     if (title) paper.title = title.trim();
-    if (code) paper.code = code.trim().toUpperCase();
-    if (durationMinutes) paper.durationMinutes = durationMinutes;
-    if (totalScore) paper.totalScore = totalScore;
-    if (subject && mongoose.Types.ObjectId.isValid(subject)) paper.subject = subject;
-    if (shuffleQuestions !== undefined) paper.shuffleQuestions = shuffleQuestions;
-    if (shuffleOptions !== undefined) paper.shuffleOptions = shuffleOptions;
-    if (paperType) paper.paperType = paperType;
-    if (submissionMode) paper.submissionMode = submissionMode;
-    if (req.body.isQuizArena !== undefined) paper.isQuizArena = req.body.isQuizArena;
+    if (durationMinutes) paper.durationMinutes = Number(durationMinutes);
+    if (totalScore !== undefined) paper.totalScore = Number(totalScore);
+    if (subject && mongoose.Types.ObjectId.isValid(subject)) {
+      paper.subject = subject;
+      const cDoc = await Course.findById(subject).lean();
+      if (cDoc) paper.subjectName = cDoc.name;
+    }
+    if (shuffleQuestions !== undefined) paper.shuffleQuestions = Boolean(shuffleQuestions);
+    if (shuffleOptions !== undefined) paper.shuffleOptions = Boolean(shuffleOptions);
+    if (paperType && VALID_PAPER_TYPES.has(paperType)) paper.paperType = paperType;
+    if (submissionMode && VALID_SUBMISSION_MODES.has(submissionMode)) paper.submissionMode = submissionMode;
+    if (structureType) paper.structureType = structureType;
+    if (fileUrl !== undefined) paper.fileUrl = fileUrl;
+    if (fileName !== undefined) paper.fileName = fileName;
+    if (fileSize !== undefined) paper.fileSize = Number(fileSize) || 0;
+    if (containsEmbeddedAnswers !== undefined) paper.containsEmbeddedAnswers = Boolean(containsEmbeddedAnswers);
+    if (hideOriginalFileFromCandidate !== undefined) {
+      paper.hideOriginalFileFromCandidate = Boolean(hideOriginalFileFromCandidate);
+    }
+    if (req.body.isQuizArena !== undefined) paper.isQuizArena = Boolean(req.body.isQuizArena);
     if (req.body.quizSettings) paper.quizSettings = req.body.quizSettings;
 
     if (Array.isArray(questions)) {
-      paper.questions = questions.map((q, idx) => {
-        const isEssay = q.type === 'ESSAY' || q.type === 'CODING_PROBLEM';
-        const corrList = Array.isArray(q.correctAnswers)
-          ? q.correctAnswers.map(Number)
-          : (q.correctAnswer !== undefined && q.correctAnswer !== null ? [Number(q.correctAnswer)] : []);
-
-        return {
-          stt: q.stt || (idx + 1),
-          type: q.type || 'MULTIPLE_CHOICE',
-          score: Number(q.score) > 0 ? Number(q.score) : 1.0,
-          content: q.content || q.prompt || `Câu hỏi ${idx + 1}`,
-          explanation: q.explanation || '',
-          timeLimitSeconds: q.timeLimitSeconds ? Number(q.timeLimitSeconds) : 20,
-          options: isEssay ? [] : (q.options || ['A', 'B', 'C', 'D']),
-          correctAnswers: corrList,
-          correctAnswer: corrList.length > 0 ? corrList[0] : null,
-          selectionMode: q.selectionMode || (corrList.length > 1 ? 'MULTIPLE' : 'SINGLE'),
-          image: q.image || q.imageUrl || null,
-          blankTemplate: q.blankTemplate || '',
-          blankAnswers: q.blankAnswers || [],
-          audioUrl: q.audioUrl || null,
-          audioName: q.audioName || null,
-          playLimit: q.playLimit || 2,
-          geometryData: q.geometryData || null,
-          buggyCode: q.buggyCode || '',
-          fixedCode: q.fixedCode || '',
-          codeLanguage: q.codeLanguage || 'cpp',
-          starterCode: q.starterCode || '',
-          testCases: q.testCases || []
-        };
-      });
+      paper.questions = questions.map((q, idx) => normalizeIncomingQuestion(q, idx));
       paper.totalQuestions = paper.questions.length;
+      paper.mcqCount = paper.questions.filter((q) => q.type !== 'ESSAY' && q.type !== 'CODING_PROBLEM').length;
+      paper.essayCount = paper.questions.filter((q) => q.type === 'ESSAY' || q.type === 'CODING_PROBLEM').length;
+      const calcScore = paper.questions.reduce((sum, q) => sum + (Number(q.score) || 0), 0);
+      if (calcScore > 0) paper.totalScore = parseFloat(calcScore.toFixed(2));
     }
 
     await paper.save();
     return res.json({ success: true, message: 'Cập nhật đề thi thành công!', data: paper });
   } catch (error) {
     console.error('Lỗi updateExamPaper:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 6. Xóa đề thi (Kiểm tra ràng buộc ca thi trước khi xóa)
+exports.deleteExamPaper = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const paper = await ExamPaper.findById(id);
+    if (!paper) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy đề thi!' });
+    }
+
+    const usedSessionsCount = await ExamSession.countDocuments({ examPaper: id });
+    if (usedSessionsCount > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Đề thi "${paper.code}" đang được gắn vào ${usedSessionsCount} ca thi, không thể xóa!`
+      });
+    }
+
+    if (paper.fileUrl && paper.fileUrl.startsWith('/uploads/')) {
+      const localPath = path.join(__dirname, '..', '..', paper.fileUrl.replace(/^\//, ''));
+      try {
+        if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
+      } catch (_) {}
+    }
+
+    await ExamPaper.findByIdAndDelete(id);
+    return res.json({ success: true, message: `Đã xóa đề thi "${paper.title}" thành công!` });
+  } catch (error) {
+    console.error('Lỗi deleteExamPaper:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 };

@@ -5,24 +5,20 @@ import {
   Clock,
   User,
   ArrowRight,
-  Sparkles,
   CheckCircle2,
-  AlertTriangle,
   RefreshCw,
   LogOut,
   Sun,
   Moon,
   ScanFace,
   LayoutGrid,
-  FileText,
   Eye,
   AlertCircle,
   HelpCircle,
-  Lock,
   Hourglass
 } from 'lucide-react';
 import { useTheme } from '../../../context/ThemeContext';
-import { StudentSessionItem } from '../TakeExam';
+import type { StudentSessionItem } from '../types';
 
 interface ExamWaitingLobbyProps {
   studentProfile: {
@@ -68,97 +64,74 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
   const endedCount = sessions.filter(s => s.isEnded || s.status === 'SUBMITTED').length;
 
   return (
-    <div
-      className={`min-h-screen flex flex-col justify-between font-sans relative overflow-x-hidden transition-colors duration-200 select-none ${
-        isDark ? 'bg-[#0B0F19] text-slate-100' : 'bg-slate-50 text-slate-800'
-      }`}
-    >
-      {/* Background Ambient Glows */}
-      <div className="absolute top-0 left-1/4 -translate-x-1/2 w-[500px] h-[500px] bg-[var(--color-electric)]/10 rounded-full blur-[140px] pointer-events-none" />
-      <div className="absolute top-1/3 right-10 w-[450px] h-[450px] bg-[var(--color-royal)]/10 rounded-full blur-[140px] pointer-events-none" />
-
+    <div className="min-h-screen flex flex-col justify-between font-sans relative overflow-x-hidden transition-colors duration-200 bg-[var(--color-paper)] text-[var(--color-ink)]">
       {/* ── TOP HEADER ── */}
-      <header
-        className={`sticky top-0 z-30 px-4 sm:px-6 py-3.5 border-b backdrop-blur-md transition-colors ${
-          isDark ? 'bg-slate-900/85 border-slate-800' : 'bg-white/90 border-slate-200 shadow-sm'
-        }`}
-      >
-        <div className="max-w-6xl mx-auto flex items-center justify-between">
+      <header className="sticky top-0 z-30 px-4 sm:px-6 py-3 border-b bg-[var(--color-paper-2)] border-[var(--color-rule)] transition-colors">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           {/* Logo & Brand */}
-          <div className="flex items-center space-x-3.5">
-            <div className="p-2 rounded-2xl eg-btn-gradient text-white border border-white/20 shadow-md">
-              <ShieldCheck className="w-6 h-6 text-white" />
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="p-2 rounded-lg bg-[var(--color-rail)] text-white border border-white/15 shrink-0">
+              <ShieldCheck className="w-5 h-5 text-white" />
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900 dark:text-white">
-                  EXAMGUARD <span className="eg-text-gradient">AI</span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-base sm:text-lg font-bold tracking-tight text-[var(--color-ink)]">
+                  EXAMGUARD <span className="text-[var(--color-electric)]">AI</span>
                 </h1>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
-                  PHÒNG CHỜ VÀO THI
+                <span className="eg-state-cell eg-state-cell--accent">
+                  Phòng chờ vào thi
                 </span>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 hidden sm:block">
-                Hệ thống Khảo thí Trực tuyến & Xác thực Sinh trắc học An toàn
+              <p className="text-xs text-[var(--color-muted)] hidden sm:block truncate">
+                Trường Đại học Nguyễn Trãi · Xác thực Sinh trắc học An toàn
               </p>
             </div>
           </div>
 
           {/* Student Info & Utility Actions */}
-          <div className="flex items-center space-x-3 sm:space-x-4">
-            {/* Student mini tag */}
-            <div className="hidden md:flex items-center space-x-2.5 px-3 py-1.5 rounded-xl border border-slate-700/50 bg-slate-800/40 text-xs">
-              <div className="w-6 h-6 rounded-full bg-[var(--color-electric)]/20 text-[var(--color-azure)] flex items-center justify-center font-bold text-[11px]">
+          <div className="flex items-center space-x-2 shrink-0">
+            <div className="hidden md:flex items-center space-x-2.5 px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper-3)] text-xs">
+              <div className="w-6 h-6 rounded-md bg-[var(--color-electric)]/12 text-[var(--color-electric)] flex items-center justify-center font-bold text-[11px]">
                 <User className="w-3.5 h-3.5" />
               </div>
               <div>
-                <span className="font-bold text-slate-200 block text-[11px] leading-tight">
+                <span className="font-bold text-[var(--color-ink)] block text-xs leading-tight">
                   {studentProfile.name || studentProfile.fullName || 'Sinh viên'}
                 </span>
-                <span className="text-[10px] text-slate-400 font-mono">
-                  {studentProfile.studentCode ? `MSSV: ${studentProfile.studentCode}` : 'K23'}
+                <span className="text-[11px] text-[var(--color-muted)] font-mono">
+                  {studentProfile.studentCode ? `MSSV: ${studentProfile.studentCode}` : 'Thí sinh'}
                 </span>
               </div>
             </div>
 
-            {/* Refresh button */}
             <button
+              type="button"
               onClick={onRefresh}
               disabled={isLoading}
               title="Làm mới danh sách ca thi"
-              className={`p-2 rounded-xl border transition flex items-center justify-center cursor-pointer ${
-                isDark
-                  ? 'border-slate-800 text-slate-300 hover:bg-slate-800'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
+              aria-label="Làm mới danh sách ca thi"
+              className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg eg-glass-pill cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-[var(--color-azure)]' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-[var(--color-electric)]' : ''}`} />
             </button>
 
-            {/* Theme switcher */}
             <button
+              type="button"
               onClick={toggleTheme}
               title={isDark ? 'Chuyển sang chế độ Sáng' : 'Chuyển sang chế độ Tối'}
-              className={`p-2 rounded-xl border transition cursor-pointer ${
-                isDark
-                  ? 'border-slate-800 text-amber-400 hover:bg-slate-800'
-                  : 'border-slate-200 text-blue-600 hover:bg-slate-100'
-              }`}
+              aria-label={isDark ? 'Chuyển sang chế độ Sáng' : 'Chuyển sang chế độ Tối'}
+              className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg eg-glass-pill cursor-pointer"
             >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4 text-slate-700" />}
+              {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[var(--color-ink-2)]" />}
             </button>
 
-            {/* Back to student portal */}
             <button
+              type="button"
               onClick={onBackToPortal}
-              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition cursor-pointer ${
-                isDark
-                  ? 'border-slate-800 text-slate-300 hover:bg-slate-800 hover:text-white'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
+              className="min-h-[38px] flex items-center space-x-1.5 px-3 py-1.5 rounded-lg eg-glass-pill text-xs cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5 rotate-180" />
-              <span className="hidden sm:inline">Cổng Sinh Viên</span>
+              <span className="hidden sm:inline">Cổng sinh viên</span>
             </button>
           </div>
         </div>
@@ -166,114 +139,133 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
 
       {/* ── MAIN CONTENT CONTAINER ── */}
       <main className="max-w-6xl mx-auto w-full px-4 sm:px-6 py-6 sm:py-8 flex-1 space-y-6 sm:space-y-8 relative z-10">
-        
-        {/* HERO CARD: CA THI ĐANG MỞ (NẾU CÓ) */}
-        {activeSession ? (
-          <div className="relative rounded-3xl p-6 sm:p-8 overflow-hidden border border-emerald-500/40 bg-gradient-to-br from-emerald-950/40 via-slate-900/90 to-cyan-950/40 shadow-2xl ring-1 ring-emerald-500/30">
-            {/* Ambient pulse effect */}
-            <div className="absolute top-0 right-0 w-80 h-80 bg-emerald-500/10 rounded-full blur-[90px] pointer-events-none" />
 
-            <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-              <div className="space-y-3 max-w-2xl">
+        {/* HERO CARD: CA THI ĐANG MỞ */}
+        {activeSession ? (
+          <div className="eg-hero-card p-6 sm:p-7">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+              <div className="space-y-3 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center space-x-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                    <span>CA THI ĐANG MỞ • SẴN SÀNG VÀO PHÒNG</span>
+                  <span className="eg-state-cell eg-state-cell--safe uppercase">
+                    <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                    <span>Ca thi đang mở · Sẵn sàng vào phòng</span>
                   </span>
-                  <span className="text-xs px-2.5 py-0.5 rounded-full font-mono bg-slate-800/80 text-cyan-300 border border-slate-700">
+                  <span className="text-xs px-2.5 py-0.5 rounded-lg font-mono bg-[var(--color-paper)] text-[var(--color-ink-2)] border border-[var(--color-rule)]">
                     Mã ca: {activeSession.session.code}
                   </span>
                 </div>
 
-                <h2 className="text-xl sm:text-2xl lg:text-3xl font-black text-white tracking-tight">
+                <h2 className="text-xl sm:text-2xl font-bold text-[var(--color-ink)] tracking-tight">
                   {activeSession.session.title}
                 </h2>
 
-                <div className="flex flex-wrap items-center gap-y-2 gap-x-4 text-xs sm:text-sm text-slate-300">
+                <div className="flex flex-wrap items-center gap-y-2 gap-x-4 text-xs sm:text-sm text-[var(--color-ink-2)]">
                   <div className="flex items-center space-x-1.5">
-                    <Calendar className="w-4 h-4 text-cyan-400" />
-                    <span>Học phần: <b className="text-white">{activeSession.session.subjectName || activeSession.session.title}</b></span>
+                    <Calendar className="w-4 h-4 text-[var(--color-electric)]" />
+                    <span>Học phần: <b className="text-[var(--color-ink)]">{activeSession.session.subjectName || activeSession.session.title}</b></span>
                   </div>
-                  <span>•</span>
+                  <span aria-hidden="true">•</span>
                   <div className="flex items-center space-x-1.5">
-                    <LayoutGrid className="w-4 h-4 text-blue-400" />
-                    <span>Phòng máy: <b className="text-cyan-300 font-mono">{activeSession.session.roomName}</b></span>
+                    <LayoutGrid className="w-4 h-4 text-[var(--color-electric)]" />
+                    <span>Phòng máy: <b className="text-[var(--color-electric)] font-mono">{activeSession.session.roomName}</b></span>
                   </div>
-                  <span>•</span>
+                  <span aria-hidden="true">•</span>
                   <div className="flex items-center space-x-1.5">
-                    <Clock className="w-4 h-4 text-amber-400" />
-                    <span>Thời lượng: <b className="text-white font-mono">{activeSession.session.durationMinutes} phút</b></span>
+                    <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400" />
+                    <span>Thời lượng: <b className="text-[var(--color-ink)] font-mono">{activeSession.session.durationMinutes} phút</b></span>
                   </div>
                 </div>
 
-                {/* Candidate Desk Coordinates */}
-                <div className="inline-flex items-center gap-3 p-2.5 rounded-2xl bg-slate-950/60 border border-slate-800 text-xs">
-                  <span className="text-slate-400">Số báo danh: <b className="text-cyan-400 font-mono">{activeSession.candidateCode}</b></span>
-                  <span className="text-slate-600">|</span>
-                  <span className="text-slate-400">Chỗ ngồi: <b className="text-white font-mono">Dãy H{activeSession.seatRow} - Cột C{activeSession.seatCol}</b></span>
+                <div className="inline-flex flex-wrap items-center gap-3 p-2.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs">
+                  <span className="text-[var(--color-muted)]">
+                    Số báo danh: <b className="text-[var(--color-electric)] font-mono">{activeSession.candidateCode}</b>
+                  </span>
+                  <span className="text-[var(--color-rule-strong)]">|</span>
+                  <span className="text-[var(--color-muted)]">
+                    Chỗ ngồi: <b className="text-[var(--color-ink)] font-mono">Dãy H{activeSession.seatRow} - Cột C{activeSession.seatCol}</b>
+                  </span>
                   {activeSession.seatPin && (
                     <>
-                      <span className="text-slate-600">|</span>
-                      <span className="text-slate-400">Mã PIN: <b className="text-amber-400 font-mono">{activeSession.seatPin}</b></span>
+                      <span className="text-[var(--color-rule-strong)]">|</span>
+                      <span className="text-[var(--color-muted)]">
+                        Mã PIN: <b className="text-amber-700 dark:text-amber-400 font-mono">{activeSession.seatPin}</b>
+                      </span>
                     </>
                   )}
                 </div>
+
+                <div className="pt-1 flex flex-col sm:flex-row sm:items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onSelectSession(activeSession)}
+                    className="min-h-[44px] py-2.5 px-6 eg-btn-gradient text-xs sm:text-sm uppercase tracking-wider rounded-lg flex items-center justify-center space-x-2 group cursor-pointer"
+                  >
+                    <ScanFace className="w-4 h-4" />
+                    <span>Xác thực khuôn mặt để vào thi</span>
+                    <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                  </button>
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                    Bắt buộc xác thực khuôn mặt trước khi mở đề thi
+                  </p>
+                </div>
               </div>
 
-              {/* Action Button: Go to Face Check-In Gate */}
-              <div className="flex flex-col sm:flex-row lg:flex-col items-stretch lg:items-end justify-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onSelectSession(activeSession)}
-                  className="py-4 px-6 bg-gradient-to-r from-emerald-500 via-teal-600 to-cyan-600 hover:from-emerald-400 hover:to-cyan-500 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-500/25 transition-all duration-200 active:scale-95 flex items-center justify-center space-x-2.5 group cursor-pointer"
-                >
-                  <ScanFace className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                  <span>XÁC THỰC KHUÔN MẶT ĐỂ VÀO THI</span>
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                </button>
-                <p className="text-[11px] text-emerald-300/80 text-center lg:text-right">
-                  Bắt buộc quét Face ID sinh trắc học trước khi mở đề
-                </p>
+              <div className="w-full lg:w-64 shrink-0 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+                <img
+                  src="/illustrations/student-exam-hero.jpg"
+                  alt="Minh họa sinh viên xác thực khuôn mặt chuẩn bị vào thi"
+                  className="w-full aspect-[16/10] object-cover dark:brightness-90 dark:contrast-105"
+                />
               </div>
             </div>
           </div>
         ) : (
-          <div className="rounded-3xl p-6 border border-[var(--color-azure)]/20 bg-[var(--color-electric)]/10 text-center space-y-2">
-            <Sparkles className="w-8 h-8 text-[var(--color-azure)] mx-auto" />
-            <h3 className="text-base font-bold text-slate-900 dark:text-slate-200">
-              Hiện tại chưa có ca thi nào đang trong giờ làm bài
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Vui lòng theo dõi danh sách các ca thi sắp diễn ra bên dưới. Khi đến giờ mở phòng thi, nút xác thực khuôn mặt sẽ tự động kích hoạt.
-            </p>
+          <div className="eg-hero-card p-6 sm:p-7 flex flex-col md:flex-row items-center justify-between gap-6">
+            <div className="space-y-2 text-center md:text-left flex-1">
+              <div className="eg-state-cell eg-state-cell--accent mx-auto md:mx-0">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Trạng thái phòng chờ</span>
+              </div>
+              <h2 className="text-lg font-bold text-[var(--color-ink)]">
+                Hiện tại chưa có ca thi nào đang trong giờ làm bài
+              </h2>
+              <p className="text-xs text-[var(--color-muted)] max-w-xl leading-relaxed">
+                Vui lòng theo dõi danh sách các ca thi sắp diễn ra bên dưới. Khi đến giờ mở phòng thi, nút xác thực khuôn mặt sẽ tự động kích hoạt.
+              </p>
+            </div>
+            <div className="w-48 shrink-0 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+              <img
+                src="/illustrations/student-schedule-empty.jpg"
+                alt="Minh họa bàn học chuẩn bị chờ giờ mở phòng thi"
+                className="w-full aspect-[4/3] object-cover dark:brightness-90 dark:contrast-105"
+              />
+            </div>
           </div>
         )}
 
-        {/* ── SECTION: DANH SÁCH TẤT CẢ CA THI CỦA THÍ SINH ── */}
+        {/* ── SECTION: DANH SÁCH CA THI ── */}
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-200 dark:border-slate-800/60">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-[var(--color-rule)]">
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-                <Calendar className="w-5 h-5 text-[var(--color-azure)]" />
-                <span>DANH SÁCH CA THI CỦA BẠN</span>
-                <span className="text-xs px-2 py-0.5 rounded-full font-mono bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30 font-bold">
+              <h3 className="text-base sm:text-lg font-bold text-[var(--color-ink)] flex items-center space-x-2">
+                <Calendar className="w-5 h-5 text-[var(--color-electric)]" />
+                <span>Danh sách ca thi của bạn</span>
+                <span className="eg-state-cell eg-state-cell--accent font-mono">
                   {sessions.length} ca thi
                 </span>
               </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-xs text-[var(--color-muted)] mt-0.5">
                 Các môn thi được hội đồng khảo thí xếp lịch cho học kỳ hiện tại
               </p>
             </div>
 
             {/* Filter Tabs */}
-            <div className="flex items-center space-x-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/60 self-start sm:self-auto text-xs">
+            <div className="eg-tab-bar self-start sm:self-auto text-xs">
               <button
                 type="button"
                 onClick={() => setFilterTab('ALL')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
-                  filterTab === 'ALL'
-                    ? 'eg-btn-gradient text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                className={`eg-tab-item px-3 py-1.5 cursor-pointer ${
+                  filterTab === 'ALL' ? 'active' : ''
                 }`}
               >
                 Tất cả ({sessions.length})
@@ -281,24 +273,20 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterTab('ACTIVE_UPCOMING')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition flex items-center space-x-1 cursor-pointer ${
-                  filterTab === 'ACTIVE_UPCOMING'
-                    ? 'eg-btn-gradient text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                className={`eg-tab-item px-3 py-1.5 flex items-center space-x-1.5 cursor-pointer ${
+                  filterTab === 'ACTIVE_UPCOMING' ? 'active' : ''
                 }`}
               >
                 <span>Chưa thi ({activeCount + upcomingCount})</span>
                 {activeCount > 0 && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
                 )}
               </button>
               <button
                 type="button"
                 onClick={() => setFilterTab('ENDED')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition cursor-pointer ${
-                  filterTab === 'ENDED'
-                    ? 'eg-btn-gradient text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                className={`eg-tab-item px-3 py-1.5 cursor-pointer ${
+                  filterTab === 'ENDED' ? 'active' : ''
                 }`}
               >
                 Đã thi ({endedCount})
@@ -306,12 +294,22 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
             </div>
           </div>
 
-          {/* Sessions Grid */}
           {filteredSessions.length === 0 ? (
-            <div className="py-12 text-center rounded-3xl border border-dashed border-slate-800 space-y-2">
-              <AlertCircle className="w-8 h-8 text-slate-500 mx-auto" />
-              <p className="text-sm font-semibold text-slate-400">Không có ca thi nào trong danh mục này</p>
-              <p className="text-xs text-slate-500">Hãy liên hệ với Cán bộ Khảo thí nếu bạn chưa được xếp lịch thi.</p>
+            <div className="eg-cyber-card py-10 px-6 flex flex-col items-center text-center space-y-3">
+              <div className="w-40 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+                <img
+                  src="/illustrations/student-schedule-empty.jpg"
+                  alt="Minh họa chưa có ca thi trong danh mục"
+                  loading="lazy"
+                  className="w-full aspect-[4/3] object-cover dark:brightness-90 dark:contrast-105"
+                />
+              </div>
+              <p className="text-sm font-bold text-[var(--color-ink)]">
+                Không có ca thi nào trong danh mục này
+              </p>
+              <p className="text-xs text-[var(--color-muted)]">
+                Hãy liên hệ với Cán bộ Khảo thí nếu bạn chưa được xếp lịch thi.
+              </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -324,96 +322,97 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
                 return (
                   <div
                     key={item.id}
-                    className={`rounded-3xl p-5 border transition-all duration-200 relative overflow-hidden flex flex-col justify-between ${
-                      isOpening
-                        ? 'bg-gradient-to-br from-emerald-950/30 to-slate-900 border-emerald-500/40 shadow-lg shadow-emerald-950/20 ring-1 ring-emerald-500/30'
-                        : isWaiting
-                        ? 'bg-slate-900/70 border-slate-800 hover:border-slate-700 shadow-sm'
-                        : 'bg-slate-950/40 border-slate-800/80 opacity-80'
+                    className={`eg-cyber-card p-5 transition-colors flex flex-col justify-between ${
+                      isOpening ? 'eg-folio-emerald' : isWaiting ? 'eg-folio-accent' : ''
                     }`}
                   >
                     <div className="space-y-3">
-                      {/* Status Header Badge */}
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-mono text-[var(--color-azure)] font-semibold">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono text-[var(--color-electric)] font-semibold">
                           {s.code}
                         </span>
                         <div>
                           {isOpening ? (
-                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center space-x-1">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
+                            <span className="eg-state-cell eg-state-cell--safe uppercase">
+                              <span className="w-1.5 h-1.5 rounded-full bg-current" />
                               <span>Đang mở ca</span>
                             </span>
                           ) : isWaiting ? (
-                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center space-x-1">
-                              <Hourglass className="w-3 h-3 text-amber-400" />
+                            <span className="eg-state-cell eg-state-cell--accent">
+                              <Hourglass className="w-3 h-3" />
                               <span>Sắp diễn ra</span>
                             </span>
                           ) : (
-                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
-                              ✓ Đã kết thúc / Đã nộp
+                            <span className="eg-state-cell bg-[var(--color-paper-3)] text-[var(--color-ink-2)] border-[var(--color-rule)]">
+                              Đã kết thúc / Đã nộp
                             </span>
                           )}
                         </div>
                       </div>
 
-                      {/* Title & Subject */}
                       <div>
-                        <h4 className="text-base font-bold text-white leading-snug">
+                        <h4 className="text-base font-bold text-[var(--color-ink)] leading-snug">
                           {s.title}
                         </h4>
-                        <p className="text-xs text-slate-400 mt-0.5">
+                        <p className="text-xs text-[var(--color-muted)] mt-0.5">
                           {s.subjectName || 'Học phần Khảo thí'}
                         </p>
                       </div>
 
-                      {/* Detail Metrics Grid */}
                       <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-                        <div className="p-2.5 rounded-2xl bg-slate-950/60 border border-slate-800/80 space-y-0.5">
-                          <span className="text-[10px] text-slate-500 block">Khung giờ thi:</span>
-                          <span className="font-mono text-slate-200 font-bold block">
+                        <div className="p-2.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] space-y-0.5">
+                          <span className="text-[11px] text-[var(--color-muted)] block">Khung giờ thi:</span>
+                          <span className="font-mono tabular-nums text-[var(--color-ink)] font-bold block">
                             {new Date(s.startTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
                             {' - '}
                             {new Date(s.endTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
                           </span>
-                          <span className="text-[10px] text-slate-400 font-mono">
+                          <span className="text-[11px] text-[var(--color-muted)] font-mono">
                             {new Date(s.startTime).toLocaleDateString('vi-VN')} ({s.durationMinutes} phút)
                           </span>
                         </div>
 
-                        <div className="p-2.5 rounded-2xl bg-slate-950/60 border border-slate-800/80 space-y-0.5">
-                          <span className="text-[10px] text-slate-500 block">Địa điểm & SBD:</span>
-                          <span className="font-bold text-[var(--color-azure)] block truncate">
+                        <div className="p-2.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] space-y-0.5">
+                          <span className="text-[11px] text-[var(--color-muted)] block">Địa điểm &amp; SBD:</span>
+                          <span className="font-bold text-[var(--color-electric)] block truncate">
                             {s.roomName}
                           </span>
-                          <span className="text-[10px] text-slate-300 font-mono block">
-                            SBD: <b className="text-white">{item.candidateCode}</b> • Bàn H{item.seatRow}-C{item.seatCol}
+                          <span className="text-[11px] text-[var(--color-ink-2)] font-mono block">
+                            SBD: <b className="text-[var(--color-ink)]">{item.candidateCode}</b> · Bàn H{item.seatRow}-C{item.seatCol}
                           </span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Action Footers */}
-                    <div className="pt-4 mt-3 border-t border-slate-800/60 flex items-center justify-between">
-                      <div className="text-xs text-slate-400">
+                    <div className="pt-4 mt-3 border-t border-slate-200 dark:border-slate-800/60 flex items-center justify-between gap-2">
+                      <div className="text-xs text-slate-600 dark:text-slate-400">
                         {isWaiting && (
-                          <span className="text-amber-400 font-mono text-[11px] font-semibold flex items-center space-x-1">
-                            <Clock className="w-3 h-3" />
-                            <span>
-                              Mở sau: {Math.floor(item.countdownSeconds / 60)} phút {item.countdownSeconds % 60}s
+                          <div className="space-y-0.5">
+                            <span className="text-amber-700 dark:text-amber-400 font-mono tabular-nums text-xs font-semibold flex items-center space-x-1">
+                              <Clock className="w-3.5 h-3.5" />
+                              <span>
+                                Phát đề sau: {Math.floor(item.countdownSeconds / 60)} phút {item.countdownSeconds % 60}s
+                              </span>
                             </span>
-                          </span>
+                            {item.openEntryAt && item.enableEarlyEntryLimit !== false && (
+                              <span className="block text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                                {item.isGateOpen
+                                  ? `Cổng vào thi đã mở (trước ${item.earlyCheckInMinutes ?? 30}p)`
+                                  : `Mở phòng lúc ${new Date(item.openEntryAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} (trước ${item.earlyCheckInMinutes ?? 30}p)`}
+                              </span>
+                            )}
+                          </div>
                         )}
                         {isOpening && (
-                          <span className="text-emerald-400 text-[11px] font-semibold flex items-center space-x-1">
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>Đã sẵn sàng điểm danh Face ID</span>
+                          <span className="text-emerald-700 dark:text-emerald-400 text-xs font-semibold flex items-center space-x-1">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Sẵn sàng điểm danh</span>
                           </span>
                         )}
                         {isFinished && (
-                          <span className="text-slate-400 text-[11px]">
+                          <span className="text-slate-600 dark:text-slate-400 text-xs">
                             {item.officialScore !== null && item.officialScore !== undefined ? (
-                              <span>Điểm số: <b className="text-emerald-400 font-mono font-bold">{item.officialScore}/10đ</b></span>
+                              <span>Điểm số: <b className="text-emerald-700 dark:text-emerald-400 font-mono font-bold">{item.officialScore}/10đ</b></span>
                             ) : (
                               <span>Đã niêm phong bài làm</span>
                             )}
@@ -421,32 +420,31 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
                         )}
                       </div>
 
-                      {/* Buttons */}
                       <div>
                         {isOpening ? (
                           <button
                             type="button"
                             onClick={() => onSelectSession(item)}
-                            className="py-2 px-3.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-emerald-600/30 transition flex items-center space-x-1.5 active:scale-95 cursor-pointer"
+                            className="min-h-[38px] py-2 px-3.5 bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs rounded-xl shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
                           >
                             <ScanFace className="w-3.5 h-3.5" />
-                            <span>Vào Quét Mặt & Thi</span>
+                            <span>Điểm danh &amp; vào thi</span>
                             <ArrowRight className="w-3.5 h-3.5" />
                           </button>
                         ) : isWaiting ? (
                           <button
                             type="button"
                             onClick={() => onSelectSession(item)}
-                            className="py-2 px-3.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs rounded-xl transition flex items-center space-x-1.5 cursor-pointer"
+                            className="min-h-[38px] py-2 px-3.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-semibold text-xs rounded-xl transition flex items-center space-x-1.5 cursor-pointer"
                           >
-                            <Clock className="w-3.5 h-3.5 text-amber-400" />
-                            <span>Xem Phòng Chờ</span>
+                            <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                            <span>Xem phòng chờ</span>
                           </button>
                         ) : (
                           <button
                             type="button"
                             onClick={() => onSelectSession(item)}
-                            className="py-2 px-3 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 text-xs rounded-xl transition flex items-center space-x-1 cursor-pointer"
+                            className="min-h-[38px] py-2 px-3 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-xs font-medium rounded-xl transition flex items-center space-x-1.5 cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
                             <span>Trạng thái bài</span>
@@ -461,41 +459,41 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
           )}
         </div>
 
-        {/* ── SECTION: QUY CHẾ VÀO THI & AN NINH SINH TRẮC HỌC ── */}
-        <div className="rounded-3xl p-5 sm:p-6 border border-slate-800 bg-slate-900/50 space-y-3">
-          <div className="flex items-center space-x-2 text-slate-200 font-bold text-sm">
-            <HelpCircle className="w-4 h-4 text-blue-400" />
-            <span>QUY TRÌNH 3 BƯỚC THAM GIA PHÒNG THI AN TOÀN AI:</span>
+        {/* ── QUY TRÌNH 3 BƯỚC ── */}
+        <div className="rounded-2xl p-5 sm:p-6 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3 shadow-xs">
+          <div className="flex items-center space-x-2 text-slate-900 dark:text-slate-100 font-bold text-sm">
+            <HelpCircle className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <span>Quy trình 3 bước tham gia phòng thi</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="p-3.5 rounded-2xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-              <div className="font-bold text-blue-400 flex items-center space-x-1.5">
-                <span className="w-5 h-5 rounded-full bg-blue-500/20 flex items-center justify-center text-[10px] font-mono">1</span>
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800/80 space-y-1">
+              <div className="font-bold text-blue-700 dark:text-blue-400 flex items-center space-x-1.5">
+                <span className="w-5 h-5 rounded-full bg-blue-500/15 flex items-center justify-center text-[11px] font-mono">1</span>
                 <span>Chọn ca thi đang mở</span>
               </div>
-              <p className="text-slate-400 text-[11px] leading-relaxed">
-                Thí sinh kiểm tra số báo danh và phòng máy, bấm nút <b>Vào Quét Mặt & Thi</b> để mở cổng kiểm soát.
+              <p className="text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
+                Kiểm tra số báo danh và phòng máy, bấm <b>Vào Quét Mặt &amp; Thi</b> để mở cổng điểm danh.
               </p>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-              <div className="font-bold text-teal-400 flex items-center space-x-1.5">
-                <span className="w-5 h-5 rounded-full bg-teal-500/20 flex items-center justify-center text-[10px] font-mono">2</span>
-                <span>Xác thực khuôn mặt (Face ID)</span>
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800/80 space-y-1">
+              <div className="font-bold text-teal-700 dark:text-teal-400 flex items-center space-x-1.5">
+                <span className="w-5 h-5 rounded-full bg-teal-500/15 flex items-center justify-center text-[11px] font-mono">2</span>
+                <span>Xác thực khuôn mặt</span>
               </div>
-              <p className="text-slate-400 text-[11px] leading-relaxed">
-                Nhìn thẳng camera máy tính, hệ thống AI ArcFace 512D sẽ đối chiếu sinh trắc học và vị trí bàn ngồi trước khi cho vào.
+              <p className="text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
+                Nhìn thẳng vào camera máy tính để hệ thống đối chiếu danh tính và vị trí chỗ ngồi hợp lệ.
               </p>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-              <div className="font-bold text-emerald-400 flex items-center space-x-1.5">
-                <span className="w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center text-[10px] font-mono">3</span>
-                <span>Làm bài trong Buồng thi AI</span>
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800/80 space-y-1">
+              <div className="font-bold text-emerald-700 dark:text-emerald-400 flex items-center space-x-1.5">
+                <span className="w-5 h-5 rounded-full bg-emerald-500/15 flex items-center justify-center text-[11px] font-mono">3</span>
+                <span>Làm bài thi an toàn</span>
               </div>
-              <p className="text-slate-400 text-[11px] leading-relaxed">
-                Đề thi mở khóa, hệ thống tự động lưu bài liên tục theo thời gian thực và giám sát tính trung thực.
+              <p className="text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
+                Đề thi mở khóa, bài làm được lưu tự động theo thời gian thực và giám sát xuyên suốt ca thi.
               </p>
             </div>
           </div>
@@ -503,8 +501,8 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
       </main>
 
       {/* ── FOOTER ── */}
-      <footer className="text-center text-xs text-slate-500 dark:text-slate-600 py-4 border-t border-slate-800/40 relative z-10 font-mono">
-        ExamGuard AI • Phòng Chờ Khảo Thí & Điểm Danh Sinh Trắc Học Tự Động v3.3
+      <footer className="text-center text-xs text-slate-500 dark:text-slate-400 py-4 border-t border-slate-200 dark:border-slate-800/60 relative z-10">
+        ExamGuard AI · Trường Đại học Nguyễn Trãi · Phòng Chờ Khảo Thí
       </footer>
     </div>
   );

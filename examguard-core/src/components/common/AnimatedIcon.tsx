@@ -19,13 +19,13 @@ export const AnimatedIcon: React.FC<AnimatedIconProps> = ({
   const getAnimationClass = () => {
     switch (animation) {
       case 'pulse':
-        return 'animate-pulse';
+        return 'opacity-90 transition-opacity duration-300';
       case 'spin':
         return 'animate-spin';
       case 'bounce':
-        return 'animate-bounce';
+        return 'motion-hover-subtle transition-transform duration-300 motion-natural-ease';
       case 'ping':
-        return 'animate-ping';
+        return 'transition-transform duration-300';
       default:
         return '';
     }

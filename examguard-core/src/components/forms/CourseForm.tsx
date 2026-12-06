@@ -52,12 +52,13 @@ export function CourseForm({ initialData, onSuccess, onCancel }: any) {
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="col-span-2 space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+        <div className="md:col-span-2 space-y-1.5">
+          <label htmlFor="course-name" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
             <Book className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             Tên học phần / Môn thi <span className="text-rose-500">*</span>
           </label>
           <input
+            id="course-name"
             required
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
             placeholder="VD: Kỹ thuật lập trình C/C++"
@@ -67,11 +68,12 @@ export function CourseForm({ initialData, onSuccess, onCancel }: any) {
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+          <label htmlFor="course-code" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
             <Hash className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             Mã học phần <span className="text-rose-500">*</span>
           </label>
           <input
+            id="course-code"
             required
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 uppercase transition-all"
             placeholder="VD: IT201"
@@ -81,26 +83,28 @@ export function CourseForm({ initialData, onSuccess, onCancel }: any) {
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+          <label htmlFor="course-credits" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
             <Award className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             Số tín chỉ
           </label>
           <input
+            id="course-credits"
             type="number"
             min={1}
             max={10}
-            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
             value={formData.credits}
             onChange={e => setFormData({ ...formData, credits: Number(e.target.value) })}
           />
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+          <label htmlFor="course-duration" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             Thời lượng giảng dạy
           </label>
           <input
+            id="course-duration"
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
             placeholder="VD: 45 tiết (30 lý thuyết + 15 thực hành)"
             value={formData.duration}
@@ -109,29 +113,31 @@ export function CourseForm({ initialData, onSuccess, onCancel }: any) {
         </div>
 
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+          <label htmlFor="course-category" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
             <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             Khoa phụ trách chuyên môn
           </label>
           <select
+            id="course-category"
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
             value={formData.category}
             onChange={e => setFormData({ ...formData, category: e.target.value })}
           >
-            <option value="Khoa Công nghệ Thông tin">Khoa Công nghệ Thông tin</option>
-            <option value="Khoa Điện - Điện tử">Khoa Điện - Điện tử</option>
-            <option value="Khoa Kinh tế & Quản trị">Khoa Kinh tế & Quản trị</option>
-            <option value="Khoa Ngoại ngữ">Khoa Ngoại ngữ</option>
-            <option value="Khoa Khoa học Cơ bản">Khoa Khoa học Cơ bản</option>
+            <option value="Khoa Công nghệ Thông tin" className="dark:bg-slate-900">Khoa Công nghệ Thông tin</option>
+            <option value="Khoa Điện - Điện tử" className="dark:bg-slate-900">Khoa Điện - Điện tử</option>
+            <option value="Khoa Kinh tế & Quản trị" className="dark:bg-slate-900">Khoa Kinh tế & Quản trị</option>
+            <option value="Khoa Ngoại ngữ" className="dark:bg-slate-900">Khoa Ngoại ngữ</option>
+            <option value="Khoa Khoa học Cơ bản" className="dark:bg-slate-900">Khoa Khoa học Cơ bản</option>
           </select>
         </div>
 
-        <div className="col-span-2 space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+        <div className="md:col-span-2 space-y-1.5">
+          <label htmlFor="course-description" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
             <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             Mô tả học phần & Đề cương tóm tắt
           </label>
           <textarea
+            id="course-description"
             rows={3}
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 resize-none transition-all"
             placeholder="Nhập mục tiêu học phần, kiến thức chuẩn đầu ra hoặc quy định thi cử..."
@@ -151,7 +157,7 @@ export function CourseForm({ initialData, onSuccess, onCancel }: any) {
         </button>
         <button
           type="submit"
-          className="flex-[2] py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all shadow-md shadow-blue-600/20 cursor-pointer"
+          className="flex-[2] py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all shadow-md cursor-pointer"
         >
           {initialData?._id ? "Cập nhật học phần" : "Lưu học phần"}
         </button>

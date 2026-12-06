@@ -36,8 +36,37 @@ class FaceStorage:
     def __init__(self, db_file: Path = settings.DB_PATH):
         self.db_file = Path(db_file)
         self.profiles: Dict[str, Dict[str, Any]] = {}
+        self.alias_map: Dict[str, str] = {}
         self.use_mongodb = settings.USE_MONGODB
         self._init_storage()
+
+    def _register_aliases(self, canonical_key: str, *aliases: Optional[str]):
+        for raw in aliases:
+            if raw is None:
+                continue
+            key = str(raw).strip()
+            if key and key != canonical_key:
+                self.alias_map[key] = canonical_key
+                self.alias_map[key.lower()] = canonical_key
+
+    def _extract_embeddings_from_doc(self, doc: Dict[str, Any]) -> Tuple[Dict[str, List[float]], List[str]]:
+        face_angles = doc.get("faceAngles", {})
+        embeddings: Dict[str, List[float]] = {}
+        registered_angles: List[str] = []
+
+        if isinstance(face_angles, dict):
+            for angle, vec in face_angles.items():
+                if isinstance(vec, list) and len(vec) > 0:
+                    embeddings[angle] = [float(x) for x in vec]
+                    registered_angles.append(angle)
+
+        if not embeddings and doc.get("faceDescriptor"):
+            vec = doc.get("faceDescriptor")
+            if isinstance(vec, list) and len(vec) > 0:
+                embeddings["straight"] = [float(x) for x in vec]
+                registered_angles.append("straight")
+
+        return embeddings, registered_angles
 
     def _get_mongo_client(self):
         if MongoClient is None:
@@ -55,61 +84,48 @@ class FaceStorage:
         client = self._get_mongo_client()
         if client is not None:
             try:
-                db_name = settings.MONGODB_DB_NAME or "crm_deepcode_db"
+                db_name = settings.MONGODB_DB_NAME or "examguard_ai_db"
                 return client, client[db_name]["users"]
             except Exception:
                 return None, None
         return None, None
 
     def _init_storage(self):
-        """Initializes storage from MongoDB (crm_deepcode_db), syncing to JSON."""
+        """Initializes storage from MongoDB (examguard_ai_db), syncing to JSON."""
         loaded_from_mongo = self._load_from_mongodb()
         if not loaded_from_mongo:
             self._load_from_json()
 
     def _load_from_mongodb(self) -> bool:
-        """Loads all employees and their multi-angle embeddings from MongoDB (users collection and employees collection)."""
+        """Loads all users, students, teachers, and legacy employees with face vectors from MongoDB."""
         client = self._get_mongo_client()
         if client is None:
             return False
 
         try:
-            db_name = settings.MONGODB_DB_NAME or "crm_deepcode_db"
+            db_name = settings.MONGODB_DB_NAME or "examguard_ai_db"
             db = client[db_name]
             profiles = {}
+            self.alias_map = {}
 
-            # 1. CRM users collection (has isFaceRegistered: true and faceAngles)
+            face_query = {
+                "$or": [
+                    {"isFaceRegistered": True},
+                    {"faceAngles.straight": {"$exists": True, "$ne": []}},
+                    {"faceDescriptor": {"$exists": True, "$ne": []}}
+                ]
+            }
+
+            # 1. Users collection
             try:
-                user_docs = list(db["users"].find({
-                    "$or": [
-                        {"isFaceRegistered": True},
-                        {"faceAngles.straight": {"$exists": True, "$ne": []}},
-                        {"faceDescriptor": {"$exists": True, "$ne": []}}
-                    ]
-                }))
+                user_docs = list(db["users"].find(face_query))
                 for doc in user_docs:
                     u_id = str(doc.get("_id"))
-                    email = str(doc.get("email") or "")
-                    face_angles = doc.get("faceAngles", {})
-                    embeddings = {}
-                    registered_angles = []
-
-                    if isinstance(face_angles, dict):
-                        for angle, vec in face_angles.items():
-                            if isinstance(vec, list) and len(vec) > 0:
-                                embeddings[angle] = [float(x) for x in vec]
-                                registered_angles.append(angle)
-
-                    if not embeddings and doc.get("faceDescriptor"):
-                        vec = doc.get("faceDescriptor")
-                        if isinstance(vec, list) and len(vec) > 0:
-                            embeddings["straight"] = [float(x) for x in vec]
-                            registered_angles.append("straight")
-
+                    email = str(doc.get("email") or "").strip()
+                    embeddings, registered_angles = self._extract_embeddings_from_doc(doc)
                     if not embeddings:
                         continue
 
-                    # Average primary embedding
                     all_vecs = [np.array(v, dtype=np.float32) for v in embeddings.values()]
                     avg_vec = np.mean(all_vecs, axis=0)
                     norm = np.linalg.norm(avg_vec)
@@ -126,8 +142,8 @@ class FaceStorage:
                         "email": email,
                         "full_name": doc.get("fullName") or email or u_id,
                         "department": doc.get("department") or "Vận hành",
-                        "company_id": "DEEPCODE",
-                        "shift_id": "CA_HANH_CHINH",
+                        "company_id": "EXAMGUARD",
+                        "shift_id": "CA_THI",
                         "image_path": primary_avatar,
                         "image_paths": image_paths if isinstance(image_paths, dict) else {},
                         "created_at": doc.get("createdAt", datetime.now()).isoformat() if isinstance(doc.get("createdAt"), datetime) else str(doc.get("createdAt", "")),
@@ -137,18 +153,70 @@ class FaceStorage:
                     }
 
                     profiles[u_id] = profile_data
-                    if email:
-                        profiles[email] = profile_data
+                    self._register_aliases(u_id, email, doc.get("employee_id"), doc.get("studentCode"), doc.get("teacherCode"))
             except Exception as user_err:
                 print(f"[FaceStorage] Note reading users: {user_err}")
 
-            # 2. Fallback: employees collection
-            if "employees" in db.list_collection_names():
+            # 2. Students & Teachers collections (sync aliases & standalone enrollments)
+            col_names = set(db.list_collection_names())
+            for col_name, code_field, default_dept in (
+                ("students", "studentCode", "Thí sinh"),
+                ("teachers", "teacherCode", "Giảng viên / Giám thị"),
+            ):
+                if col_name not in col_names:
+                    continue
+                try:
+                    for doc in db[col_name].find({}):
+                        doc_id = str(doc.get("_id"))
+                        linked_uid = str(doc.get("user")) if doc.get("user") else ""
+                        code_val = str(doc.get(code_field) or "").strip()
+                        email = str(doc.get("email") or "").strip()
+
+                        if linked_uid and linked_uid in profiles:
+                            self._register_aliases(linked_uid, doc_id, code_val, email)
+                            continue
+                        if email and email in self.alias_map:
+                            self._register_aliases(self.alias_map[email], doc_id, code_val, linked_uid)
+                            continue
+
+                        embeddings, registered_angles = self._extract_embeddings_from_doc(doc)
+                        if not embeddings:
+                            continue
+
+                        all_vecs = [np.array(v, dtype=np.float32) for v in embeddings.values()]
+                        avg_vec = np.mean(all_vecs, axis=0)
+                        norm = np.linalg.norm(avg_vec)
+                        if norm > 1e-6:
+                            avg_vec = avg_vec / norm
+                        primary_embedding = [float(x) for x in avg_vec.tolist()]
+
+                        canonical = linked_uid or doc_id
+                        profiles[canonical] = {
+                            "employee_id": canonical,
+                            "user_id": linked_uid or doc_id,
+                            "email": email,
+                            "full_name": doc.get("fullName") or doc.get("name") or code_val or canonical,
+                            "department": doc.get("department") or default_dept,
+                            "company_id": "EXAMGUARD",
+                            "shift_id": "CA_THI",
+                            "image_path": doc.get("facePhoto") or doc.get("avatar"),
+                            "image_paths": doc.get("faceAnglePhotos") if isinstance(doc.get("faceAnglePhotos"), dict) else {},
+                            "created_at": doc.get("createdAt", datetime.now()).isoformat() if isinstance(doc.get("createdAt"), datetime) else str(doc.get("createdAt", "")),
+                            "embeddings": embeddings,
+                            "embedding": primary_embedding,
+                            "registered_angles": registered_angles,
+                        }
+                        self._register_aliases(canonical, doc_id, linked_uid, code_val, email)
+                except Exception as col_err:
+                    print(f"[FaceStorage] Note reading {col_name}: {col_err}")
+
+            # 3. Fallback: employees collection
+            if "employees" in col_names:
                 try:
                     emp_docs = list(db["employees"].find({"is_active": True}))
                     for doc in emp_docs:
                         emp_id = str(doc.get("employee_id"))
-                        if emp_id in profiles:
+                        if emp_id in profiles or emp_id in self.alias_map:
                             continue
                         embeddings = {}
                         image_paths = {}
@@ -184,6 +252,7 @@ class FaceStorage:
                             "embedding": primary_embedding,
                             "registered_angles": registered_angles
                         }
+                        self._register_aliases(emp_id, doc.get("email"), str(doc.get("_id")))
                 except Exception as emp_err:
                     print(f"[FaceStorage] Note reading employees: {emp_err}")
 
@@ -191,14 +260,13 @@ class FaceStorage:
             if profiles:
                 self.profiles = profiles
                 self._save_to_json()
-                print(f"[FaceStorage] ✅ Đã nạp thành công {len(self.profiles)} hồ sơ khuôn mặt từ MongoDB ({db_name})!")
+                print(f"[FaceStorage] ✅ Đã nạp thành công {len(self.profiles)} hồ sơ khuôn mặt ({len(self.alias_map)} alias) từ MongoDB ({db_name})!")
                 return True
             return False
         except Exception as e:
             print(f"[FaceStorage] ⚠️ Lỗi đọc dữ liệu từ MongoDB: {e}")
             if client:
                 client.close()
-            return False
             return False
 
     def _load_from_json(self):
@@ -218,6 +286,14 @@ class FaceStorage:
                 with open(self.db_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     self.profiles = data.get("profiles", {})
+                    self.alias_map = {}
+                    for canon_key, prof in self.profiles.items():
+                        self._register_aliases(
+                            canon_key,
+                            prof.get("user_id"),
+                            prof.get("employee_id"),
+                            prof.get("email"),
+                        )
                     print(f"[FaceStorage] Đã nạp {len(self.profiles)} hồ sơ từ cache JSON ({self.db_file}).")
             except Exception as e:
                 print(f"[FaceStorage] Error loading JSON vector DB: {e}")
@@ -393,7 +469,7 @@ class FaceStorage:
         if not primary_image and image_paths:
             primary_image = next(iter(image_paths.values()), None)
 
-        # 1. Update in-memory profile
+        # 1. Update in-memory profile & alias map
         self.profiles[employee_id] = {
             "employee_id": employee_id,
             "full_name": full_name or employee_id,
@@ -406,6 +482,14 @@ class FaceStorage:
             "embeddings": embeddings_json,
             "registered_angles": registered_angles
         }
+        if isinstance(metadata, dict):
+            self._register_aliases(
+                employee_id,
+                metadata.get("user_id"),
+                metadata.get("email"),
+                metadata.get("student_code"),
+                metadata.get("teacher_code"),
+            )
 
         # 2. Save directly to MongoDB
         if self.use_mongodb:
@@ -422,7 +506,15 @@ class FaceStorage:
         return True
 
     def get_face(self, employee_id: str) -> Optional[Dict[str, Any]]:
-        return self.profiles.get(employee_id)
+        if not employee_id:
+            return None
+        key = str(employee_id).strip()
+        if key in self.profiles:
+            return self.profiles[key]
+        canonical = self.alias_map.get(key) or self.alias_map.get(key.lower())
+        if canonical and canonical in self.profiles:
+            return self.profiles[canonical]
+        return None
 
     def get_face_vectors(self, employee_id: str) -> List[Tuple[str, np.ndarray]]:
         """Returns list of (angle_name, numpy_vector) for an employee."""
@@ -449,6 +541,7 @@ class FaceStorage:
                 to_delete.append(k)
         for k in to_delete:
             del self.profiles[k]
+        self.alias_map = {ak: av for ak, av in self.alias_map.items() if av not in to_delete and ak != employee_id}
         self._save_to_json()
 
         if self.use_mongodb:
@@ -487,9 +580,10 @@ class FaceStorage:
         return True
 
     def clear_all(self, delete_images: bool = False) -> int:
-        """Purges local cache and reloads ONLY genuine profiles from crm_deepcode_db."""
+        """Purges local cache and reloads ONLY genuine profiles from examguard_ai_db."""
         count = len(self.profiles)
         self.profiles = {}
+        self.alias_map = {}
         if self.db_file.exists():
             try:
                 self.db_file.unlink()
@@ -506,9 +600,9 @@ class FaceStorage:
                     except Exception as e:
                         print(f"[FaceStorage] Error removing image {img_file}: {e}")
 
-        # Reload clean from MongoDB crm_deepcode_db
+        # Reload clean from MongoDB examguard_ai_db
         self._load_from_mongodb()
-        print(f"[FaceStorage] 🧹 Đã xoá sạch cache dữ liệu cũ và đồng bộ lại {len(self.profiles)} tài khoản CRM chuẩn!")
+        print(f"[FaceStorage] 🧹 Đã xoá sạch cache dữ liệu cũ và đồng bộ lại {len(self.profiles)} tài khoản chuẩn!")
         return count
 
     def list_faces(self) -> List[EmployeeFaceProfile]:
@@ -587,3 +681,84 @@ class FaceStorage:
             ))
 
         return results
+
+    def find_duplicate_owner(
+        self,
+        query_embedding: np.ndarray,
+        exclude_ids: Optional[List[str]] = None,
+        threshold: float = 0.70,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Checks whether query_embedding matches an existing enrolled profile OTHER than the target owner.
+        Uses alias_map and exclude_ids so updating one's own profile never false-positives.
+        """
+        if query_embedding is None or len(self.profiles) == 0:
+            return None
+
+        q_norm = np.linalg.norm(query_embedding)
+        if q_norm == 0:
+            return None
+        norm_query = query_embedding / q_norm
+
+        excluded_raw = set()
+        excluded_canon = set()
+        for raw in (exclude_ids or []):
+            if raw is None:
+                continue
+            s = str(raw).strip()
+            if not s:
+                continue
+            excluded_raw.add(s)
+            excluded_raw.add(s.lower())
+            mapped = self.alias_map.get(s) or self.alias_map.get(s.lower())
+            if mapped:
+                excluded_canon.add(mapped)
+            if s in self.profiles:
+                excluded_canon.add(s)
+
+        best_match: Optional[Dict[str, Any]] = None
+        best_sim = 0.0
+        seen_users = set()
+
+        for emp_id, profile in self.profiles.items():
+            u_id = str(profile.get("user_id") or profile.get("employee_id") or emp_id)
+            if u_id in seen_users:
+                continue
+            seen_users.add(u_id)
+
+            profile_keys = {
+                str(emp_id).strip(),
+                str(emp_id).strip().lower(),
+                u_id.strip(),
+                u_id.strip().lower(),
+                str(profile.get("employee_id") or "").strip(),
+                str(profile.get("employee_id") or "").strip().lower(),
+                str(profile.get("email") or "").strip(),
+                str(profile.get("email") or "").strip().lower(),
+            }
+            if emp_id in excluded_canon or u_id in excluded_canon or (profile_keys & excluded_raw):
+                continue
+
+            vectors = self.get_face_vectors(emp_id)
+            top_user_sim = 0.0
+            top_angle = "straight"
+            for angle_name, db_vec in vectors:
+                db_norm = np.linalg.norm(db_vec)
+                if db_norm == 0 or len(norm_query) != len(db_vec):
+                    continue
+                sim = float(np.clip(np.dot(norm_query, db_vec / db_norm), 0.0, 1.0))
+                if sim > top_user_sim:
+                    top_user_sim = sim
+                    top_angle = angle_name
+
+            if top_user_sim >= threshold and top_user_sim > best_sim:
+                best_sim = top_user_sim
+                best_match = {
+                    "employee_id": u_id,
+                    "full_name": profile.get("full_name") or profile.get("email") or u_id,
+                    "email": profile.get("email") or "",
+                    "similarity": round(top_user_sim, 4),
+                    "matched_angle": top_angle,
+                }
+
+        return best_match

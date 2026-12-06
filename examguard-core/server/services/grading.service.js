@@ -64,9 +64,11 @@ class GradingService {
         const q = examPaper.questions[i];
         const studentChoice = getStudentChoice(sub.answers, q, i);
 
-        // Sử dụng Strategy Pattern để đánh giá điểm
+        // Sử dụng Strategy Pattern để đánh giá điểm (hỗ trợ cả chấm bất đồng bộ testcase code)
         const strategy = ScoringStrategyFactory.getStrategy(q.type);
-        const evalResult = strategy.evaluate(q, studentChoice);
+        const evalResult = typeof strategy.evaluateAsync === 'function'
+          ? await strategy.evaluateAsync(q, studentChoice)
+          : strategy.evaluate(q, studentChoice);
 
         if (evalResult.status === 'SKIPPED') {
           skipped++;
@@ -83,10 +85,16 @@ class GradingService {
           stt: q.stt,
           type: q.type,
           studentAnswer: studentChoice,
-          correctAnswer: q.correctAnswer,
+          correctAnswer:
+            q.type === 'ESSAY' || q.type === 'CODING_PROBLEM'
+              ? null
+              : q.type === 'FILL_IN_BLANK'
+              ? q.blankAnswers
+              : q.correctAnswer,
           isCorrect: evalResult.isCorrect,
           scoreEarned: evalResult.scoreEarned,
-          maxScore: q.score || 1
+          maxScore: q.score || 1,
+          explanation: evalResult.feedback || q.explanation || ''
         });
       }
 
@@ -238,20 +246,30 @@ class GradingService {
       });
     }
 
-    // Danh sách thí sinh ở định dạng Rọc phách (Anonymized)
+    // Danh sách thí sinh ở định dạng Rọc phách (RULE-SEC-02: Che danh tính cho tới khi APPROVED/PUBLISHED)
+    const isIdentityRevealed = ['APPROVED', 'PUBLISHED'].includes(session.gradingStatus);
     const studentList = students.map(st => {
       const sub = submissionMap.get(st._id.toString());
       return {
         id: st._id,
         blindCode: st.blindCode,
         candidateCode: st.candidateCode,
-        studentName: st.student ? (st.student.fullName || st.student.name || 'Thí sinh') : 'Thí sinh',
-        studentCode: st.student ? st.student.studentCode : 'N/A',
+        studentName: isIdentityRevealed
+          ? (st.student ? (st.student.fullName || st.student.name || 'Thí sinh') : 'Thí sinh')
+          : `Thí sinh ẩn danh (${st.blindCode})`,
+        studentCode: isIdentityRevealed
+          ? (st.student ? st.student.studentCode : 'N/A')
+          : st.blindCode,
+        isIdentityRevealed,
         status: st.status,
         trustScore: st.trustScore,
         autoGradeScore: st.autoGradeScore,
         adjustedScore: st.adjustedScore,
         officialScore: st.officialScore,
+        disciplinePenalty: st.disciplinePenalty || 'NONE',
+        disciplineReason: st.disciplineReason || '',
+        biometricMonitorMode: st.biometricMonitorMode || 'KYC_1_TO_1',
+        forceCheckIn: st.forceCheckIn || null,
         totalCorrect: sub ? `${sub.totalCorrect}/${questionsList.length}` : '0',
         submittedAt: st.submittedAt
       };
@@ -266,6 +284,7 @@ class GradingService {
         roomCode: session.room ? (session.room.code || session.room.name || 'Phòng Online') : (session.roomName || 'Phòng Online'),
         totalStudents,
         gradingStatus: session.gradingStatus,
+        isIdentityRevealed,
         appealDeadline: session.appealDeadline,
         reviewNotes: session.reviewNotes
       },
@@ -382,7 +401,9 @@ class GradingService {
         const studentChoice = getStudentChoice(sub.answers, q, i);
 
         const strategy = ScoringStrategyFactory.getStrategy(q.type);
-        const evalResult = strategy.evaluate(q, studentChoice);
+        const evalResult = typeof strategy.evaluateAsync === 'function'
+          ? await strategy.evaluateAsync(q, studentChoice)
+          : strategy.evaluate(q, studentChoice);
 
         if (evalResult.status === 'SKIPPED') {
           skipped++;
@@ -399,7 +420,7 @@ class GradingService {
         if (existingResult) {
           existingResult.isCorrect = evalResult.isCorrect;
           existingResult.scoreEarned = evalResult.scoreEarned;
-          existingResult.correctAnswer = q.correctAnswer;
+          existingResult.correctAnswer = q.type === 'FILL_IN_BLANK' ? q.blankAnswers : q.correctAnswer;
         }
       }
 
@@ -471,6 +492,65 @@ class GradingService {
       appealDeadline: session.appealDeadline,
       totalStudentsPublished: students.length,
       message: `Đã phê duyệt và công bố bảng điểm chính thức. Thời hạn phúc khảo đến: ${deadline.toLocaleString('vi-VN')}`
+    };
+  }
+
+  /**
+   * 6. Áp dụng Kỷ luật Quy chế lên điểm thi (tách biệt với Trust Score AI)
+   * NONE (100%), REPRIMAND_25 (-25%), WARNING_50 (-50%), SUSPENSION_0 (0đ)
+   */
+  async applyDiscipline({ examStudentId, disciplinePenalty = 'NONE', reason = '', proctorUserId = null }) {
+    const validPenalties = {
+      NONE: 1.0,
+      REPRIMAND_25: 0.75,
+      WARNING_50: 0.5,
+      SUSPENSION_0: 0.0,
+    };
+
+    if (!(disciplinePenalty in validPenalties)) {
+      const err = new Error('Mức kỷ luật không hợp lệ! Chỉ chấp nhận NONE, REPRIMAND_25, WARNING_50, SUSPENSION_0.');
+      err.status = 400;
+      throw err;
+    }
+
+    const examStudent = await ExamStudent.findById(examStudentId).populate('session');
+    if (!examStudent) {
+      const err = new Error('Không tìm thấy thí sinh!');
+      err.status = 404;
+      throw err;
+    }
+
+    if (['APPROVED', 'PUBLISHED'].includes(examStudent.session?.gradingStatus)) {
+      const err = new Error('Bảng điểm đã được phê duyệt/công bố, không thể áp dụng kỷ luật quy chế.');
+      err.status = 400;
+      throw err;
+    }
+
+    const baseScore =
+      examStudent.autoGradeScore !== null && examStudent.autoGradeScore !== undefined
+        ? Number(examStudent.autoGradeScore)
+        : Number(examStudent.adjustedScore ?? examStudent.officialScore ?? 0);
+
+    const newAdjustedScore = Math.round(baseScore * validPenalties[disciplinePenalty] * 100) / 100;
+
+    examStudent.disciplinePenalty = disciplinePenalty;
+    examStudent.disciplineReason = (reason || '').trim();
+    examStudent.disciplineBy = proctorUserId || null;
+    examStudent.disciplineAt = new Date();
+    examStudent.adjustedScore = newAdjustedScore;
+    if (disciplinePenalty === 'SUSPENSION_0') {
+      examStudent.status = 'SUSPENDED';
+    }
+    await examStudent.save();
+
+    return {
+      examStudentId: examStudent._id,
+      blindCode: examStudent.blindCode,
+      disciplinePenalty,
+      baseScore,
+      adjustedScore: newAdjustedScore,
+      trustScore: examStudent.trustScore,
+      message: `Đã áp dụng mức kỷ luật ${disciplinePenalty}: Điểm sau kỷ luật = ${newAdjustedScore}đ.`
     };
   }
 }

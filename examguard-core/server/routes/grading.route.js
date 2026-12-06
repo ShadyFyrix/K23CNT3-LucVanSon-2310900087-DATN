@@ -1,6 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const gradingController = require('../controllers/grading.controller');
+const authMiddleware = require('../middlewares/authMiddleware');
+const { requireStaffOrAdmin } = require('../middlewares/examAuth.middleware');
+
+router.use(authMiddleware, requireStaffOrAdmin);
 
 // Tự động chấm bài toàn ca thi
 router.post('/auto-grade/:sessionId', gradingController.autoGradeSession);
@@ -22,5 +26,8 @@ router.post('/publish/:sessionId', gradingController.publishGrades);
 
 // Giảng viên sửa kết quả Đúng/Sai của câu hoặc điều chỉnh điểm trực tiếp cho 1 thí sinh
 router.post('/override-student-score', gradingController.overrideStudentScore);
+
+// Áp dụng kỷ luật quy chế (Khiển trách -25%, Cảnh cáo -50%, Đình chỉ 0đ)
+router.post('/apply-discipline', gradingController.applyDiscipline);
 
 module.exports = router;

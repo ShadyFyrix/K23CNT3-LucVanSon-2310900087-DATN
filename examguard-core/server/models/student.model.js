@@ -63,6 +63,11 @@ const StudentSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
+  biometricFlag: {
+    type: String,
+    enum: ['NONE', 'IDENTICAL_TWIN', 'FACIAL_INJURY', 'GLASSES_HEAVY'],
+    default: 'NONE'
+  },
   faceUpdatedAt: {
     type: Date
   },

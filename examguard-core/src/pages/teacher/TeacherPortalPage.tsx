@@ -3,37 +3,20 @@ import { useNavigate } from 'react-router-dom';
 import {
   UserSquare2,
   Calendar,
-  Clock,
   Eye,
   FileCheck2,
   BookOpen,
-  Award,
   ChevronRight,
   RefreshCw,
-  Sparkles,
-  AlertTriangle,
-  CheckCircle2,
-  Users,
   Building2,
-  ArrowRight,
-  ShieldCheck,
-  PlusCircle,
-  FileText,
-  Activity,
-  Search,
-  ScanFace,
-  Mail,
-  Phone,
-  Presentation
+  PlusCircle
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 import { apiClient } from '../../api/apiClient';
-import { toast } from 'react-hot-toast';
+import { Tabs as AceternityTabs } from '@/components/ui/tabs';
 
 export default function TeacherPortalPage() {
   const { user } = useAuth();
-  const { isDark } = useTheme();
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<'SHIFTS' | 'GRADING' | 'PAPERS' | 'PROFILE'>('SHIFTS');
@@ -85,126 +68,102 @@ export default function TeacherPortalPage() {
     );
   }, [sessions]);
 
-  return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans animate-in fade-in duration-300">
-      {/* ── 1. DIGITAL LECTURER BADGE HEADER ── */}
-      <div className="eg-hero-card p-6 lg:p-8 rounded-3xl relative overflow-hidden transition-all shadow-xl">
-        <div className="absolute top-0 right-0 -mt-10 -mr-10 w-96 h-96 rounded-full bg-[var(--color-electric)]/10 blur-3xl pointer-events-none" />
+  const academicRankDisplay = teacherProfile?.academicRank || 'Giảng viên';
+  const departmentDisplay = teacherProfile?.department?.name || 'Chưa cập nhật';
+  const teacherCodeDisplay = teacherProfile?.teacherCode || 'Chưa cập nhật';
 
-        <div className="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+  return (
+    <div className="space-y-6 max-w-7xl mx-auto pb-16 font-sans">
+      {/* ── 1. DIGITAL LECTURER BADGE HEADER ── */}
+      <div className="eg-hero-card p-6 lg:p-7 rounded-lg transition-all">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
           <div className="flex items-center space-x-5">
-            <div className="w-20 h-20 rounded-2xl eg-btn-gradient text-white font-black text-2xl flex items-center justify-center shadow-lg shadow-[var(--accent-glow)] ring-4 ring-white/10 shrink-0">
+            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg bg-[var(--color-rail)] text-white font-bold text-2xl flex items-center justify-center border border-[var(--color-rule)] shrink-0">
               {user?.fullName?.charAt(0)?.toUpperCase() || 'G'}
             </div>
 
             <div>
-              <div className="flex items-center space-x-3">
-                <h1 className="text-xl lg:text-2xl font-black text-slate-900 dark:text-white">
+              <div className="flex items-center space-x-2.5 flex-wrap gap-y-1">
+                <h1 className="text-xl lg:text-2xl font-bold tracking-tight text-[var(--color-ink)]">
                   {teacherProfile?.fullName || user?.fullName || 'Giảng viên / Giám thị'}
                 </h1>
-                <span className="text-xs px-2.5 py-0.5 rounded-full font-bold bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
-                  {teacherProfile?.academicRank || 'Thạc sĩ'} · Cán bộ Coi thi
+                <span className="eg-state-cell eg-state-cell--accent">
+                  {academicRankDisplay} · Cán bộ Coi thi
                 </span>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-medium">
-                Khoa / Bộ môn: <span className="font-semibold text-slate-700 dark:text-slate-300">{teacherProfile?.department?.name || 'Công nghệ Thông tin'}</span>
-                {' · '}Mã GV: <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">{teacherProfile?.teacherCode || 'GV-CNTT01'}</span>
+              <p className="text-xs text-[var(--color-muted)] mt-1 font-medium">
+                Khoa / Bộ môn: <span className="font-semibold text-[var(--color-ink)]">{departmentDisplay}</span>
+                {' · '}Mã GV: <span className="font-mono font-semibold text-[var(--color-ink)]">{teacherCodeDisplay}</span>
               </p>
 
-              <div className="mt-2.5 flex items-center gap-2">
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5 animate-pulse" />
-                  Đang trực ca Giám thị Phòng 3D
+              <div className="mt-2.5 flex items-center gap-2 flex-wrap">
+                <span className="eg-state-cell eg-state-cell--safe">
+                  <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                  Đang trực giám thị phòng 3D
                 </span>
-                <span className="text-xs text-slate-400 font-mono">Email: {user?.email}</span>
+                <span className="text-xs text-[var(--color-muted)] font-mono">Email: {user?.email || 'Chưa cập nhật'}</span>
               </div>
             </div>
           </div>
 
-          {/* Quick Metrics */}
+          {/* Quick Metrics + Editorial Thumbnail */}
           <div className="flex items-center gap-3 w-full lg:w-auto">
-            <div className="flex-1 lg:flex-none px-4 py-3 rounded-2xl eg-cyber-card text-center min-w-[110px]">
-              <div className="text-[10px] font-bold text-slate-400 uppercase">Ca Coi Thi</div>
-              <div className="text-xl font-extrabold text-[var(--color-azure)] font-mono mt-0.5">
+            <div className="flex-1 lg:flex-none px-4 py-3 eg-cyber-card eg-folio-accent text-center min-w-[100px]">
+              <div className="text-[11px] font-semibold text-[var(--color-muted)] uppercase">Ca Coi Thi</div>
+              <div className="text-xl font-bold text-[var(--color-electric)] font-mono tabular-nums mt-0.5">
                 {scheduledSessions.length}
               </div>
             </div>
 
-            <div className="flex-1 lg:flex-none px-4 py-3 rounded-2xl eg-cyber-card text-center min-w-[110px]">
-              <div className="text-[10px] font-bold text-slate-400 uppercase">Chờ Duyệt Điểm</div>
-              <div className="text-xl font-extrabold text-[var(--color-azure)] font-mono mt-0.5">
+            <div className="flex-1 lg:flex-none px-4 py-3 eg-cyber-card eg-folio-amber text-center min-w-[100px]">
+              <div className="text-[11px] font-semibold text-[var(--color-muted)] uppercase">Chờ Duyệt</div>
+              <div className="text-xl font-bold text-[var(--color-ink)] font-mono tabular-nums mt-0.5">
                 {gradingSessions.length}
               </div>
             </div>
 
-            <div className="flex-1 lg:flex-none px-4 py-3 rounded-2xl eg-cyber-card text-center min-w-[110px]">
-              <div className="text-[10px] font-bold text-slate-400 uppercase">Đề Thi Bộ Môn</div>
-              <div className="text-xl font-extrabold text-[var(--color-azure)] font-mono mt-0.5">
+            <div className="flex-1 lg:flex-none px-4 py-3 eg-cyber-card eg-folio-emerald text-center min-w-[100px]">
+              <div className="text-[11px] font-semibold text-[var(--color-muted)] uppercase">Đề Thi</div>
+              <div className="text-xl font-bold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums mt-0.5">
                 {papers.length}
               </div>
             </div>
 
+            <div className="hidden xl:block w-36 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e] shrink-0">
+              <img
+                src="/illustrations/lecturer-proctor-3d.jpg"
+                alt="Minh họa phòng giám thị máy tính ExamGuard AI"
+                className="w-full aspect-[16/10] object-cover dark:brightness-90 dark:contrast-105"
+              />
+            </div>
+
             <button
+              type="button"
               onClick={fetchTeacherData}
               disabled={loading}
+              aria-label="Đồng bộ dữ liệu giảng viên"
               title="Đồng bộ dữ liệu"
-              className="p-3 rounded-2xl eg-glass-pill transition cursor-pointer"
+              className="min-w-[40px] min-h-[40px] p-2.5 rounded-lg eg-glass-pill transition cursor-pointer shrink-0"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 text-[var(--color-electric)] ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
       </div>
 
-      {/* ── 2. NAVIGATION TABS (UNIFIED CAPSULE BAR) ── */}
-      <div className="flex flex-wrap items-center gap-2 border-b pb-3 border-slate-200 dark:border-slate-800">
-        <button
-          onClick={() => setActiveTab('SHIFTS')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
-            activeTab === 'SHIFTS'
-              ? 'eg-glass-pill shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Calendar className="w-4 h-4" />
-          <span>Lịch Coi Thi & Phòng 3D ({scheduledSessions.length})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('GRADING')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
-            activeTab === 'GRADING'
-              ? 'eg-glass-pill shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <FileCheck2 className="w-4 h-4" />
-          <span>Rà Soát & Duyệt Điểm Rọc Phách ({gradingSessions.length})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('PAPERS')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
-            activeTab === 'PAPERS'
-              ? 'eg-glass-pill shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <BookOpen className="w-4 h-4" />
-          <span>Ngân Hàng Đề Thi ({papers.length})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('PROFILE')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
-            activeTab === 'PROFILE'
-              ? 'eg-glass-pill shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <UserSquare2 className="w-4 h-4" />
-          <span>Hồ Sơ & Xác Thực Giám Thị</span>
-        </button>
+      {/* ── 2. NAVIGATION TABS ── */}
+      <div className="pb-2 border-b border-[var(--color-rule)] flow-root">
+        <AceternityTabs
+          showContent={false}
+          value={activeTab}
+          onValueChange={(v) => setActiveTab(v as 'SHIFTS' | 'GRADING' | 'PAPERS' | 'PROFILE')}
+          tabs={[
+            { title: 'Lịch coi thi', value: 'SHIFTS', icon: <Calendar className="w-4 h-4" />, badge: scheduledSessions.length },
+            { title: 'Duyệt điểm', value: 'GRADING', icon: <FileCheck2 className="w-4 h-4" />, badge: gradingSessions.length },
+            { title: 'Đề thi', value: 'PAPERS', icon: <BookOpen className="w-4 h-4" />, badge: papers.length },
+            { title: 'Hồ sơ', value: 'PROFILE', icon: <UserSquare2 className="w-4 h-4" /> },
+          ]}
+        />
       </div>
 
       {/* ── TAB CONTENT ── */}
@@ -212,50 +171,60 @@ export default function TeacherPortalPage() {
       {activeTab === 'SHIFTS' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {scheduledSessions.length === 0 ? (
-            <div className="col-span-full py-16 text-center text-slate-400 text-xs">
-              Hiện tại Thầy/Cô không có ca coi thi nào trong lịch phân công.
+            <div className="col-span-full eg-cyber-card p-10 flex flex-col items-center text-center space-y-3">
+              <div className="w-48 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+                <img
+                  src="/illustrations/lecturer-proctor-3d.jpg"
+                  alt="Minh họa phòng thi chưa có ca trực phân công"
+                  loading="lazy"
+                  className="w-full aspect-[16/10] object-cover dark:brightness-90 dark:contrast-105"
+                />
+              </div>
+              <p className="text-sm font-bold text-[var(--color-ink)]">Chưa có ca coi thi nào được phân công</p>
+              <p className="text-xs text-[var(--color-muted)] max-w-md">
+                Khi có lịch gác thi mới từ Ban Khảo thí, bạn có thể mở thẳng không gian phòng máy 3D tại đây.
+              </p>
             </div>
           ) : (
             scheduledSessions.map((s: any) => (
               <div
                 key={s._id}
-                className={`p-5 rounded-2xl border transition-all duration-200 hover:shadow-lg ${
-                  isDark
-                    ? 'bg-slate-900/60 border-slate-800/80 hover:border-indigo-500/40'
-                    : 'bg-white border-slate-200 hover:border-indigo-300'
-                }`}
+                className="eg-cyber-card p-5 rounded-lg transition-colors flex flex-col justify-between"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
-                    {s.code}
-                  </span>
-                  <span className="text-[10px] font-bold text-slate-400">
-                    {s.durationMinutes || 60} phút
-                  </span>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-[var(--color-paper)] text-[var(--color-electric)] border border-[var(--color-rule)]">
+                      {s.code}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[var(--color-muted)] font-mono tabular-nums">
+                      {s.durationMinutes || 60} phút
+                    </span>
+                  </div>
+
+                  <h3 className="font-bold text-sm text-[var(--color-ink)] mt-3 line-clamp-2">
+                    {s.title}
+                  </h3>
+
+                  <div className="mt-4 space-y-1.5 text-xs text-[var(--color-ink-2)]">
+                    <p className="flex items-center font-mono"><Calendar className="w-3.5 h-3.5 mr-1.5 text-[var(--color-muted)]" /> {new Date(s.startTime).toLocaleString('vi-VN')}</p>
+                    <p className="flex items-center"><Building2 className="w-3.5 h-3.5 mr-1.5 text-[var(--color-muted)]" /> {s.room?.name || 'Chưa xếp phòng'}</p>
+                    <p className="flex items-center">Môn: <strong className="text-[var(--color-ink)] ml-1">{s.subject?.name || 'Chưa cập nhật môn'}</strong></p>
+                  </div>
                 </div>
 
-                <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-3 line-clamp-2">
-                  {s.title}
-                </h3>
-
-                <div className="mt-4 space-y-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <p className="flex items-center"><Calendar className="w-3.5 h-3.5 mr-1.5 text-slate-400" /> {new Date(s.startTime).toLocaleString('vi-VN')}</p>
-                  <p className="flex items-center"><Building2 className="w-3.5 h-3.5 mr-1.5 text-slate-400" /> {s.room?.name || 'Phòng Lab P302'}</p>
-                  <p className="flex items-center">Môn: <strong className="text-slate-800 dark:text-slate-200 ml-1">{s.subject?.name || 'Kỹ thuật lập trình'}</strong></p>
-                </div>
-
-                <div className="mt-5 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-emerald-500 flex items-center">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5 animate-pulse" />
+                <div className="mt-5 pt-3 border-t border-[var(--color-rule)] flex items-center justify-between">
+                  <span className="eg-state-cell eg-state-cell--safe">
+                    <span className="w-1.5 h-1.5 rounded-full bg-current" />
                     Sẵn sàng giám sát
                   </span>
 
                   <button
+                    type="button"
                     onClick={() => navigate(`/live-proctor/${s._id}`)}
-                    className="px-4 py-1.5 rounded-full eg-btn-gradient text-white text-xs font-bold shadow-md shadow-[var(--accent-glow)] transition flex items-center space-x-1 cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-lg eg-glass-pill text-xs flex items-center space-x-1 cursor-pointer"
                   >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Mở Buồng 3D</span>
+                    <Eye className="w-3.5 h-3.5 text-[var(--color-electric)]" />
+                    <span>Mở phòng 3D</span>
                   </button>
                 </div>
               </div>
@@ -269,43 +238,50 @@ export default function TeacherPortalPage() {
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {gradingSessions.length === 0 ? (
-              <div className="col-span-full py-16 text-center text-slate-400 text-xs">
-                Không có ca thi nào cần duyệt điểm. Tất cả bài thi đã được rà soát hoàn tất!
+              <div className="col-span-full eg-cyber-card p-10 flex flex-col items-center text-center space-y-3">
+                <div className="w-44 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+                  <img
+                    src="/illustrations/lecturer-blind-grading.jpg"
+                    alt="Minh họa không có ca thi đang chờ duyệt điểm"
+                    loading="lazy"
+                    className="w-full aspect-[4/3] object-cover dark:brightness-90 dark:contrast-105"
+                  />
+                </div>
+                <p className="text-sm font-bold text-[var(--color-ink)]">Không có ca thi nào chờ duyệt điểm</p>
               </div>
             ) : (
               gradingSessions.map((s: any) => (
                 <div
                   key={s._id}
-                  className={`p-5 rounded-2xl border transition-all ${
-                    isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
-                  }`}
+                  className="eg-cyber-card p-5 rounded-lg transition-colors"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-mono font-bold text-slate-400">{s.code}</span>
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
+                    <span className="text-xs font-mono font-bold text-[var(--color-muted)]">{s.code}</span>
+                    <span className="eg-state-cell eg-state-cell--warn">
                       Chờ Rà Soát
                     </span>
                   </div>
 
-                  <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-2">
+                  <h3 className="font-bold text-sm text-[var(--color-ink)] mt-2">
                     {s.title}
                   </h3>
 
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
-                    {s.subject?.name} · {s.room?.name || 'Phòng Lab P302'}
+                  <p className="text-xs text-[var(--color-muted)] mt-2">
+                    {s.subject?.name || 'Chưa cập nhật môn'} · {s.room?.name || 'Chưa xếp phòng'}
                   </p>
 
-                  <div className="mt-5 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                    <span className="text-xs text-slate-400">
+                  <div className="mt-5 pt-3 border-t border-[var(--color-rule)] flex items-center justify-between">
+                    <span className="text-xs text-[var(--color-muted)]">
                       Đã chấm tự động AI
                     </span>
 
                     <button
+                      type="button"
                       onClick={() => navigate(`/grading-review/${s._id}`)}
-                      className="px-4 py-1.5 rounded-full eg-btn-gradient text-white text-xs font-bold shadow-md shadow-[var(--accent-glow)] transition flex items-center space-x-1 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-lg eg-glass-pill text-xs flex items-center space-x-1 cursor-pointer"
                     >
-                      <FileCheck2 className="w-3.5 h-3.5" />
-                      <span>Rà Soát & Duyệt Điểm</span>
+                      <FileCheck2 className="w-3.5 h-3.5 text-[var(--color-electric)]" />
+                      <span>Duyệt điểm</span>
                     </button>
                   </div>
                 </div>
@@ -318,101 +294,113 @@ export default function TeacherPortalPage() {
       {/* 3. NGÂN HÀNG ĐỀ THI */}
       {activeTab === 'PAPERS' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tổng số đề thi do bộ môn biên soạn: <strong>{papers.length}</strong> đề thi
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <p className="text-xs text-[var(--color-muted)]">
+              Tổng số đề thi do bộ môn biên soạn: <strong className="tabular-nums font-mono text-[var(--color-ink)]">{papers.length}</strong> đề thi
             </p>
             <button
+              type="button"
               onClick={() => navigate('/exam-papers')}
-              className="px-4 py-2 rounded-full eg-btn-gradient text-white text-xs font-bold shadow-md shadow-[var(--accent-glow)] transition flex items-center space-x-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-lg eg-btn-gradient text-xs flex items-center space-x-1.5 cursor-pointer"
             >
               <PlusCircle className="w-4 h-4" />
-              <span>Soạn Đề Thi Mới</span>
+              <span>Soạn đề mới</span>
             </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {papers.map((p: any) => (
-              <div
-                key={p._id}
-                className={`p-5 rounded-2xl border transition-all ${
-                  isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-full bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
-                    {p.code}
-                  </span>
-                  <span className="text-[10px] font-bold text-slate-400">
-                    {p.durationMinutes} phút · {p.totalScore || 10}đ
-                  </span>
+            {papers.length === 0 ? (
+              <div className="col-span-full eg-cyber-card p-10 flex flex-col items-center text-center space-y-3">
+                <div className="w-44 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+                  <img
+                    src="/illustrations/lecturer-exam-bank.jpg"
+                    alt="Minh họa tập đề thi chưa có dữ liệu"
+                    loading="lazy"
+                    className="w-full aspect-[4/3] object-cover dark:brightness-90 dark:contrast-105"
+                  />
                 </div>
-
-                <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-2.5 line-clamp-1">
-                  {p.title}
-                </h3>
-
-                <p className="text-xs text-slate-400 mt-1">
-                  {p.subjectName || 'Học phần CNTT'}
-                </p>
-
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                  <span className="text-slate-500">
-                    {p.totalQuestions || 20} câu hỏi
-                  </span>
-                  <button
-                    onClick={() => navigate('/exam-papers')}
-                    className="text-[var(--color-azure)] hover:underline font-bold flex items-center space-x-1 cursor-pointer"
-                  >
-                    <span>Xem đề thi</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                <p className="text-sm font-bold text-[var(--color-ink)]">Chưa có đề thi nào trong ngân hàng đề bộ môn</p>
               </div>
-            ))}
+            ) : (
+              papers.map((p: any) => (
+                <div
+                  key={p._id}
+                  className="eg-cyber-card p-5 rounded-lg transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-[var(--color-paper)] text-[var(--color-electric)] border border-[var(--color-rule)]">
+                      {p.code}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[var(--color-muted)] font-mono tabular-nums">
+                      {p.durationMinutes ?? 0} phút · {p.totalScore ?? 10}đ
+                    </span>
+                  </div>
+
+                  <h3 className="font-bold text-sm text-[var(--color-ink)] mt-2.5 line-clamp-1">
+                    {p.title}
+                  </h3>
+
+                  <p className="text-xs text-[var(--color-muted)] mt-1">
+                    {p.subjectName || 'Chưa phân môn'}
+                  </p>
+
+                  <div className="mt-4 pt-3 border-t border-[var(--color-rule)] flex items-center justify-between text-xs">
+                    <span className="text-[var(--color-muted)] font-mono tabular-nums">
+                      {p.totalQuestions ?? p.questions?.length ?? 0} câu hỏi
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/exam-papers')}
+                      className="text-[var(--color-electric)] hover:underline font-semibold flex items-center space-x-1 cursor-pointer"
+                    >
+                      <span>Xem đề thi</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
 
       {/* 4. HỒ SƠ GIẢNG VIÊN & XÁC THỰC GIÁM THỊ */}
       {activeTab === 'PROFILE' && (
-        <div className={`p-6 rounded-3xl border space-y-6 ${
-          isDark ? 'bg-slate-900/60 border-slate-800' : 'bg-white border-slate-200'
-        }`}>
-          <h3 className="font-bold text-sm text-slate-900 dark:text-white uppercase tracking-wider border-b pb-2 border-slate-200 dark:border-slate-800">
-            Thông Tin Cán Bộ Giảng Dạy & Khảo Thí
+        <div className="eg-cyber-card p-6 rounded-lg space-y-6">
+          <h3 className="font-bold text-sm text-[var(--color-ink)] uppercase tracking-wider border-b pb-2 border-[var(--color-rule)]">
+            Hồ sơ giảng viên
           </h3>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 text-xs">
             <div>
-              <span className="text-slate-400 block mb-1">Họ và tên giảng viên</span>
-              <span className="font-semibold text-slate-800 dark:text-slate-200 text-sm">
-                {teacherProfile?.fullName || user?.fullName}
+              <span className="text-slate-500 dark:text-slate-400 block mb-1">Họ tên</span>
+              <span className="font-semibold text-[var(--color-ink)] text-sm">
+                {teacherProfile?.fullName || user?.fullName || 'Chưa cập nhật'}
               </span>
             </div>
             <div>
-              <span className="text-slate-400 block mb-1">Học hàm / Học vị</span>
-              <span className="font-semibold text-slate-800 dark:text-slate-200">
-                {teacherProfile?.academicRank || 'Thạc sĩ Khoa học Máy tính'}
+              <span className="text-slate-500 dark:text-slate-400 block mb-1">Học vị</span>
+              <span className="font-semibold text-[var(--color-ink)]">
+                {academicRankDisplay}
               </span>
             </div>
             <div>
-              <span className="text-slate-400 block mb-1">Mã số cán bộ (MSGV)</span>
-              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                {teacherProfile?.teacherCode || 'GV-CNTT01'}
+              <span className="text-slate-500 dark:text-slate-400 block mb-1">Mã GV</span>
+              <span className="font-mono font-semibold text-[var(--color-ink)]">
+                {teacherCodeDisplay}
               </span>
             </div>
             <div>
-              <span className="text-slate-400 block mb-1">Email công vụ</span>
-              <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{user?.email}</span>
+              <span className="text-slate-500 dark:text-slate-400 block mb-1">Email</span>
+              <span className="font-mono font-semibold text-[var(--color-ink)]">{user?.email || 'Chưa cập nhật'}</span>
             </div>
             <div>
-              <span className="text-slate-400 block mb-1">Số điện thoại liên hệ</span>
-              <span className="font-semibold text-slate-800 dark:text-slate-200">{teacherProfile?.phone || '0912 345 678'}</span>
+              <span className="text-slate-500 dark:text-slate-400 block mb-1">Số điện thoại</span>
+              <span className="font-semibold text-[var(--color-ink)]">{teacherProfile?.phone || 'Chưa cập nhật'}</span>
             </div>
             <div>
-              <span className="text-slate-400 block mb-1">Khoa / Bộ môn công tác</span>
-              <span className="font-semibold text-slate-800 dark:text-slate-200">{teacherProfile?.department?.name || 'Khoa Công nghệ Thông tin'}</span>
+              <span className="text-slate-500 dark:text-slate-400 block mb-1">Khoa / Bộ môn</span>
+              <span className="font-semibold text-[var(--color-ink)]">{departmentDisplay}</span>
             </div>
           </div>
         </div>

@@ -187,3 +187,21 @@ exports.overrideStudentScore = async (req, res) => {
     return res.status(500).json({ success: false, message: error.message });
   }
 };
+
+exports.applyDiscipline = async (req, res) => {
+  try {
+    const { examStudentId, disciplinePenalty, reason } = req.body || {};
+    if (!examStudentId) {
+      return res.status(400).json({ success: false, message: 'Thiếu examStudentId!' });
+    }
+    const result = await gradingService.applyDiscipline({
+      examStudentId,
+      disciplinePenalty,
+      reason,
+      proctorUserId: req.user?.id || req.user?._id || null,
+    });
+    return res.json({ success: true, data: result, message: result.message });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message });
+  }
+};

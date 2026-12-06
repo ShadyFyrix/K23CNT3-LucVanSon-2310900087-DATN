@@ -30,6 +30,22 @@ export const apiClient = axios.create({
   withCredentials: true,  // Tự động gửi httpOnly cookie (refresh token)
 });
 
+export function getDeviceSessionId(): string {
+  try {
+    const key = 'examguard_device_session_id';
+    let id = window.sessionStorage.getItem(key);
+    if (!id) {
+      id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      window.sessionStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return 'dev-fallback';
+  }
+}
+
 // ─── Request Interceptor ──────────────────────────────────────────
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
@@ -43,6 +59,7 @@ apiClient.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    config.headers['x-device-session-id'] = getDeviceSessionId();
     return config;
   },
   (error) => Promise.reject(error)

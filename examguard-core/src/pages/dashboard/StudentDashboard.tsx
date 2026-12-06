@@ -1,32 +1,26 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  GraduationCap,
   Calendar,
   Clock,
   ScanFace,
   CheckCircle2,
   AlertTriangle,
   Monitor,
-  Award,
-  BookOpen,
   ArrowRight,
   ShieldCheck,
   RefreshCw,
-  Sparkles,
   ExternalLink,
   ChevronRight,
-  Flame,
-  Info,
   Laptop,
   Wifi,
   Eye,
   AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 import { apiClient } from '../../api/apiClient';
 import { toast } from 'react-hot-toast';
+import { Tabs as AceternityTabs } from '@/components/ui/tabs';
 
 interface StudentExamItem {
   id: string;
@@ -57,10 +51,10 @@ interface StudentExamItem {
 
 export default function StudentDashboard() {
   const { user } = useAuth();
-  const { isDark } = useTheme();
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'UPCOMING' | 'HISTORY'>('UPCOMING');
   const [activeSession, setActiveSession] = useState<StudentExamItem | null>(null);
   const [nextSession, setNextSession] = useState<StudentExamItem | null>(null);
@@ -68,9 +62,10 @@ export default function StudentDashboard() {
   const [countdown, setCountdown] = useState<number>(0);
 
   // Lấy lịch thi và tiến độ thí sinh từ backend
-  const fetchStudentSchedule = async () => {
+  const fetchStudentSchedule = useCallback(async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const res = await apiClient.get('/exams/student-schedule', {
         params: { email: user?.email }
       });
@@ -83,59 +78,33 @@ export default function StudentDashboard() {
         setActiveSession(active);
         setNextSession(next);
         setAllSessions(sessions);
-
-        if (next?.countdownSeconds) {
-          setCountdown(next.countdownSeconds);
-        }
+        setCountdown(next?.countdownSeconds ? Number(next.countdownSeconds) : 0);
       }
     } catch (err: any) {
-      console.warn('Không thể tải lịch thi sinh viên, sử dụng dữ liệu mặc định:', err.message);
-      // Fallback demo data nếu chưa gán ca thi
-      const demoSession: StudentExamItem = {
-        id: 'demo-student-session',
-        candidateCode: 'SBD-2310900087',
-        seatRow: 2,
-        seatCol: 4,
-        seatPin: '8892',
-        status: 'READY',
-        trustScore: 98,
-        officialScore: null,
-        isEnded: false,
-        isUpcoming: true,
-        isHappening: false,
-        countdownSeconds: 3600,
-        session: {
-          id: 'demo-session-c',
-          code: 'THI-INT101-01',
-          title: 'Kỹ thuật lập trình C — Kỳ thi Kết thúc Học phần',
-          subjectName: 'Kỹ thuật lập trình C (INT101)',
-          roomName: 'Phòng Lab Máy tính P302 (Tầng 3)',
-          startTime: new Date(Date.now() + 3600 * 1000).toISOString(),
-          endTime: new Date(Date.now() + 7200 * 1000).toISOString(),
-          durationMinutes: 60,
-          status: 'SCHEDULED',
-          gradingStatus: 'NOT_GRADED'
-        }
-      };
-      setNextSession(demoSession);
-      setCountdown(3600);
-      setAllSessions([demoSession]);
+      console.error('Không thể tải lịch thi sinh viên:', err);
+      setLoadError('Không thể tải lịch thi của bạn. Vui lòng thử lại.');
+      toast.error('Không thể tải lịch thi sinh viên');
+      setActiveSession(null);
+      setNextSession(null);
+      setAllSessions([]);
+      setCountdown(0);
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.email]);
 
   useEffect(() => {
     fetchStudentSchedule();
-  }, [user?.email]);
+  }, [fetchStudentSchedule]);
+
+  const hasCountdown = countdown > 0;
 
   // Bộ đếm ngược thời gian thực cho ca thi kế tiếp
   useEffect(() => {
-    if (countdown <= 0) return;
+    if (!hasCountdown) return;
     const interval = setInterval(() => {
       setCountdown(prev => {
         if (prev <= 1) {
-          clearInterval(interval);
           fetchStudentSchedule();
           return 0;
         }
@@ -143,7 +112,7 @@ export default function StudentDashboard() {
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [countdown]);
+  }, [hasCountdown, fetchStudentSchedule]);
 
   // Format thời gian đếm ngược
   const formatCountdown = (seconds: number) => {
@@ -162,18 +131,13 @@ export default function StudentDashboard() {
   }, [allSessions]);
 
   return (
-    <div className="space-y-6 pb-12 animate-in fade-in duration-300 font-sans">
-      {/* ── 1. DIGITAL STUDENT BADGE & WELCOME BANNER (EG HERO CARD) ── */}
-      <div className="eg-hero-card p-6 lg:p-8 rounded-3xl relative overflow-hidden transition-all shadow-xl">
-        {/* Glow ambient background circles */}
-        <div className="absolute top-0 right-0 -mt-12 -mr-12 w-96 h-96 rounded-full bg-[var(--color-electric)]/10 blur-3xl pointer-events-none" />
-        <div className="absolute bottom-0 left-1/3 -mb-12 w-64 h-64 rounded-full bg-[var(--color-royal)]/10 blur-2xl pointer-events-none" />
-
-        <div className="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
-          {/* Left: Avatar & Identity info */}
-          <div className="flex items-center space-x-5">
+    <div className="space-y-6 pb-12 font-sans">
+      {/* ── 1. DIGITAL STUDENT FOLIO HEADER ── */}
+      <div className="eg-hero-card p-5 lg:p-6">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-5">
+          <div className="flex items-center space-x-4 sm:space-x-5">
             <div className="relative">
-              <div className="w-20 h-20 rounded-2xl eg-btn-gradient text-white font-black text-2xl flex items-center justify-center shadow-lg shadow-[var(--accent-glow)] ring-4 ring-white/10 overflow-hidden shrink-0">
+              <div className="w-16 h-16 rounded-lg bg-[var(--color-rail)] text-white font-bold text-xl flex items-center justify-center border border-[var(--color-rule)] overflow-hidden shrink-0">
                 {user?.facePhoto ? (
                   <img src={user.facePhoto} alt={user.fullName} className="w-full h-full object-cover" />
                 ) : (
@@ -181,242 +145,304 @@ export default function StudentDashboard() {
                 )}
               </div>
               {user?.isFaceRegistered && (
-                <div className="absolute -bottom-1 -right-1 bg-emerald-500 text-white p-1 rounded-full shadow-md" title="Face ID đã kích hoạt">
-                  <CheckCircle2 className="w-4 h-4" />
+                <div className="absolute -bottom-1 -right-1 bg-emerald-600 text-white p-0.5 rounded-full border border-white" title="Đã xác thực khuôn mặt">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
                 </div>
               )}
             </div>
 
             <div>
-              <div className="flex items-center space-x-2.5">
-                <h1 className="text-xl lg:text-2xl font-black tracking-tight text-slate-900 dark:text-white">
+              <div className="flex items-center space-x-2.5 flex-wrap gap-y-1">
+                <h1 className="text-xl lg:text-2xl font-bold tracking-tight text-[var(--color-ink)]">
                   {user?.fullName || 'Sinh viên Dự thi'}
                 </h1>
-                <span className="text-xs px-2.5 py-0.5 rounded-full font-bold bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
-                  Thí sinh K23
+                <span className="eg-state-cell eg-state-cell--accent">
+                  Thí sinh NTU
                 </span>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono">
-                Email: <span className="font-semibold text-slate-700 dark:text-slate-300">{user?.email}</span>
+              <p className="text-xs text-[var(--color-muted)] mt-1 font-mono">
+                <span className="font-semibold text-[var(--color-ink-2)]">{user?.email}</span>
                 {user?.department && <span> · Khoa: {user.department}</span>}
               </p>
 
-              {/* Face KYC Status Pill */}
-              <div className="mt-3 flex items-center space-x-3">
+              <div className="mt-2.5 flex items-center space-x-3">
                 {user?.isFaceRegistered ? (
-                  <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                  <div className="eg-state-cell eg-state-cell--safe">
                     <ScanFace className="w-3.5 h-3.5" />
-                    <span>Face ID Đã Xác Thực (Hợp Lệ)</span>
+                    <span>Đã xác thực khuôn mặt</span>
                   </div>
                 ) : (
                   <div
-                    className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
-                    title="Việc quét khuôn mặt được thực hiện bởi Quản trị viên Khảo thí tại phòng thi/trang Admin"
+                    className="eg-state-cell eg-state-cell--warn !whitespace-normal sm:!whitespace-nowrap leading-snug"
+                    title="Việc quét khuôn mặt được thực hiện bởi Quản trị viên Khảo thí tại phòng thi"
                   >
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    <span>Face ID Chưa Xác Minh (Liên hệ Admin tại phòng thi)</span>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Chưa xác thực KYC (liên hệ giám thị)</span>
                   </div>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Right: Quick KPI Cards */}
           <div className="flex items-center gap-3 w-full lg:w-auto">
-            <div className="flex-1 lg:flex-none px-4 py-3 rounded-2xl eg-cyber-card text-center min-w-[110px]">
-              <div className="text-[11px] font-bold text-slate-400 uppercase">Ca Thi Sắp Tới</div>
-              <div className="text-xl font-extrabold text-[var(--color-azure)] mt-0.5 font-mono">
+            <div className="flex-1 lg:flex-none px-4 py-3 eg-cyber-card eg-folio-accent text-center min-w-[110px]">
+              <div className="text-[11px] font-semibold text-[var(--color-muted)] uppercase">Ca sắp tới</div>
+              <div className="text-xl font-bold text-[var(--color-electric)] mt-0.5 font-mono tabular-nums">
                 {upcomingList.length}
               </div>
             </div>
 
-            <div className="flex-1 lg:flex-none px-4 py-3 rounded-2xl eg-cyber-card text-center min-w-[110px]">
-              <div className="text-[11px] font-bold text-slate-400 uppercase">Môn Đã Thi</div>
-              <div className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">
+            <div className="flex-1 lg:flex-none px-4 py-3 eg-cyber-card eg-folio-emerald text-center min-w-[110px]">
+              <div className="text-[11px] font-semibold text-[var(--color-muted)] uppercase">Môn đã thi</div>
+              <div className="text-xl font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 font-mono tabular-nums">
                 {historyList.length}
               </div>
             </div>
 
             <button
+              type="button"
               onClick={fetchStudentSchedule}
               disabled={loading}
+              aria-label="Làm mới lịch thi"
               title="Làm mới lịch thi"
-              className="p-3 rounded-2xl eg-glass-pill transition cursor-pointer"
+              className="min-w-[40px] min-h-[40px] p-2.5 eg-glass-pill transition cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 text-[var(--color-azure)] ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 text-[var(--color-electric)] ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
       </div>
 
-      {/* ── 2. SPOTLIGHT EXAM ACTION HERO CARD ── */}
-      {activeSession ? (
-        /* Ca thi ĐANG DIỄN RA */
-        <div className="eg-cyber-card p-6 lg:p-8 rounded-3xl border border-rose-500/40 relative overflow-hidden transition-all shadow-xl">
-          <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
-            <div className="space-y-2">
-              <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full text-xs font-black bg-rose-600 text-white animate-pulse">
-                <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-                <span>CA THI ĐANG DIỄN RA — VÀO THI NGAY</span>
-              </div>
-              <h2 className="text-2xl font-black text-slate-900 dark:text-white">
-                {activeSession.session.title || activeSession.session.subjectName}
-              </h2>
-              <div className="flex flex-wrap gap-4 text-xs font-medium text-slate-600 dark:text-slate-300 pt-1">
-                <span className="flex items-center"><Calendar className="w-3.5 h-3.5 mr-1 text-[var(--color-azure)]" /> Mã ca: {activeSession.session.code}</span>
-                <span className="flex items-center"><Clock className="w-3.5 h-3.5 mr-1 text-[var(--color-azure)]" /> Thời gian: {activeSession.session.durationMinutes} phút</span>
-                <span className="flex items-center"><Monitor className="w-3.5 h-3.5 mr-1 text-[var(--color-azure)]" /> {activeSession.session.roomName}</span>
-                <span className="flex items-center font-bold text-rose-500">Số báo danh: {activeSession.candidateCode}</span>
-              </div>
-            </div>
-
-            <button
-              onClick={() => navigate(`/take-exam/${activeSession.id}`)}
-              className="w-full lg:w-auto px-8 py-4 rounded-full eg-btn-gradient text-white font-extrabold text-base shadow-xl shadow-[var(--accent-glow)] transition transform hover:-translate-y-0.5 active:translate-y-0 flex items-center justify-center space-x-3 shrink-0 cursor-pointer"
-            >
-              <Monitor className="w-5 h-5" />
-              <span>VÀO BUỒNG THI NGAY</span>
-              <ArrowRight className="w-5 h-5" />
-            </button>
+      {/* Inline Error & Retry Banner */}
+      {loadError && (
+        <div
+          role="alert"
+          className="p-4 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-800 dark:text-rose-200 flex items-center justify-between gap-4 text-xs font-semibold"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
           </div>
-        </div>
-      ) : nextSession ? (
-        /* Ca thi SẮP TỚI HÔM NAY (Có đếm ngược) */
-        <div className="eg-cyber-card p-6 lg:p-8 rounded-3xl border border-[var(--color-azure)]/30 relative overflow-hidden transition-all shadow-lg">
-          <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
-            <div className="space-y-2">
-              <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full text-xs font-bold eg-glass-pill shadow-xs">
-                <Clock className="w-3.5 h-3.5 text-[var(--color-azure)]" />
-                <span>CA THI TIẾP THEO CỦA BẠN</span>
-              </div>
-              <h2 className="text-xl lg:text-2xl font-black text-slate-900 dark:text-white">
-                {nextSession.session.title || nextSession.session.subjectName}
-              </h2>
-              <div className="flex flex-wrap gap-4 text-xs font-medium text-slate-600 dark:text-slate-300">
-                <span>Phòng: <strong className="text-slate-800 dark:text-slate-200">{nextSession.session.roomName}</strong></span>
-                <span>Thời lượng: <strong className="text-slate-800 dark:text-slate-200">{nextSession.session.durationMinutes} phút</strong></span>
-                <span>Số báo danh: <strong className="text-[var(--color-azure)] font-mono">{nextSession.candidateCode}</strong></span>
-                {nextSession.seatPin && (
-                  <span>Mã PIN bàn: <strong className="font-mono bg-[var(--color-electric)]/10 px-2 py-0.5 rounded text-[var(--color-azure)]">{nextSession.seatPin}</strong></span>
-                )}
-              </div>
-            </div>
-
-            {/* Countdown Box & Direct CTA */}
-            <div className="flex items-center gap-4 w-full lg:w-auto">
-              <div className="px-5 py-3 rounded-2xl eg-cyber-card text-center shrink-0">
-                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Mở phòng sau</div>
-                <div className="text-2xl font-black font-mono text-[var(--color-azure)]">
-                  {formatCountdown(countdown)}
-                </div>
-              </div>
-
-              <button
-                onClick={() => navigate(`/take-exam/${nextSession.id}`)}
-                className="flex-1 lg:flex-none px-6 py-3.5 rounded-full eg-btn-gradient text-white font-bold text-sm shadow-lg shadow-[var(--accent-glow)] transition flex items-center justify-center space-x-2 shrink-0 cursor-pointer"
-              >
-                <Monitor className="w-4 h-4" />
-                <span>Vào Phòng Chờ</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* KHÔNG CÓ CA THI HÔM NAY */
-        <div className="eg-cyber-card p-6 rounded-3xl flex items-center space-x-4">
-          <div className="w-12 h-12 rounded-2xl bg-[var(--color-electric)]/10 text-[var(--color-azure)] flex items-center justify-center shrink-0">
-            <Sparkles className="w-6 h-6" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Hôm nay bạn không có lịch thi nào!
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Hãy giữ gìn sức khỏe, chuẩn bị sẵn sàng thiết bị và ôn tập bài kỹ lưỡng cho các ca thi sắp tới.
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={fetchStudentSchedule}
+            className="px-3.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold transition cursor-pointer shrink-0"
+          >
+            Thử lại
+          </button>
         </div>
       )}
 
-      {/* ── 3. INTERACTIVE TABS: MY EXAMS & RESULTS (UNIFIED TAB BAR) ── */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between border-b pb-3 border-slate-200 dark:border-white/10">
-          <div className="flex items-center space-x-2">
-            <button
-              onClick={() => setActiveTab('UPCOMING')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                activeTab === 'UPCOMING'
-                  ? 'eg-glass-pill shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Lịch thi sắp tới ({upcomingList.length})
-            </button>
-            <button
-              onClick={() => setActiveTab('HISTORY')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                activeTab === 'HISTORY'
-                  ? 'eg-glass-pill shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Kết quả & Bảng điểm ({historyList.length})
-            </button>
+      {/* ── 2. SPOTLIGHT EXAM ACTION FOLIO ── */}
+      {activeSession ? (
+        <div className="eg-hero-card p-6 lg:p-7">
+          <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+            <div className="space-y-2 flex-1">
+              <div className="eg-state-cell eg-state-cell--danger">
+                <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                <span>Ca thi đang diễn ra</span>
+              </div>
+              <h2 className="text-2xl font-bold text-[var(--color-ink)]">
+                {activeSession.session.title || activeSession.session.subjectName}
+              </h2>
+              <div className="flex flex-wrap gap-4 text-xs font-medium text-[var(--color-ink-2)] pt-1">
+                <span className="flex items-center font-mono"><Calendar className="w-3.5 h-3.5 mr-1 text-[var(--color-electric)]" /> {activeSession.session.code}</span>
+                <span className="flex items-center font-mono tabular-nums"><Clock className="w-3.5 h-3.5 mr-1 text-[var(--color-electric)]" /> {activeSession.session.durationMinutes} phút</span>
+                <span className="flex items-center"><Monitor className="w-3.5 h-3.5 mr-1 text-[var(--color-electric)]" /> {activeSession.session.roomName}</span>
+                <span className="flex items-center font-mono font-bold text-[var(--color-electric)]">SBD: {activeSession.candidateCode}</span>
+              </div>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => navigate(`/take-exam/${activeSession.id}`)}
+                  className="w-full sm:w-auto min-h-[42px] px-6 py-2.5 eg-btn-gradient font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Monitor className="w-4 h-4" />
+                  <span>Vào phòng thi</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="w-full sm:w-56 lg:w-64 shrink-0 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+              <img
+                src="/illustrations/student-exam-hero.jpg"
+                alt="Minh họa sinh viên làm bài thi trực tuyến ExamGuard AI"
+                className="w-full aspect-[16/10] object-cover dark:brightness-90 dark:contrast-105"
+              />
+            </div>
+          </div>
+        </div>
+      ) : nextSession ? (
+        <div className="eg-hero-card p-6 lg:p-7">
+          <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+            <div className="space-y-2 flex-1">
+              <div className="eg-state-cell eg-state-cell--accent">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Ca thi tiếp theo</span>
+              </div>
+              <h2 className="text-xl lg:text-2xl font-bold text-[var(--color-ink)]">
+                {nextSession.session.title || nextSession.session.subjectName}
+              </h2>
+              <div className="flex flex-wrap gap-4 text-xs font-medium text-[var(--color-ink-2)]">
+                <span>Phòng: <strong className="text-[var(--color-ink)]">{nextSession.session.roomName}</strong></span>
+                <span className="font-mono tabular-nums">Thời lượng: <strong className="text-[var(--color-ink)]">{nextSession.session.durationMinutes} phút</strong></span>
+                <span>SBD: <strong className="text-[var(--color-electric)] font-mono">{nextSession.candidateCode}</strong></span>
+                {nextSession.seatPin && (
+                  <span>PIN bàn: <strong className="font-mono bg-[var(--color-paper-3)] px-2 py-0.5 rounded border border-[var(--color-rule)] text-[var(--color-electric)]">{nextSession.seatPin}</strong></span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                <div className="px-4 py-2 eg-cyber-card text-center shrink-0">
+                  <span className="text-[10.5px] font-semibold text-[var(--color-muted)] uppercase tracking-wider block">Mở phòng sau</span>
+                  <span className="text-xl font-bold font-mono tabular-nums text-[var(--color-electric)]">
+                    {formatCountdown(countdown)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate(`/take-exam/${nextSession.id}`)}
+                  className="min-h-[42px] px-5 py-2.5 eg-btn-gradient font-semibold text-sm flex items-center justify-center space-x-2 shrink-0 cursor-pointer"
+                >
+                  <Monitor className="w-4 h-4" />
+                  <span>Vào Phòng Chờ</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="w-full sm:w-56 lg:w-64 shrink-0 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+              <img
+                src="/illustrations/student-exam-hero.jpg"
+                alt="Minh họa sinh viên chuẩn bị vào phòng thi trực tuyến"
+                className="w-full aspect-[16/10] object-cover dark:brightness-90 dark:contrast-105"
+              />
+            </div>
+          </div>
+        </div>
+      ) : !loadError ? (
+        <div className="eg-hero-card p-5 lg:p-6 flex flex-col sm:flex-row items-center justify-between gap-5">
+          <div className="flex items-start space-x-3.5 flex-1">
+            <div className="w-10 h-10 rounded-lg bg-[var(--color-electric)]/10 text-[var(--color-electric)] flex items-center justify-center shrink-0 mt-0.5">
+              <Calendar className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-[var(--color-ink)]">
+                Hôm nay chưa có lịch thi
+              </h3>
+              <p className="text-xs text-[var(--color-muted)] max-w-lg leading-relaxed">
+                Kiểm tra thiết bị webcam, đường truyền mạng và ôn tập danh mục môn học cho các ca thi sắp tới.
+              </p>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigate('/take-exam')}
+                  className="px-3.5 py-1.5 eg-btn-gradient rounded-lg text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>Mở phòng chờ thi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/exam/result?view=student')}
+                  className="px-3.5 py-1.5 eg-glass-pill rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Tra cứu điểm thi</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
           </div>
 
+          <div className="w-full sm:w-52 lg:w-60 shrink-0 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+            <img
+              src="/illustrations/student-exam-hero.jpg"
+              alt="Minh họa sinh viên ôn tập tại bàn học"
+              className="w-full aspect-[16/10] object-cover dark:brightness-90 dark:contrast-105"
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {/* ── 3. INTERACTIVE TABS: MY EXAMS & RESULTS ── */}
+      <div className="space-y-5 flow-root">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3 border-[var(--color-rule)]">
+          <AceternityTabs
+            showContent={false}
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v as 'UPCOMING' | 'HISTORY')}
+            tabs={[
+              { title: 'Lịch thi sắp tới', value: 'UPCOMING', badge: upcomingList.length },
+              { title: 'Kết quả & Bảng điểm', value: 'HISTORY', badge: historyList.length },
+            ]}
+          />
+
           <button
+            type="button"
             onClick={() => navigate('/exam/result?view=student')}
-            className="text-xs font-bold text-[var(--color-azure)] hover:underline flex items-center space-x-1 cursor-pointer"
+            className="text-xs font-semibold text-[var(--color-electric)] hover:underline flex items-center space-x-1 cursor-pointer"
           >
             <span>Xem chi tiết tra cứu</span>
             <ExternalLink className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Tab 1: UPCOMING EXAMS LIST */}
         {activeTab === 'UPCOMING' && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {upcomingList.length === 0 ? (
-              <div className="col-span-full py-12 text-center text-slate-400 text-xs">
-                Hiện tại bạn chưa được phân ca thi nào sắp tới.
+              <div className="col-span-full eg-cyber-card p-8 flex flex-col items-center text-center space-y-3">
+                <div className="w-44 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+                  <img
+                    src="/illustrations/student-schedule-empty.jpg"
+                    alt="Minh họa bàn học trống chưa có ca thi"
+                    loading="lazy"
+                    className="w-full aspect-[4/3] object-cover dark:brightness-90 dark:contrast-105"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-[var(--color-ink)]">Chưa có ca thi nào sắp tới</p>
+                  <p className="text-xs text-[var(--color-muted)] max-w-md">
+                    Hiện tại bạn chưa được phân ca thi mới. Khi hội đồng khảo thí xếp lịch, thẻ ca thi sẽ xuất hiện tại đây.
+                  </p>
+                </div>
               </div>
             ) : (
               upcomingList.map((item) => (
                 <div
                   key={item.id}
-                  className="eg-cyber-card p-5 rounded-3xl transition-all duration-200 hover:shadow-lg flex flex-col justify-between"
+                  className="eg-cyber-card p-5 flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
-                      <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
+                      <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-[var(--color-paper)] text-[var(--color-electric)] border border-[var(--color-rule)]">
                         {item.session.code}
                       </span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-white/5 text-slate-500 font-mono">
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[var(--color-paper-3)] text-[var(--color-ink-2)] font-mono tabular-nums">
                         {item.session.durationMinutes} phút
                       </span>
                     </div>
 
-                    <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-3 line-clamp-2">
+                    <h3 className="font-bold text-sm text-[var(--color-ink)] mt-3 line-clamp-2">
                       {item.session.title || item.session.subjectName}
                     </h3>
 
-                    <div className="mt-4 space-y-1.5 text-xs text-slate-500 dark:text-slate-400 font-medium">
-                      <p className="flex items-center"><Calendar className="w-3.5 h-3.5 mr-1.5 text-slate-400" /> {new Date(item.session.startTime).toLocaleString('vi-VN')}</p>
-                      <p className="flex items-center"><Monitor className="w-3.5 h-3.5 mr-1.5 text-slate-400" /> {item.session.roomName}</p>
-                      <p className="flex items-center font-mono">SBD: <strong className="text-slate-800 dark:text-slate-200 ml-1">{item.candidateCode}</strong></p>
+                    <div className="mt-4 space-y-1.5 text-xs text-[var(--color-ink-2)] font-medium">
+                      <p className="flex items-center font-mono"><Calendar className="w-3.5 h-3.5 mr-1.5 text-[var(--color-muted)]" /> {new Date(item.session.startTime).toLocaleString('vi-VN')}</p>
+                      <p className="flex items-center"><Monitor className="w-3.5 h-3.5 mr-1.5 text-[var(--color-muted)]" /> {item.session.roomName}</p>
+                      <p className="flex items-center font-mono">SBD: <strong className="text-[var(--color-ink)] ml-1">{item.candidateCode}</strong></p>
                     </div>
                   </div>
 
-                  <div className="mt-5 pt-3 border-t border-slate-100 dark:border-white/10 flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 mr-1.5" />
+                  <div className="mt-5 pt-3 border-t border-[var(--color-rule)] flex items-center justify-between">
+                    <span className="eg-state-cell eg-state-cell--safe">
+                      <span className="w-1.5 h-1.5 rounded-full bg-current" />
                       Sẵn sàng thi
                     </span>
 
                     <button
+                      type="button"
                       onClick={() => navigate(`/take-exam/${item.id}`)}
-                      className="px-4 py-1.5 rounded-full eg-btn-gradient text-white text-xs font-bold shadow-md shadow-[var(--accent-glow)] transition flex items-center space-x-1 cursor-pointer active:scale-95"
+                      className="px-3.5 py-1.5 eg-btn-gradient text-xs font-semibold flex items-center space-x-1 cursor-pointer"
                     >
                       <span>Vào thi</span>
                       <ArrowRight className="w-3 h-3" />
@@ -428,34 +454,46 @@ export default function StudentDashboard() {
           </div>
         )}
 
-        {/* Tab 2: EXAM RESULTS & TRANSCRIPT */}
         {activeTab === 'HISTORY' && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {historyList.length === 0 ? (
-              <div className="col-span-full py-12 text-center text-slate-400 text-xs">
-                Bạn chưa hoàn thành bài thi nào để hiển thị kết quả.
+              <div className="col-span-full eg-cyber-card p-8 flex flex-col items-center text-center space-y-3">
+                <div className="w-44 rounded-lg border border-[var(--color-rule)] overflow-hidden bg-[#f7f6f2] dark:bg-[#22262e]">
+                  <img
+                    src="/illustrations/student-schedule-empty.jpg"
+                    alt="Minh họa chưa có kết quả thi"
+                    loading="lazy"
+                    className="w-full aspect-[4/3] object-cover dark:brightness-90 dark:contrast-105"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-[var(--color-ink)]">Chưa có kết quả bài thi</p>
+                  <p className="text-xs text-[var(--color-muted)] max-w-md">
+                    Bạn chưa hoàn thành bài thi nào để hiển thị kết quả và bảng điểm chính thức.
+                  </p>
+                </div>
               </div>
             ) : (
               historyList.map((item) => (
                 <div
                   key={item.id}
-                  className="eg-cyber-card p-5 rounded-3xl transition-all"
+                  className="eg-cyber-card p-5"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-mono font-bold text-slate-400">{item.session.code}</span>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                      Đã Nộp Bài
+                    <span className="text-xs font-mono font-bold text-[var(--color-muted)]">{item.session.code}</span>
+                    <span className="eg-state-cell eg-state-cell--safe">
+                      Đã nộp bài
                     </span>
                   </div>
 
-                  <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-2">
+                  <h3 className="font-bold text-sm text-[var(--color-ink)] mt-2">
                     {item.session.title || item.session.subjectName}
                   </h3>
 
-                  <div className="mt-4 p-3 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/10 flex items-center justify-between">
+                  <div className="mt-4 p-3 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] flex items-center justify-between">
                     <div>
-                      <div className="text-[10px] uppercase font-bold text-slate-400">Điểm Chính Thức</div>
-                      <div className="text-2xl font-black text-[var(--color-azure)] mt-0.5 font-mono">
+                      <div className="text-[11px] uppercase font-semibold text-[var(--color-muted)]">Điểm chính thức</div>
+                      <div className="text-2xl font-bold text-[var(--color-electric)] mt-0.5 font-mono tabular-nums">
                         {item.officialScore !== null && item.officialScore !== undefined
                           ? `${item.officialScore.toFixed(1)} / 10`
                           : 'Đang chấm'}
@@ -463,9 +501,9 @@ export default function StudentDashboard() {
                     </div>
                     {item.trustScore !== undefined && (
                       <div className="text-right">
-                        <div className="text-[10px] uppercase font-bold text-slate-400">Trust Score AI</div>
-                        <div className={`text-sm font-extrabold mt-0.5 font-mono ${
-                          (item.trustScore || 100) >= 80 ? 'text-emerald-500' : 'text-amber-500'
+                        <div className="text-[11px] uppercase font-semibold text-[var(--color-muted)]">Điểm uy tín</div>
+                        <div className={`text-sm font-bold mt-0.5 font-mono tabular-nums ${
+                          (item.trustScore || 100) >= 80 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
                         }`}>
                           {item.trustScore}%
                         </div>
@@ -474,14 +512,15 @@ export default function StudentDashboard() {
                   </div>
 
                   <div className="mt-4 flex items-center justify-between">
-                    <span className="text-[11px] text-slate-400 font-mono">
+                    <span className="text-[11px] text-[var(--color-muted)] font-mono">
                       {new Date(item.session.startTime).toLocaleDateString('vi-VN')}
                     </span>
                     <button
+                      type="button"
                       onClick={() => navigate(`/exam/result?view=student&sessionStudentId=${item.id}`)}
-                      className="px-3.5 py-1.5 rounded-full eg-glass-pill-subtle text-xs font-bold transition flex items-center space-x-1 cursor-pointer"
+                      className="px-3 py-1.5 eg-glass-pill text-xs font-semibold flex items-center space-x-1 cursor-pointer"
                     >
-                      <span>Xem chi tiết & Đáp án</span>
+                      <span>Xem chi tiết &amp; Đáp án</span>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -492,54 +531,73 @@ export default function StudentDashboard() {
         )}
       </div>
 
-      {/* ── 4. AI PROCTORING & ROOM CHECKLIST (4 PILLARS) ── */}
+      {/* ── 4. AI PROCTORING & ROOM CHECKLIST ── */}
       <div className="space-y-3 pt-4">
         <div className="flex items-center space-x-2">
-          <ShieldCheck className="w-5 h-5 text-[var(--color-azure)]" />
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-            Bộ Quy Tắc Chuẩn Bị Phòng Thi Biometric AI
+          <ShieldCheck className="w-5 h-5 text-[var(--color-electric)]" />
+          <h2 className="text-sm font-bold text-[var(--color-ink)]">
+            Lưu ý chuẩn bị phòng thi
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="eg-cyber-card p-4 rounded-3xl transition">
-            <div className="w-8 h-8 rounded-xl bg-[var(--color-electric)]/10 text-[var(--color-azure)] flex items-center justify-center mb-2.5">
-              <Eye className="w-4 h-4" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          <div className="lg:col-span-4 eg-cyber-card overflow-hidden flex flex-col">
+            <div className="bg-[#f7f6f2] dark:bg-[#22262e] border-b border-[var(--color-rule)]">
+              <img
+                src="/illustrations/student-face-kyc.jpg"
+                alt="Minh họa hướng dẫn ngồi chính diện camera để xác thực khuôn mặt"
+                loading="lazy"
+                className="w-full aspect-[4/3] object-cover dark:brightness-90 dark:contrast-105"
+              />
             </div>
-            <h4 className="font-bold text-xs text-slate-800 dark:text-white">Ánh Sáng & Góc Quay</h4>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-              Ngồi chính diện camera, chiếu sáng đều khuôn mặt, không đeo khẩu trang hay kính râm.
-            </p>
+            <div className="p-4 flex-1 flex flex-col justify-center">
+              <h4 className="font-bold text-xs text-[var(--color-ink)]">Chuẩn bị thiết bị &amp; xác thực khuôn mặt</h4>
+              <p className="text-[11px] text-[var(--color-muted)] mt-1 leading-relaxed">
+                Giữ khuôn mặt rõ nét trong khung hình trước khi mở đề và suốt quá trình làm bài trực tuyến.
+              </p>
+            </div>
           </div>
 
-          <div className="eg-cyber-card p-4 rounded-3xl transition">
-            <div className="w-8 h-8 rounded-xl bg-[var(--color-electric)]/10 text-[var(--color-azure)] flex items-center justify-center mb-2.5">
-              <Laptop className="w-4 h-4" />
+          <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="eg-cyber-card p-4">
+              <div className="w-8 h-8 rounded-lg bg-[var(--color-electric)]/10 text-[var(--color-electric)] flex items-center justify-center mb-2.5">
+                <Eye className="w-4 h-4" />
+              </div>
+              <h4 className="font-bold text-xs text-[var(--color-ink)]">Ánh sáng &amp; Góc quay</h4>
+              <p className="text-[11px] text-[var(--color-muted)] mt-1 leading-relaxed">
+                Ngồi chính diện camera, đủ sáng, không đeo khẩu trang hay kính râm.
+              </p>
             </div>
-            <h4 className="font-bold text-xs text-slate-800 dark:text-white">Khóa Màn Hình (SEB)</h4>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-              Không chuyển tab, không mở phần mềm bên ngoài, không cắm màn hình phụ.
-            </p>
-          </div>
 
-          <div className="eg-cyber-card p-4 rounded-3xl transition">
-            <div className="w-8 h-8 rounded-xl bg-[var(--color-electric)]/10 text-[var(--color-azure)] flex items-center justify-center mb-2.5">
-              <Wifi className="w-4 h-4" />
+            <div className="eg-cyber-card p-4">
+              <div className="w-8 h-8 rounded-lg bg-[var(--color-electric)]/10 text-[var(--color-electric)] flex items-center justify-center mb-2.5">
+                <Laptop className="w-4 h-4" />
+              </div>
+              <h4 className="font-bold text-xs text-[var(--color-ink)]">Khóa màn hình</h4>
+              <p className="text-[11px] text-[var(--color-muted)] mt-1 leading-relaxed">
+                Không chuyển thẻ trình duyệt, không mở ứng dụng ngoài hay màn hình phụ.
+              </p>
             </div>
-            <h4 className="font-bold text-xs text-slate-800 dark:text-white">Mạng & Nguồn Điện</h4>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-              Cắm sạc máy tính trong suốt ca thi, sử dụng mạng dây hoặc Wifi có kết nối ổn định.
-            </p>
-          </div>
 
-          <div className="eg-cyber-card p-4 rounded-3xl transition">
-            <div className="w-8 h-8 rounded-xl bg-[var(--color-electric)]/10 text-[var(--color-azure)] flex items-center justify-center mb-2.5">
-              <AlertCircle className="w-4 h-4" />
+            <div className="eg-cyber-card p-4">
+              <div className="w-8 h-8 rounded-lg bg-[var(--color-electric)]/10 text-[var(--color-electric)] flex items-center justify-center mb-2.5">
+                <Wifi className="w-4 h-4" />
+              </div>
+              <h4 className="font-bold text-xs text-[var(--color-ink)]">Mạng &amp; Nguồn điện</h4>
+              <p className="text-[11px] text-[var(--color-muted)] mt-1 leading-relaxed">
+                Cắm sạc máy tính trong suốt ca thi, sử dụng mạng dây hoặc Wifi ổn định.
+              </p>
             </div>
-            <h4 className="font-bold text-xs text-slate-800 dark:text-white">Không Gian Yên Tĩnh</h4>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-              Không có người thứ hai trong phòng, không giao tiếp hoặc sử dụng điện thoại di động.
-            </p>
+
+            <div className="eg-cyber-card p-4">
+              <div className="w-8 h-8 rounded-lg bg-[var(--color-electric)]/10 text-[var(--color-electric)] flex items-center justify-center mb-2.5">
+                <AlertCircle className="w-4 h-4" />
+              </div>
+              <h4 className="font-bold text-xs text-[var(--color-ink)]">Không gian yên tĩnh</h4>
+              <p className="text-[11px] text-[var(--color-muted)] mt-1 leading-relaxed">
+                Không có người thứ hai trong phòng, không giao tiếp hoặc dùng điện thoại.
+              </p>
+            </div>
           </div>
         </div>
       </div>

@@ -13,9 +13,15 @@ const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
 const ExamSubmission = require('../models/examSubmission.model');
 const ExamPaper = require('../models/examPaper.model');
+const ExamViolation = require('../models/examViolation.model');
 const Student = require('../models/student.model');
 const User = require('../models/user.model');
 const examService = require('../services/exam.service');
+const {
+  resolveEffectiveSessionConfig,
+  getGlobalProctorSettings,
+  mergeSessionWithGlobalConfig,
+} = require('../utils/proctorConfig.helper');
 
 // Lấy đề thi đã bảo mật (Sanitization Pipeline: XÓA ĐÁP ÁN ĐÚNG & LỜI GIẢI THÍCH)
 exports.getSanitizedQuestions = async (req, res) => {
@@ -96,6 +102,8 @@ exports.getSanitizedQuestions = async (req, res) => {
     const endTime = session.endTime ? new Date(session.endTime) : new Date(startTime.getTime() + durationMs);
 
     // TÍNH TOÁN DANH SÁCH TẤT CẢ CA THI CỦA THÍ SINH ĐỂ HỖ TRỢ XỬ LÝ 2 MÔN LIÊN TIẾP & SẢNH CHỜ
+    const globalCfg = await getGlobalProctorSettings(false);
+    const config = mergeSessionWithGlobalConfig(globalCfg, session);
     const studentId = examStudent.student?._id || examStudent.student;
     const allStudentExams = await ExamStudent.find({ student: studentId })
       .populate({ path: 'session', populate: { path: 'room subject' } });
@@ -108,6 +116,12 @@ exports.getSanitizedQuestions = async (req, res) => {
       const isEnded = s.status === 'COMPLETED' || now.getTime() > sEnd.getTime() || item.status === 'SUBMITTED';
       const isUpcoming = now.getTime() < sStart.getTime() && item.status !== 'SUBMITTED';
       const isHappening = !isEnded && !isUpcoming && item.status !== 'SUBMITTED';
+      const sCfg = mergeSessionWithGlobalConfig(globalCfg, s);
+      const sEarlyMin = Number.isFinite(Number(sCfg.earlyCheckInMinutes)) ? Math.max(0, Number(sCfg.earlyCheckInMinutes)) : 30;
+      const openEntryDate = sCfg.enableEarlyEntryLimit !== false && sEarlyMin > 0
+        ? new Date(sStart.getTime() - sEarlyMin * 60000)
+        : null;
+      const isGateOpen = !isEnded && (!openEntryDate || now.getTime() >= openEntryDate.getTime());
 
       return {
         id: item._id,
@@ -117,6 +131,11 @@ exports.getSanitizedQuestions = async (req, res) => {
         seatPin: item.seatPin,
         status: item.status,
         trustScore: item.trustScore,
+        earlyCheckInMinutes: sEarlyMin,
+        lateLockMinutes: Math.max(1, Number(sCfg.lateLockMinutes || 15)),
+        enableEarlyEntryLimit: sCfg.enableEarlyEntryLimit !== false,
+        openEntryAt: openEntryDate ? openEntryDate.toISOString() : null,
+        isGateOpen,
         session: {
           id: s._id,
           code: s.code,
@@ -202,10 +221,30 @@ exports.getSanitizedQuestions = async (req, res) => {
     // 1. KIỂM TRA ĐẾM NGƯỢC GIỜ VÀO THI (Chưa đến giờ bắt đầu: now < startTime)
     if (now.getTime() < startTime.getTime()) {
       const countdownSeconds = Math.max(0, Math.floor((startTime.getTime() - now.getTime()) / 1000));
+      const enableEarlyEntryLimit = config.enableEarlyEntryLimit !== false;
+      const earlyCheckInMinutes = Number.isFinite(Number(config.earlyCheckInMinutes))
+        ? Math.max(0, Number(config.earlyCheckInMinutes))
+        : 30;
+      const lateLimitMinutes = Math.max(1, Number(config.lateLockMinutes || 15));
+      const openEntryTime = enableEarlyEntryLimit && earlyCheckInMinutes > 0
+        ? new Date(startTime.getTime() - earlyCheckInMinutes * 60000)
+        : null;
+      const isTooEarlyToEnter = Boolean(openEntryTime && now.getTime() < openEntryTime.getTime());
+      const secondsUntilGateOpen = isTooEarlyToEnter
+        ? Math.max(0, Math.floor((openEntryTime.getTime() - now.getTime()) / 1000))
+        : 0;
+
       return res.json({
         success: true,
         data: {
           isPreExamWaiting: true,
+          isTooEarlyToEnter,
+          enableEarlyEntryLimit,
+          earlyCheckInMinutes,
+          lateLimitMinutes,
+          openEntryAt: openEntryTime ? openEntryTime.toISOString() : null,
+          secondsUntilGateOpen,
+          proctorConfig: config,
           todaySessions,
           nextSession,
           hasActiveExamNow,
@@ -239,7 +278,8 @@ exports.getSanitizedQuestions = async (req, res) => {
             roomCode: session.room?.code || 'P302',
             roomName: session.room?.name || 'Phòng P302',
             startTime: startTime.toISOString(),
-            endTime: endTime.toISOString()
+            endTime: endTime.toISOString(),
+            proctorConfig: config
           },
           examPaper: {
             id: examPaper._id,
@@ -256,21 +296,25 @@ exports.getSanitizedQuestions = async (req, res) => {
       });
     }
 
-    // 2. KIỂM TRA CHẶN VÀO THI KHI ĐI MUỘN QUÁ 15 PHÚT
-    const lateThresholdMs = 15 * 60 * 1000;
-    const isPast15Minutes = now.getTime() > (startTime.getTime() + lateThresholdMs);
-    const hasStartedBefore = examStudent.status === 'IN_EXAM' || examStudent.status === 'SUBMITTED';
+    const enableLateLock15m = config.enableLateLock15m !== false;
+    const lateLimitMin = Math.max(1, Number(config.lateLockMinutes || 15));
 
-    if (isPast15Minutes && !hasStartedBefore && !examStudent.isLateUnlocked) {
+    // 2. KIỂM TRA CHẶN VÀO THI KHI ĐI MUỘN QUÁ THỜI GIAN CHO PHÉP
+    const lateThresholdMs = lateLimitMin * 60 * 1000;
+    const isPast15Minutes = now.getTime() > (startTime.getTime() + lateThresholdMs);
+    const hasStartedBefore = examStudent.status === 'IN_EXAM' || examStudent.status === 'SUSPICIOUS' || examStudent.status === 'SUBMITTED';
+
+    if (enableLateLock15m && isPast15Minutes && !hasStartedBefore && !examStudent.isLateUnlocked) {
       const lateMinutes = Math.floor((now.getTime() - startTime.getTime()) / 60000);
       return res.json({
         success: true,
         data: {
           isLateBlocked: true,
           lateMinutes,
+          lateLimitMinutes: lateLimitMin,
           serverTime: now.toISOString(),
           startTime: startTime.toISOString(),
-          message: `BÀN THI ĐÃ BỊ KHÓA! Thí sinh đã đến muộn ${lateMinutes} phút (vượt quá 15 phút cho phép theo Quy chế coi thi). Vui lòng báo cáo Cán bộ coi thi tại phòng để được mở bàn đặc cách.`,
+          message: `BÀN THI ĐÃ BỊ KHÓA! Thí sinh đã đến muộn ${lateMinutes} phút (vượt quá ${lateLimitMin} phút cho phép theo Quy chế coi thi). Vui lòng báo cáo Cán bộ coi thi tại phòng để được mở bàn đặc cách.`,
           examStudent: {
             id: examStudent._id,
             candidateCode: examStudent.candidateCode,
@@ -301,20 +345,201 @@ exports.getSanitizedQuestions = async (req, res) => {
       });
     }
 
-    // Pipeline bảo mật: Xóa tuyệt đối đáp án đúng & lời giải thích
+    // 2B. KIỂM TRA ĐỔI THIẾT BỊ / TRÌNH DUYỆT (Device Session Re-Check-In) & CỔNG CHECK-IN ZERO-KNOWLEDGE
+    const incomingDeviceId = req.headers['x-device-session-id'] || req.query?.deviceSessionId || '';
+    const requireCheckInEnabled = config.enableFaceCheckIn !== false;
+    const studentHasKyc = Boolean(
+      examStudent.student &&
+      (examStudent.student.isFaceKyc || (Array.isArray(examStudent.student.faceEmbedding) && examStudent.student.faceEmbedding.length > 0))
+    );
+
+    if (
+      requireCheckInEnabled &&
+      examStudent.deviceSessionId &&
+      incomingDeviceId &&
+      incomingDeviceId !== examStudent.deviceSessionId &&
+      ['CHECKED_IN', 'IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status)
+    ) {
+      try {
+        await ExamViolation.create({
+          session: session._id,
+          examStudent: examStudent._id,
+          student: studentId,
+          type: 'DEVICE_CHANGED',
+          severity: 'MEDIUM',
+          penalty: 0,
+          source: 'ANTI_CHEAT_BROWSER',
+          metadata: {
+            previousDeviceId: examStudent.deviceSessionId,
+            newDeviceId: incomingDeviceId,
+          },
+        });
+      } catch (_) {}
+
+      examStudent.status = 'ASSIGNED';
+      examStudent.deviceSessionId = '';
+      await examStudent.save();
+
+      return res.json({
+        success: true,
+        data: {
+          requireFaceCheckIn: true,
+          deviceChanged: true,
+          isCheckInLocked: Boolean(examStudent.isCheckInLocked),
+          checkInAttemptCount: examStudent.checkInAttemptCount || 0,
+          maxCheckInAttempts: config.maxCheckInAttempts || 3,
+          checkInLockReason: examStudent.checkInLockReason || '',
+          studentHasKyc,
+          biometricMonitorMode: examStudent.biometricMonitorMode || 'KYC_1_TO_1',
+          proctorConfig: config,
+          todaySessions,
+          nextSession,
+          hasActiveExamNow,
+          message: 'Phát hiện đổi thiết bị/trình duyệt giữa giờ thi! Yêu cầu xác thực khuôn mặt 1:1 lại trước khi tiếp tục.',
+          examStudent: {
+            id: examStudent._id,
+            candidateCode: examStudent.candidateCode,
+            seatRow: examStudent.seatRow,
+            seatCol: examStudent.seatCol,
+            seatPin: examStudent.seatPin,
+            trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
+            status: examStudent.status,
+            isCheckInLocked: Boolean(examStudent.isCheckInLocked),
+            checkInAttemptCount: examStudent.checkInAttemptCount || 0,
+          },
+          student: {
+            id: examStudent.student._id,
+            name: examStudent.student.fullName || examStudent.student.name || 'Thí sinh',
+            studentCode: examStudent.student.studentCode,
+            email: examStudent.student.email,
+            className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3',
+            isFaceKyc: studentHasKyc,
+          },
+          session: {
+            id: session._id,
+            code: session.code,
+            title: session.title,
+            examType: session.examType,
+            proctorConfig: config,
+            subjectName: session.subject?.name || session.title,
+            durationMinutes,
+            roomCode: session.room?.code || 'ONLINE',
+            roomName: session.room?.name || 'Phòng thi trực tuyến',
+            startTime: startTime.toISOString(),
+            endTime: endTime.toISOString()
+          },
+          examPaper: {
+            id: examPaper._id,
+            code: examPaper.code,
+            title: examPaper.title,
+            paperType: examPaper.paperType || 'STRUCTURED_QUIZ',
+            structureType: examPaper.structureType || 'PURE_MCQ',
+            totalQuestions: examPaper.totalQuestions || (examPaper.questions ? examPaper.questions.length : 0),
+            submissionMode: examPaper.submissionMode || 'OMR_BUBBLE_SHEET'
+          },
+          savedAnswers: {},
+          questions: []
+        }
+      });
+    }
+
+    if (requireCheckInEnabled && examStudent.status === 'ASSIGNED') {
+      return res.json({
+        success: true,
+        data: {
+          requireFaceCheckIn: true,
+          isCheckInLocked: Boolean(examStudent.isCheckInLocked),
+          checkInAttemptCount: examStudent.checkInAttemptCount || 0,
+          maxCheckInAttempts: config.maxCheckInAttempts || 3,
+          checkInLockReason: examStudent.checkInLockReason || '',
+          studentHasKyc,
+          biometricMonitorMode: examStudent.biometricMonitorMode || 'KYC_1_TO_1',
+          proctorConfig: config,
+          todaySessions,
+          nextSession,
+          hasActiveExamNow,
+          message: examStudent.isCheckInLocked
+            ? 'Cổng Check-in đang bị khóa do vượt quá số lần xác thực sai. Vui lòng liên hệ Giám thị để duyệt Force Check-in.'
+            : (studentHasKyc
+                ? 'Vui lòng hoàn tất xác thực khuôn mặt 1:1 tại cổng Check-in để mở đề thi.'
+                : 'Tài khoản chưa hoàn thành KYC 5 góc. Vui lòng hoàn tất KYC hoặc nhờ Giám thị Force Check-in đặc cách.'),
+          examStudent: {
+            id: examStudent._id,
+            candidateCode: examStudent.candidateCode,
+            seatRow: examStudent.seatRow,
+            seatCol: examStudent.seatCol,
+            seatPin: examStudent.seatPin,
+            trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
+            status: examStudent.status,
+            isCheckInLocked: Boolean(examStudent.isCheckInLocked),
+            checkInAttemptCount: examStudent.checkInAttemptCount || 0,
+          },
+          student: {
+            id: examStudent.student._id,
+            name: examStudent.student.fullName || examStudent.student.name || 'Thí sinh',
+            studentCode: examStudent.student.studentCode,
+            email: examStudent.student.email,
+            className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3',
+            isFaceKyc: studentHasKyc,
+          },
+          session: {
+            id: session._id,
+            code: session.code,
+            title: session.title,
+            examType: session.examType,
+            proctorConfig: config,
+            subjectName: session.subject?.name || session.title,
+            durationMinutes,
+            roomCode: session.room?.code || 'ONLINE',
+            roomName: session.room?.name || 'Phòng thi trực tuyến',
+            startTime: startTime.toISOString(),
+            endTime: endTime.toISOString()
+          },
+          examPaper: {
+            id: examPaper._id,
+            code: examPaper.code,
+            title: examPaper.title,
+            paperType: examPaper.paperType || 'STRUCTURED_QUIZ',
+            structureType: examPaper.structureType || 'PURE_MCQ',
+            totalQuestions: examPaper.totalQuestions || (examPaper.questions ? examPaper.questions.length : 0),
+            submissionMode: examPaper.submissionMode || 'OMR_BUBBLE_SHEET'
+          },
+          savedAnswers: {},
+          questions: [] // ZERO-KNOWLEDGE: Tuyệt đối không trả đề thi khi chưa qua cổng Check-in 1:1
+        }
+      });
+    }
+
+    // Pipeline bảo mật: Xóa tuyệt đối đáp án đúng & lời giải thích (hỗ trợ đủ 8 dạng câu hỏi)
     let questionsPayload = examPaper.questions.map((q, idx) => {
+      let safeGeometry = null;
+      if (q.geometryData) {
+        const gObj = typeof q.geometryData.toObject === 'function' ? q.geometryData.toObject() : { ...q.geometryData };
+        const { expectedAnswer, proofGuidelines, ...restGeom } = gObj;
+        safeGeometry = restGeom;
+      }
+
       return {
         stt: q.stt || (idx + 1),
         _id: q._id,
         type: q.type,
         content: q.content,
         image: q.image,
+        imageCaption: q.imageCaption || '',
         score: q.score,
         options: q.options || [],
         selectionMode: q.selectionMode || 'SINGLE',
         minWords: q.minWords,
         submissionMethod: q.submissionMethod || 'TEXT_EDITOR',
         allowAttachment: Boolean(q.allowAttachment),
+        blankTemplate: q.blankTemplate || '',
+        audioUrl: q.audioUrl || null,
+        audioName: q.audioName || null,
+        playLimit: q.playLimit || 2,
+        geometryData: safeGeometry,
+        buggyCode: q.buggyCode || '',
+        codeLanguage: q.codeLanguage || 'cpp',
+        starterCode: q.starterCode || '',
         languages: q.languages,
         templateCode: q.templateCode,
         testCases: (q.testCases || []).filter(tc => !tc.isHidden).map(tc => ({
@@ -324,10 +549,15 @@ exports.getSanitizedQuestions = async (req, res) => {
       };
     });
 
-    // Cập nhật trạng thái bắt đầu làm nếu đang là CHECKED_IN hoặc ASSIGNED
-    if (examStudent.status === 'ASSIGNED' || examStudent.status === 'CHECKED_IN') {
+    const hideOriginalFile = Boolean(examPaper.hideOriginalFileFromCandidate || examPaper.containsEmbeddedAnswers);
+
+    // Cập nhật trạng thái bắt đầu làm nếu đã CHECKED_IN (hoặc ASSIGNED khi ca thi tắt Face Check-in)
+    if (examStudent.status === 'CHECKED_IN' || (!requireCheckInEnabled && examStudent.status === 'ASSIGNED')) {
       examStudent.status = 'IN_EXAM';
-      examStudent.startedAt = new Date();
+      if (!examStudent.startedAt) examStudent.startedAt = new Date();
+      if (incomingDeviceId && !examStudent.deviceSessionId) {
+        examStudent.deviceSessionId = String(incomingDeviceId);
+      }
       await examStudent.save();
     }
 
@@ -340,28 +570,37 @@ exports.getSanitizedQuestions = async (req, res) => {
         todaySessions,
         nextSession,
         hasActiveExamNow,
+        proctorConfig: config,
+        biometricMonitorMode: examStudent.biometricMonitorMode || 'KYC_1_TO_1',
+        forceCheckIn: examStudent.forceCheckIn || null,
         examStudent: {
           id: examStudent._id,
           candidateCode: examStudent.candidateCode,
           seatRow: examStudent.seatRow,
           seatCol: examStudent.seatCol,
           seatPin: examStudent.seatPin,
+          status: examStudent.status,
           trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
           startedAt: examStudent.startedAt,
           extraTimeMinutes: examStudent.extraTimeMinutes,
-          isLateUnlocked: examStudent.isLateUnlocked || false
+          isLateUnlocked: examStudent.isLateUnlocked || false,
+          biometricMonitorMode: examStudent.biometricMonitorMode || 'KYC_1_TO_1',
+          forceCheckIn: examStudent.forceCheckIn || null,
         },
         student: {
           id: examStudent.student._id,
           name: examStudent.student.fullName || examStudent.student.name || 'Lục Văn Sơn',
           studentCode: examStudent.student.studentCode,
           email: examStudent.student.email,
-          className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3'
+          className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3',
+          isFaceKyc: studentHasKyc,
         },
         session: {
           id: session._id,
           code: session.code,
           title: session.title,
+          examType: session.examType,
+          proctorConfig: config,
           subjectName: session.subject?.name || session.title,
           durationMinutes: session.durationMinutes + examStudent.extraTimeMinutes,
           roomCode: session.room?.code || 'P302',
@@ -377,9 +616,10 @@ exports.getSanitizedQuestions = async (req, res) => {
           structureType: examPaper.structureType || 'PURE_MCQ',
           mcqCount: examPaper.mcqCount || 0,
           essayCount: examPaper.essayCount || 0,
-          fileUrl: examPaper.fileUrl || null,
-          fileName: examPaper.fileName || null,
-          fileSize: examPaper.fileSize || 0,
+          fileUrl: hideOriginalFile ? null : (examPaper.fileUrl || null),
+          fileName: hideOriginalFile ? null : (examPaper.fileName || null),
+          fileSize: hideOriginalFile ? 0 : (examPaper.fileSize || 0),
+          isOriginalFileHidden: hideOriginalFile,
           totalQuestions: examPaper.totalQuestions || (examPaper.questions ? examPaper.questions.length : 0),
           submissionMode: examPaper.submissionMode || 'OMR_BUBBLE_SHEET'
         },
@@ -733,6 +973,7 @@ exports.getStudentExamSchedule = async (req, res) => {
       });
     }
 
+    const globalCfg = await getGlobalProctorSettings(false);
     const candidateExams = await ExamStudent.find({ student: studentId })
       .populate({ path: 'session', populate: { path: 'room subject examPaper' } })
       .populate('student');
@@ -745,6 +986,12 @@ exports.getStudentExamSchedule = async (req, res) => {
       const isEnded = s.status === 'COMPLETED' || now.getTime() > sEnd.getTime() || item.status === 'SUBMITTED';
       const isUpcoming = now.getTime() < sStart.getTime() && item.status !== 'SUBMITTED';
       const isHappening = !isEnded && !isUpcoming && item.status !== 'SUBMITTED';
+      const sCfg = mergeSessionWithGlobalConfig(globalCfg, s);
+      const sEarlyMin = Number.isFinite(Number(sCfg.earlyCheckInMinutes)) ? Math.max(0, Number(sCfg.earlyCheckInMinutes)) : 30;
+      const openEntryDate = sCfg.enableEarlyEntryLimit !== false && sEarlyMin > 0
+        ? new Date(sStart.getTime() - sEarlyMin * 60000)
+        : null;
+      const isGateOpen = !isEnded && (!openEntryDate || now.getTime() >= openEntryDate.getTime());
 
       return {
         id: item._id,
@@ -755,6 +1002,11 @@ exports.getStudentExamSchedule = async (req, res) => {
         status: item.status,
         trustScore: item.trustScore,
         officialScore: item.officialScore !== null ? item.officialScore : item.adjustedScore,
+        earlyCheckInMinutes: sEarlyMin,
+        lateLockMinutes: Math.max(1, Number(sCfg.lateLockMinutes || 15)),
+        enableEarlyEntryLimit: sCfg.enableEarlyEntryLimit !== false,
+        openEntryAt: openEntryDate ? openEntryDate.toISOString() : null,
+        isGateOpen,
         session: {
           id: s._id,
           code: s.code,

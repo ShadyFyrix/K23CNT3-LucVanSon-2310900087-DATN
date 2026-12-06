@@ -3,6 +3,7 @@ const User = require('../models/user.model');
 const Role = require('../models/role.model');
 const Student = require('../models/student.model');
 const Teacher = require('../models/teacher.model');
+const { getGlobalProctorSettings } = require('../utils/proctorConfig.helper');
 const jwt = require('jsonwebtoken');
 const fs = require('fs');
 const path = require('path');
@@ -120,7 +121,6 @@ exports.enrollMultiAngle = async (req, res) => {
     const employeeId = req.body.employee_id || req.body.userId;
     const fullName = req.body.full_name;
     const department = req.body.department;
-    const checkQuality = req.body.check_quality === 'true'; // Mặc định không chặn chất lượng gắt gao với webcam laptop
 
     if (!employeeId) {
       return res.status(400).json({
@@ -128,6 +128,19 @@ exports.enrollMultiAngle = async (req, res) => {
         message: 'Thiếu mã nhân viên hoặc ID người dùng (employee_id).',
       });
     }
+
+    const globalCfg = await getGlobalProctorSettings(false);
+    const checkQuality =
+      req.body.check_quality !== undefined
+        ? req.body.check_quality === 'true'
+        : globalCfg.kycStrictQualityCheck !== false;
+    const requireStraight = globalCfg.kycRequireStraightAngle !== false;
+    const minAngles = Math.max(1, Math.min(5, Number(globalCfg.kycMinRequiredAngles || 5)));
+    const rejectOcclusion = globalCfg.kycRejectOcclusion !== false;
+    const checkCrossAngle = globalCfg.kycCheckCrossAngleConsistency !== false;
+    const crossAngleMinSim = Number(globalCfg.kycCrossAngleMinSim || 0.45);
+    const preventDuplicate = globalCfg.kycPreventDuplicateFace !== false;
+    const duplicateThreshold = Number(globalCfg.kycDuplicateThreshold || 0.70);
 
     // Thu thập buffer ảnh 5 góc từ req.files
     const images = {};
@@ -168,35 +181,148 @@ exports.enrollMultiAngle = async (req, res) => {
       }
     }
 
-    // Gửi sang Python Face AI Microservice
-    let aiResponse = { success: true };
+    const providedAngleKeys = Object.entries(images)
+      .filter(([, buf]) => Boolean(buf))
+      .map(([k]) => k);
+
+    if (requireStraight && !providedAngleKeys.includes('straight')) {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_STRAIGHT_ANGLE',
+        message: 'Bắt buộc phải có ảnh góc Chính diện (1. Chính Diện) để đăng ký khuôn mặt!',
+      });
+    }
+
+    if (providedAngleKeys.length < minAngles) {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_REQUIRED_ANGLES',
+        message: `Yêu cầu tối thiểu ${minAngles}/5 góc khuôn mặt (hiện mới có ${providedAngleKeys.length} góc).`,
+      });
+    }
+
+    // Tra cứu trước User / Student / Teacher để gom đủ excludeIds (chỉ bỏ qua chính chủ khi chống trùng người)
+    const empStr = String(employeeId).trim();
+    const isOid = empStr.match(/^[0-9a-fA-F]{24}$/);
+
+    const studentFilters = [{ studentCode: empStr }, { email: empStr.toLowerCase() }];
+    const teacherFilters = [{ teacherCode: empStr }, { email: empStr.toLowerCase() }];
+    const userFilters = [{ email: empStr.toLowerCase() }];
+    if (isOid) {
+      studentFilters.unshift({ _id: empStr }, { userId: empStr }, { user: empStr });
+      teacherFilters.unshift({ _id: empStr }, { userId: empStr }, { user: empStr });
+      userFilters.unshift({ _id: empStr });
+    }
+
+    let [targetUser, targetStudent, targetTeacher] = await Promise.all([
+      User.findOne({ $or: userFilters }),
+      Student.findOne({ $or: studentFilters }),
+      Teacher.findOne({ $or: teacherFilters }),
+    ]);
+
+    if (!targetUser && (targetStudent || targetTeacher)) {
+      const linkedUserId = targetStudent?.userId || targetStudent?.user || targetTeacher?.userId || targetTeacher?.user;
+      const linkedEmail = (targetStudent?.email || targetTeacher?.email || '').toLowerCase();
+      if (linkedUserId || linkedEmail) {
+        const extraUFilters = [];
+        if (linkedUserId) extraUFilters.push({ _id: linkedUserId });
+        if (linkedEmail) extraUFilters.push({ email: linkedEmail });
+        targetUser = await User.findOne({ $or: extraUFilters });
+      }
+    }
+
+    if (targetUser && !targetStudent) {
+      targetStudent = await Student.findOne({
+        $or: [
+          { userId: targetUser._id },
+          { user: targetUser._id },
+          ...(targetUser.email ? [{ email: targetUser.email.toLowerCase() }] : []),
+        ],
+      });
+    }
+    if (targetUser && !targetTeacher) {
+      targetTeacher = await Teacher.findOne({
+        $or: [
+          { userId: targetUser._id },
+          { user: targetUser._id },
+          ...(targetUser.email ? [{ email: targetUser.email.toLowerCase() }] : []),
+        ],
+      });
+    }
+
+    const excludeIds = [
+      empStr,
+      targetUser?._id,
+      targetUser?.email,
+      targetStudent?._id,
+      targetStudent?.userId,
+      targetStudent?.user,
+      targetStudent?.studentCode,
+      targetStudent?.email,
+      targetTeacher?._id,
+      targetTeacher?.userId,
+      targetTeacher?.user,
+      targetTeacher?.teacherCode,
+      targetTeacher?.email,
+    ]
+      .filter(Boolean)
+      .map(String);
+
+    const canonicalAiEmployeeId = targetUser?._id ? String(targetUser._id) : empStr;
+
+    // Gửi sang Python Face AI Microservice (Fail-Closed: hậu kiểm chất lượng, che mặt, đồng nhất & chống trùng)
+    let aiResponse = null;
     try {
       aiResponse = await faceAiService.enrollMultiAngle({
         images,
-        employeeId,
-        fullName,
+        employeeId: canonicalAiEmployeeId,
+        fullName: fullName || targetUser?.fullName || targetStudent?.fullName || targetTeacher?.fullName,
         department,
         checkQuality,
+        requireStraight,
+        minAngles,
+        rejectOcclusion,
+        checkCrossAngle,
+        crossAngleMinSim,
+        preventDuplicate,
+        duplicateThreshold,
+        excludeIds,
       });
     } catch (aiErr) {
-      console.warn('⚠️ Face AI microservice enrollment warning:', aiErr.message);
-      // Vẫn tiếp tục lưu vào User MongoDB nếu AI service bận
+      console.error('❌ Face AI microservice enrollment error:', aiErr.message);
+      return res.status(503).json({
+        success: false,
+        code: 'FACE_AI_UNAVAILABLE',
+        message: `Dịch vụ AI khuôn mặt chưa sẵn sàng hoặc từ chối ảnh: ${aiErr.message}`,
+      });
+    }
+
+    const extractedVectors = aiResponse && aiResponse.embeddings && typeof aiResponse.embeddings === 'object'
+      ? aiResponse.embeddings
+      : {};
+    const validAngles = Object.entries(extractedVectors)
+      .filter(([, vec]) => Array.isArray(vec) && vec.length > 0)
+      .map(([ang]) => ang);
+
+    if (!aiResponse || aiResponse.success === false || validAngles.length === 0) {
+      const reasonCode = aiResponse?.reason_code || 'NO_FACE_VECTOR_EXTRACTED';
+      const statusCode = reasonCode === 'DUPLICATE_FACE_DETECTED' ? 409 : 422;
+      return res.status(statusCode).json({
+        success: false,
+        code: reasonCode,
+        reasons: aiResponse?.reasons || [],
+        rejectedAngles: aiResponse?.rejected_angles || {},
+        duplicateOf: aiResponse?.duplicate_of || null,
+        message:
+          aiResponse?.message ||
+          'Không trích xuất được đặc trưng khuôn mặt hợp lệ từ ảnh gửi lên. Vui lòng chụp lại rõ nét hơn!',
+      });
     }
 
     // Cập nhật User trong CRM MongoDB
-    let targetUser = null;
-    if (employeeId.match(/^[0-9a-fA-F]{24}$/)) {
-      targetUser = await User.findById(employeeId);
-    }
-    if (!targetUser) {
-      targetUser = await User.findOne({ email: employeeId });
-    }
-
     let updatedUser = targetUser;
     if (targetUser) {
-      // Không lưu các tệp ảnh 5 góc ra ổ đĩa để giảm bớt dung lượng lưu trữ, chỉ lưu trữ vector
-      const vectors = (aiResponse && aiResponse.embeddings) ? aiResponse.embeddings : {};
-      const hasAnyVector = Object.values(vectors).some(v => Array.isArray(v) && v.length > 0);
+      const vectors = extractedVectors;
 
       const updateFields = {
         faceAngles: {
@@ -205,15 +331,11 @@ exports.enrollMultiAngle = async (req, res) => {
           right: Array.isArray(vectors.right) ? vectors.right : (Array.isArray(targetUser.faceAngles?.right) ? targetUser.faceAngles.right : []),
           up: Array.isArray(vectors.up) ? vectors.up : (Array.isArray(targetUser.faceAngles?.up) ? targetUser.faceAngles.up : []),
           down: Array.isArray(vectors.down) ? vectors.down : (Array.isArray(targetUser.faceAngles?.down) ? targetUser.faceAngles.down : []),
-        }
+        },
+        isFaceRegistered: true,
+        faceRegisteredAt: new Date(),
       };
 
-      if (hasAnyVector) {
-        updateFields.isFaceRegistered = true;
-        updateFields.faceRegisteredAt = new Date();
-      }
-
-      // Vector chính diện làm descriptor đại diện
       if (vectors.straight && Array.isArray(vectors.straight) && vectors.straight.length > 0) {
         updateFields.faceDescriptor = vectors.straight;
       }
@@ -225,21 +347,11 @@ exports.enrollMultiAngle = async (req, res) => {
       );
     }
 
-    // Đồng bộ sang Student (nếu employeeId hoặc targetUser là sinh viên)
+    // Đồng bộ sang Student & Teacher
     try {
-      const studentFilters = [];
-      if (String(employeeId).match(/^[0-9a-fA-F]{24}$/)) {
-        studentFilters.push({ _id: employeeId }, { userId: employeeId });
-      }
-      studentFilters.push({ studentCode: String(employeeId) }, { email: String(employeeId).toLowerCase() });
-      if (targetUser) {
-        studentFilters.push({ userId: targetUser._id }, { email: targetUser.email.toLowerCase() });
-      }
-
-      const vectors = (aiResponse && aiResponse.embeddings) ? aiResponse.embeddings : {};
+      const vectors = extractedVectors;
       const straightVec = Array.isArray(vectors.straight) && vectors.straight.length > 0 ? vectors.straight : null;
 
-      const targetStudent = await Student.findOne({ $or: studentFilters });
       if (targetStudent) {
         await Student.findByIdAndUpdate(targetStudent._id, {
           $set: {
@@ -250,17 +362,6 @@ exports.enrollMultiAngle = async (req, res) => {
         });
       }
 
-      // Đồng bộ sang Teacher (nếu employeeId hoặc targetUser là giảng viên)
-      const teacherFilters = [];
-      if (String(employeeId).match(/^[0-9a-fA-F]{24}$/)) {
-        teacherFilters.push({ _id: employeeId }, { userId: employeeId });
-      }
-      teacherFilters.push({ teacherCode: String(employeeId) }, { email: String(employeeId).toLowerCase() });
-      if (targetUser) {
-        teacherFilters.push({ userId: targetUser._id }, { email: targetUser.email.toLowerCase() });
-      }
-
-      const targetTeacher = await Teacher.findOne({ $or: teacherFilters });
       if (targetTeacher) {
         await Teacher.findByIdAndUpdate(targetTeacher._id, {
           $set: {
@@ -276,7 +377,7 @@ exports.enrollMultiAngle = async (req, res) => {
 
     return res.json({
       success: true,
-      message: 'Đăng ký khuôn mặt 5 góc thành công!',
+      message: aiResponse?.message || `Đăng ký khuôn mặt ${validAngles.length} góc đạt chuẩn thành công!`,
       data: {
         aiResult: aiResponse,
         user: updatedUser ? {

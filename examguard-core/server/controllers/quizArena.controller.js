@@ -1,6 +1,7 @@
 const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
 const ExamPaper = require('../models/examPaper.model');
+const Student = require('../models/student.model');
 const { getOrCreateArena, activeArenas } = require('../services/quizArenaSocket.service');
 const { mysqlPool } = require('../configs/mysql');
 
@@ -86,10 +87,19 @@ exports.updateGameRules = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
     }
 
+    const allowedScoringTypes = new Set(['CLASSIC', 'STANDARD', 'SPEED_BONUS', 'STREAK_MULTIPLIER']);
+    const allowedTimerTypes = new Set(['PER_EXAM_TIMER', 'PER_QUESTION_TIMER', 'MANUAL_HOST']);
+    const normalizedScoringType = allowedScoringTypes.has(scoringType)
+      ? scoringType
+      : (session.gameRules?.scoringType || 'SPEED_BONUS');
+    const normalizedTimerType = allowedTimerTypes.has(timerType)
+      ? timerType
+      : (session.gameRules?.timerType || 'PER_QUESTION_TIMER');
+
     session.isGamifiedQuiz = true;
     session.gameRules = {
-      scoringType: scoringType || session.gameRules?.scoringType || 'SPEED_BONUS',
-      timerType: timerType || session.gameRules?.timerType || 'PER_QUESTION_TIMER',
+      scoringType: normalizedScoringType,
+      timerType: normalizedTimerType,
       secondsPerQuestion: Number(secondsPerQuestion) || session.gameRules?.secondsPerQuestion || 30,
       enableHearts: enableHearts !== undefined ? enableHearts : session.gameRules?.enableHearts,
       maxHearts: Number(maxHearts) || session.gameRules?.maxHearts || 3,
@@ -155,14 +165,19 @@ exports.syncArenaGrades = async (req, res) => {
         }
       );
 
-      // Đồng bộ sang bảng điểm MySQL (nếu có bảng sinh_vien và mon_hoc)
+      // Đồng bộ sang bảng điểm MySQL theo ma_sv thực tế (tránh so ObjectId với INT id)
       try {
         if (mysqlPool) {
-          await mysqlPool.query(`
-            UPDATE sinh_vien 
-            SET face_quality_score = GREATEST(COALESCE(face_quality_score, 0), 90.0)
-            WHERE id = ?;
-          `, [p.studentId]);
+          const stDoc = await Student.findById(p.studentId).select('studentCode');
+          const maSv = stDoc?.studentCode || p.studentCode || null;
+          if (maSv) {
+            await mysqlPool.query(
+              `UPDATE sinh_vien 
+               SET face_quality_score = GREATEST(COALESCE(face_quality_score, 0), 90.0)
+               WHERE ma_sv = ?;`,
+              [maSv]
+            );
+          }
         }
       } catch (sqlErr) {
         console.warn('Cảnh báo đồng bộ MySQL sinh_vien:', sqlErr.message);
@@ -206,6 +221,9 @@ exports.createQuickQuizRoom = async (req, res) => {
     const now = new Date();
     const endTime = new Date(now.getTime() + (paper.durationMinutes || 45) * 60 * 1000);
 
+    const allowedScoringTypes = new Set(['CLASSIC', 'STANDARD', 'SPEED_BONUS', 'STREAK_MULTIPLIER']);
+    const allowedTimerTypes = new Set(['PER_EXAM_TIMER', 'PER_QUESTION_TIMER', 'MANUAL_HOST']);
+
     const session = await ExamSession.create({
       code,
       title: title || `Đấu trường Quiz: ${paper.title || 'Kiểm tra trắc nghiệm'}`,
@@ -220,8 +238,8 @@ exports.createQuickQuizRoom = async (req, res) => {
       status: 'SCHEDULED',
       arenaStatus: 'LOBBY',
       gameRules: {
-        scoringType: gameRules?.scoringType || 'SPEED_BONUS',
-        timerType: gameRules?.timerType || 'PER_QUESTION_TIMER',
+        scoringType: allowedScoringTypes.has(gameRules?.scoringType) ? gameRules.scoringType : 'SPEED_BONUS',
+        timerType: allowedTimerTypes.has(gameRules?.timerType) ? gameRules.timerType : 'PER_QUESTION_TIMER',
         secondsPerQuestion: Number(gameRules?.secondsPerQuestion) || 30,
         enableHearts: gameRules?.enableHearts !== undefined ? gameRules.enableHearts : true,
         maxHearts: Number(gameRules?.maxHearts) || 3,

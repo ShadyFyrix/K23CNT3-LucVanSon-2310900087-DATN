@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiClient } from '../../api/apiClient';
-import { User, Mail, Phone, Calendar, Hash, Building2, BookOpen, Layers, FileText, KeyRound, Eye, EyeOff, ShieldCheck, Sparkles } from 'lucide-react';
+import { User, Mail, Phone, Calendar, Hash, Building2, BookOpen, Layers, FileText, KeyRound, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 
 interface StudentFormProps {
   onSubmit: (data: any) => void;
@@ -100,11 +100,12 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-code" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <Hash className="w-3.5 h-3.5 text-blue-500" />
               Mã sinh viên (MSSV) <span className="text-rose-500">*</span>
             </label>
             <input
+              id="student-code"
               name="studentCode"
               required
               value={formData.studentCode}
@@ -115,11 +116,12 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-fullname" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <User className="w-3.5 h-3.5 text-blue-500" />
               Họ và tên thí sinh <span className="text-rose-500">*</span>
             </label>
             <input
+              id="student-fullname"
               name="fullName"
               required
               value={formData.fullName}
@@ -130,11 +132,12 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-email" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <Mail className="w-3.5 h-3.5 text-blue-500" />
               Email sinh viên <span className="text-rose-500">*</span>
             </label>
             <input
+              id="student-email"
               name="email"
               type="email"
               required
@@ -146,11 +149,12 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-phone" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <Phone className="w-3.5 h-3.5 text-teal-500" />
               Số điện thoại
             </label>
             <input
+              id="student-phone"
               name="phone"
               value={formData.phone}
               onChange={handleChange}
@@ -160,25 +164,27 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Giới tính</label>
+            <label htmlFor="student-gender" className="text-xs font-bold text-slate-700 dark:text-slate-300">Giới tính</label>
             <select
+              id="student-gender"
               name="gender"
               value={formData.gender}
               onChange={handleChange}
               className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-sm text-slate-900 dark:text-slate-100 font-semibold"
             >
-              <option value="M">Nam (Male)</option>
-              <option value="F">Nữ (Female)</option>
-              <option value="OTHER">Khác (Other)</option>
+              <option value="M" className="dark:bg-slate-900">Nam</option>
+              <option value="F" className="dark:bg-slate-900">Nữ</option>
+              <option value="OTHER" className="dark:bg-slate-900">Khác</option>
             </select>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-birthday" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-amber-500" />
               Ngày sinh
             </label>
             <input
+              id="student-birthday"
               name="birthday"
               type="date"
               value={formData.birthday}
@@ -198,55 +204,58 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-department" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <Building2 className="w-3.5 h-3.5 text-blue-500" />
               Khoa chuyên môn
             </label>
             <select
+              id="student-department"
               name="department"
               value={formData.department}
               onChange={handleChange}
               className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-sm text-slate-900 dark:text-slate-100 font-semibold"
             >
-              <option value="">-- Chọn Khoa đào tạo --</option>
+              <option value="" className="dark:bg-slate-900">-- Chọn Khoa đào tạo --</option>
               {departments.map(d => (
-                <option key={d._id} value={d._id}>{d.name} ({d.code})</option>
+                <option key={d._id} value={d._id} className="dark:bg-slate-900">{d.name} ({d.code})</option>
               ))}
             </select>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-batch" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <Layers className="w-3.5 h-3.5 text-teal-500" />
               Khóa tuyển sinh
             </label>
             <select
+              id="student-batch"
               name="batch"
               value={formData.batch}
               onChange={handleChange}
               className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-sm text-slate-900 dark:text-slate-100 font-semibold"
             >
-              <option value="">-- Chọn Khóa học --</option>
+              <option value="" className="dark:bg-slate-900">-- Chọn Khóa học --</option>
               {batches.map(b => (
-                <option key={b._id} value={b._id}>{b.name} ({b.batchCode})</option>
+                <option key={b._id} value={b._id} className="dark:bg-slate-900">{b.name} ({b.batchCode})</option>
               ))}
             </select>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-class" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <BookOpen className="w-3.5 h-3.5 text-amber-500" />
               Lớp sinh hoạt / Học phần
             </label>
             <select
+              id="student-class"
               name="class"
               value={formData.class}
               onChange={handleChange}
               className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-sm text-slate-900 dark:text-slate-100 font-semibold"
             >
-              <option value="">-- Chọn Lớp sinh hoạt --</option>
+              <option value="" className="dark:bg-slate-900">-- Chọn Lớp sinh hoạt --</option>
               {classes.map(c => (
-                <option key={c._id} value={c._id}>{c.name} ({c.code})</option>
+                <option key={c._id} value={c._id} className="dark:bg-slate-900">{c.name} ({c.code})</option>
               ))}
             </select>
           </div>
@@ -254,25 +263,27 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Trạng thái đào tạo</label>
+            <label htmlFor="student-status" className="text-xs font-bold text-slate-700 dark:text-slate-300">Trạng thái đào tạo</label>
             <select
+              id="student-status"
               name="status"
               value={formData.status}
               onChange={handleChange}
               className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none transition-all text-sm font-bold text-teal-600 dark:text-teal-400"
             >
-              <option value="active">Đang theo học (Active)</option>
-              <option value="graduated">Đã tốt nghiệp (Graduated)</option>
-              <option value="suspended">Tạm hoãn / Đình chỉ (Suspended)</option>
+              <option value="active" className="dark:bg-slate-900">Đang theo học</option>
+              <option value="graduated" className="dark:bg-slate-900">Đã tốt nghiệp</option>
+              <option value="suspended" className="dark:bg-slate-900">Tạm hoãn / Đình chỉ</option>
             </select>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="student-note" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5 text-blue-500" />
               Ghi chú hồ sơ
             </label>
             <input
+              id="student-note"
               name="note"
               value={formData.note}
               onChange={handleChange}
@@ -300,17 +311,18 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
+              <label htmlFor="student-password" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-indigo-500" />
                   Mật khẩu tài khoản
                 </span>
-                <span className="text-[10px] font-normal text-slate-400">
+                <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
                   {initialData ? '(Bỏ trống = Giữ nguyên pass cũ)' : '(Mặc định nếu để trống: 123456)'}
                 </span>
               </label>
               <div className="relative">
                 <input
+                  id="student-password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   value={formData.password}
@@ -320,6 +332,7 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
                 />
                 <button
                   type="button"
+                  aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
                   onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer p-0.5"
                 >
@@ -334,7 +347,7 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
                 onClick={() => setFormData(prev => ({ ...prev, password: '123456' }))}
                 className="flex-1 py-2.5 px-3 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-900/40 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
               >
-                <Sparkles className="w-3.5 h-3.5" /> Gán "123456"
+                <KeyRound className="w-3.5 h-3.5" /> Gán "123456"
               </button>
               {initialData && (
                 <button
@@ -361,7 +374,7 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
         </button>
         <button
           type="submit"
-          className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider transition-all shadow-md shadow-blue-600/20 flex items-center gap-2 cursor-pointer active:scale-95"
+          className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95"
         >
           {initialData ? 'Cập nhật sinh viên' : 'Thêm sinh viên mới'}
         </button>

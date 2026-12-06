@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Building2, MapPin, Phone, Plus, Edit2, Trash2,
-  DoorOpen, Users, Settings, Search, Loader2, ChevronRight,
-  Info,
+  Building2, MapPin, Phone, Plus,
+  DoorOpen, Users, Loader2, ChevronRight,
   Shield,
   Sliders,
   Camera
@@ -11,6 +10,7 @@ import { apiClient } from '../api/apiClient';
 import { Modal } from '../components/Modal';
 import { RoomLayoutConfigModal } from '../components/RoomLayoutConfigModal';
 import { toast } from 'react-hot-toast';
+import { AceternityPageBanner } from '../components/ui/aceternity-examguard';
 
 export default function Campuses() {
   const [campuses, setCampuses] = useState<any[]>([]);
@@ -41,9 +41,6 @@ export default function Campuses() {
   };
 
   useEffect(() => { fetchData(); }, []);
-
-
-
 
   // 1. Hàm xử lý Lưu Cơ sở (Campus)
   const handleSaveCampus = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -110,27 +107,21 @@ export default function Campuses() {
 
   return (
     <div className="space-y-6 w-full max-w-[1600px] mx-auto pb-12 font-sans">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-white/10">
-        <div>
-          <div className="flex items-center space-x-2 text-xs text-slate-400 mb-1.5">
-            <span className="text-[var(--color-azure)] font-bold font-mono">ExamGuard AI Infrastructure</span>
-            <span>•</span>
-            <span className="text-slate-300">Quản lý Tài nguyên & Hội trường thi</span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-            <span className="eg-text-gradient">
-              Hệ Thống Cơ Sở & Phòng Thi 3D
-            </span>
-          </h1>
-          <p className="text-slate-400 text-xs font-medium mt-1">Phân bổ tài nguyên máy thi, giám sát vị trí ngồi và cấu hình bản sao WebGL phòng thi.</p>
-        </div>
-        <button
-          onClick={() => setIsCampusModalOpen(true)}
-          className="eg-btn-gradient text-white px-6 py-2.5 rounded-full font-bold flex items-center justify-center gap-2 transition-all shadow-md text-xs uppercase tracking-wider cursor-pointer active:scale-95"
-        >
-          <Building2 className="w-4 h-4 stroke-[2.5]" /> Thêm cơ sở
-        </button>
-      </header>
+      <AceternityPageBanner
+        title="Cơ sở &"
+        highlight="Phòng thi"
+        description="Quản lý phòng máy và sơ đồ bố trí chỗ ngồi 3D."
+        icon={<Building2 className="w-3.5 h-3.5 text-[var(--color-azure)]" />}
+        actions={
+          <button
+            type="button"
+            onClick={() => setIsCampusModalOpen(true)}
+            className="eg-btn-gradient text-white px-6 py-2.5 rounded-full font-bold flex items-center justify-center gap-2 transition-all shadow-md text-xs uppercase tracking-wider cursor-pointer active:scale-95"
+          >
+            <Building2 className="w-4 h-4 stroke-[2.5]" /> Thêm cơ sở
+          </button>
+        }
+      />
 
       {loading ? (
         <div className="flex justify-center p-20"><Loader2 className="animate-spin text-teal-500 w-10 h-10" /></div>
@@ -139,51 +130,61 @@ export default function Campuses() {
 
           {/* CỘT TRÁI: DANH SÁCH CƠ SỞ (CYBER GLASS BENTO) */}
           <div className="lg:col-span-4 space-y-4">
-            <h3 className="text-xs font-mono font-bold text-slate-400 uppercase tracking-widest px-2">Danh sách chi nhánh</h3>
+            <h3 className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest px-2">Danh sách chi nhánh</h3>
             <div className="space-y-3">
-              {campuses.map((campus) => (
-                <div
-                  key={campus._id}
-                  onClick={() => setActiveCampus(campus)}
-                  className={cn(
-                    "p-5 rounded-3xl border transition-all cursor-pointer group relative backdrop-blur-xl",
-                    activeCampus?._id === campus._id
-                      ? "bg-[var(--color-electric)]/10 border-[var(--color-azure)]/60 shadow-[0_0_20px_rgba(var(--color-electric-rgb),0.2)] ring-1 ring-[var(--color-azure)]/40"
-                      : "bg-white/80 dark:bg-[#0B0C1E]/60 border-slate-200 dark:border-white/10 hover:border-[var(--color-azure)]/40 shadow-sm"
-                  )}
-                >
-                  <div className="flex items-start gap-4">
-                    <div className={cn(
-                      "w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 transition-colors shadow-md border",
-                      activeCampus?._id === campus._id
-                        ? "bg-gradient-to-tr from-[var(--color-royal)] to-[var(--color-electric)] text-white border-[var(--color-azure)]/40 shadow-md"
-                        : "bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400 group-hover:text-[var(--color-azure)]"
-                    )}>
-                      <Building2 className="w-6 h-6" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <h4 className="font-bold text-slate-900 dark:text-white truncate text-base">{campus.name}</h4>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-1 truncate">
-                        <MapPin className="w-3.5 h-3.5 text-[var(--color-azure)] shrink-0" /> {campus.address}
-                      </p>
-                    </div>
-                    <ChevronRight className={cn("w-5 h-5 self-center transition-transform", activeCampus?._id === campus._id ? "text-[var(--color-azure)] translate-x-1" : "text-slate-400 dark:text-slate-600")} />
-                  </div>
+              {campuses.length === 0 ? (
+                <div className="p-8 rounded-2xl border border-dashed border-[var(--color-rule)] bg-[var(--color-paper-2)] text-center space-y-2">
+                  <Building2 className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Chưa có cơ sở đào tạo nào được tạo.</p>
                 </div>
-              ))}
+              ) : (
+                campuses.map((campus) => (
+                  <button
+                    key={campus._id}
+                    type="button"
+                    aria-pressed={activeCampus?._id === campus._id}
+                    onClick={() => setActiveCampus(campus)}
+                    className={cn(
+                      "w-full text-left p-5 rounded-2xl border transition-all cursor-pointer group relative overflow-hidden",
+                      activeCampus?._id === campus._id
+                        ? "bg-[var(--color-electric)]/10 border-[var(--color-azure)]/60 shadow-sm ring-1 ring-[var(--color-azure)]/40"
+                        : "bg-white/95 dark:bg-[var(--color-paper-2)] border-slate-200 dark:border-white/10 hover:border-[var(--color-azure)]/40 shadow-sm"
+                    )}
+                  >
+                    <div className="flex items-start gap-4">
+                      <div className={cn(
+                        "w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 transition-colors shadow-md border",
+                        activeCampus?._id === campus._id
+                          ? "bg-gradient-to-tr from-[var(--color-royal)] to-[var(--color-electric)] text-white border-[var(--color-azure)]/40 shadow-md"
+                          : "bg-slate-100 dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-500 dark:text-slate-400 group-hover:text-[var(--color-azure)]"
+                      )}>
+                        <Building2 className="w-6 h-6" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <h4 className="font-bold text-slate-900 dark:text-white truncate text-base">{campus.name}</h4>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-1 truncate">
+                          <MapPin className="w-3.5 h-3.5 text-[var(--color-azure)] shrink-0" /> {campus.address}
+                        </p>
+                      </div>
+                      <ChevronRight className={cn("w-5 h-5 self-center transition-transform shrink-0", activeCampus?._id === campus._id ? "text-[var(--color-azure)] translate-x-1" : "text-slate-400 dark:text-slate-600")} />
+                    </div>
+                  </button>
+                ))
+              )}
             </div>
           </div>
 
           {/* CỘT PHẢI: CHI TIẾT PHÒNG HỌC (CYBER GLASS BENTO) */}
           <div className="lg:col-span-8">
             {activeCampus ? (
-              <div className="bg-white/95 dark:bg-[#0B0C1E]/75 rounded-3xl border border-slate-200 dark:border-white/10 shadow-xl backdrop-blur-2xl overflow-hidden min-h-[500px]">
-                <div className="p-7 border-b border-slate-200 dark:border-white/10 flex justify-between items-center bg-slate-50/80 dark:bg-[#070814]/60">
+              <div className="bg-white/95 dark:bg-[var(--color-paper-2)] rounded-2xl border border-slate-200 dark:border-white/10 shadow-xl overflow-hidden min-h-[500px]">
+                <div className="p-7 border-b border-slate-200 dark:border-white/10 flex justify-between items-center gap-3 flex-wrap bg-slate-50/80 dark:bg-[var(--color-paper)]">
                   <div>
                     <h2 className="text-2xl font-black text-slate-900 dark:text-white">{activeCampus.name}</h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-0.5">{activeCampus.address}</p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => setIsRoomModalOpen(true)}
                     className="flex items-center gap-2 eg-btn-gradient text-white px-5 py-2.5 rounded-full text-xs font-bold transition-all shadow-md cursor-pointer active:scale-95 uppercase tracking-wider"
                   >
@@ -193,54 +194,52 @@ export default function Campuses() {
 
                 <div className="p-7 grid grid-cols-1 md:grid-cols-2 gap-4">
                   {campusRooms.map((room) => (
-                    <div key={room._id} className="p-6 rounded-3xl border border-white/10 bg-[#070814]/70 hover:border-[var(--color-azure)]/50 hover:shadow-[0_0_25px_rgba(var(--color-electric-rgb),0.25)] transition-all group border-l-4 border-l-[var(--color-electric)] flex flex-col justify-between">
+                    <div key={room._id} className="p-6 rounded-2xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] hover:border-[var(--color-azure)]/50 hover:shadow-lg transition-colors group flex flex-col justify-between">
                       <div>
                         <div className="flex justify-between items-start mb-3.5">
                           <div className="flex items-center space-x-2.5">
-                            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[var(--color-royal)]/40 to-[var(--color-electric)]/40 border border-[var(--color-azure)]/40 text-[var(--color-azure)] flex items-center justify-center font-mono font-black text-xs shadow-md">
+                            <div className="w-10 h-10 rounded-2xl bg-[var(--color-electric)]/15 border border-[var(--color-azure)]/30 text-[var(--color-azure)] flex items-center justify-center font-mono font-black text-xs shadow-sm">
                               {room.code || 'LAB'}
                             </div>
-                            <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
+                            <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-full bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
                               {room.code}
                             </span>
                           </div>
-                          <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-all">
-                            <button
-                              onClick={() => setConfiguringRoom(room)}
-                              className="p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-full cursor-pointer transition"
-                              title="Cấu hình sơ đồ phòng thi 3D WebGL"
-                            >
-                              <Sliders className="w-4 h-4 text-[var(--color-azure)]" />
-                            </button>
-                            <button className="p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-full cursor-pointer transition"><Edit2 className="w-4 h-4" /></button>
-                            <button className="p-2 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-full cursor-pointer transition"><Trash2 className="w-4 h-4" /></button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setConfiguringRoom(room)}
+                            aria-label={`Cấu hình sơ đồ 3D cho ${room.name}`}
+                            className="p-2 text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper)] border border-transparent hover:border-[var(--color-rule)] rounded-full cursor-pointer transition"
+                            title="Cấu hình sơ đồ phòng 3D"
+                          >
+                            <Sliders className="w-4 h-4 text-[var(--color-azure)]" />
+                          </button>
                         </div>
-                        <h5 className="font-bold text-white text-base">{room.name}</h5>
+                        <h5 className="font-bold text-[var(--color-ink)] text-base">{room.name}</h5>
                       </div>
 
-                      <div className="pt-4 border-t border-white/10 mt-4 space-y-2.5">
+                      <div className="pt-4 border-t border-[var(--color-rule)] mt-4 space-y-2.5">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-1.5 font-bold text-white">
+                          <span className="flex items-center gap-1.5 font-bold text-[var(--color-ink)] tabular-nums">
                             <Users className="w-3.5 h-3.5 text-[var(--color-azure)]" /> {room.capacity} chỗ ngồi
                           </span>
-                          <span className="text-[11px] font-mono font-semibold text-slate-400">
+                          <span className="text-[11px] font-mono tabular-nums font-semibold text-[var(--color-ink-2)]">
                             {room.rows || 5} dãy × {room.cols || 8} máy
                           </span>
                         </div>
 
                         <div className="flex items-center flex-wrap gap-2 pt-1">
-                          <span className="text-[10px] font-bold text-[var(--color-azure)] bg-[var(--color-electric)]/15 border border-[var(--color-azure)]/30 px-3 py-1 rounded-full uppercase">
+                          <span className="text-[11px] font-bold text-[var(--color-azure)] bg-[var(--color-electric)]/15 border border-[var(--color-azure)]/30 px-3 py-1 rounded-full uppercase">
                             {room.type || 'LAB_PC'}
                           </span>
-                          <span className="text-[10px] font-bold text-slate-300 bg-white/5 border border-white/10 px-3 py-1 rounded-full">
+                          <span className="text-[11px] font-bold text-[var(--color-ink-2)] bg-[var(--color-paper)] border border-[var(--color-rule)] px-3 py-1 rounded-full">
                             Lối đi trung tâm
                           </span>
-                          <span className="text-[10px] font-bold text-slate-400 bg-white/5 border border-white/10 px-3 py-1 rounded-full">
+                          <span className="text-[11px] font-bold text-[var(--color-ink-2)] bg-[var(--color-paper)] border border-[var(--color-rule)] px-3 py-1 rounded-full">
                             Cửa trước
                           </span>
                           {room.roomPhoto && (
-                            <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 rounded-full flex items-center gap-1">
+                            <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-3 py-1 rounded-full flex items-center gap-1">
                               <Camera className="w-3 h-3" /> Có ảnh phòng
                             </span>
                           )}
@@ -250,10 +249,11 @@ export default function Campuses() {
                   ))}
 
                   {campusRooms.length === 0 && (
-                    <div className="col-span-full py-20 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-3xl">
+                    <div className="col-span-full py-20 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">
                       <DoorOpen className="w-12 h-12 text-slate-300 dark:text-slate-700 mx-auto mb-3" />
-                      <p className="text-slate-400 dark:text-slate-500 font-medium">Chưa có phòng học nào được thiết lập tại cơ sở này.</p>
+                      <p className="text-slate-500 dark:text-slate-400 font-medium">Chưa có phòng học nào được thiết lập tại cơ sở này.</p>
                       <button
+                        type="button"
                         onClick={() => setIsRoomModalOpen(true)}
                         className="mt-3 text-xs font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
                       >
@@ -264,7 +264,7 @@ export default function Campuses() {
                 </div>
               </div>
             ) : (
-              <div className="h-full flex items-center justify-center text-slate-400 italic">
+              <div className="h-full flex items-center justify-center text-slate-500 dark:text-slate-400 italic">
                 Chọn một cơ sở bên trái để xem chi tiết phòng học
               </div>
             )}
@@ -276,31 +276,31 @@ export default function Campuses() {
       <Modal isOpen={isCampusModalOpen} onClose={() => setIsCampusModalOpen(false)} title="Thêm cơ sở đào tạo mới">
         <form onSubmit={handleSaveCampus} className="space-y-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="campus-name" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <Building2 className="w-3.5 h-3.5 text-[var(--color-azure)]" /> Tên cơ sở <span className="text-rose-500">*</span>
             </label>
-            <input name="name" required placeholder="Ví dụ: Cơ sở chính - Tòa nhà A" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 placeholder-slate-400 text-sm font-semibold focus:ring-2 focus:ring-[var(--color-electric)]/20 focus:border-[var(--color-azure)] transition-all" />
+            <input id="campus-name" name="name" required placeholder="Ví dụ: Cơ sở chính - Tòa nhà A" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 placeholder-slate-400 text-base sm:text-sm font-semibold focus:ring-2 focus:ring-[var(--color-electric)]/20 focus:border-[var(--color-azure)] transition-all" />
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <label htmlFor="campus-address" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <MapPin className="w-3.5 h-3.5 text-[var(--color-azure)]" /> Địa chỉ chi tiết <span className="text-rose-500">*</span>
             </label>
-            <input name="address" required placeholder="Số 123, đường ABC, phường X..." className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 placeholder-slate-400 text-sm font-semibold focus:ring-2 focus:ring-[var(--color-electric)]/20 focus:border-[var(--color-azure)] transition-all" />
+            <input id="campus-address" name="address" required placeholder="Số 123, đường ABC, phường X..." className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 placeholder-slate-400 text-base sm:text-sm font-semibold focus:ring-2 focus:ring-[var(--color-electric)]/20 focus:border-[var(--color-azure)] transition-all" />
           </div>
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <label htmlFor="campus-phone" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                 <Phone className="w-3.5 h-3.5 text-[var(--color-azure)]" /> Số điện thoại
               </label>
-              <input name="phone" placeholder="028.xxxx.xxxx" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-sm font-semibold transition-all" />
+              <input id="campus-phone" name="phone" placeholder="028.xxxx.xxxx" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold transition-all" />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <label htmlFor="campus-manager" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                 <Shield className="w-3.5 h-3.5 text-[var(--color-azure)]" /> Quản lý cơ sở
               </label>
-              <select name="manager" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-sm font-semibold transition-all">
+              <select id="campus-manager" name="manager" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold transition-all">
                 <option value="">-- Chọn nhân sự --</option>
                 {staff.map(u => <option key={u._id} value={u._id}>{u.fullName}</option>)}
               </select>
@@ -319,7 +319,7 @@ export default function Campuses() {
         <form onSubmit={handleSaveRoom} className="space-y-4">
           <div className="bg-[var(--color-electric)]/10 p-3.5 rounded-2xl border border-[var(--color-azure)]/30 flex items-center justify-between">
             <div>
-              <p className="text-[10px] font-bold text-[var(--color-azure)] uppercase">Cơ sở trực thuộc</p>
+              <p className="text-[11px] font-bold text-[var(--color-azure)] uppercase">Cơ sở trực thuộc</p>
               <p className="text-sm font-black text-slate-900 dark:text-white">{activeCampus?.name}</p>
             </div>
             <Building2 className="w-5 h-5 text-[var(--color-azure)]" />
@@ -327,33 +327,33 @@ export default function Campuses() {
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Mã phòng thi *</label>
-              <input name="code" required placeholder="VD: P302, LAB02" className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none font-mono uppercase text-xs font-semibold text-slate-900 dark:text-slate-100" />
+              <label htmlFor="room-code" className="text-xs font-bold text-slate-700 dark:text-slate-300">Mã phòng thi *</label>
+              <input id="room-code" name="code" required placeholder="VD: P302, LAB02" className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none font-mono uppercase text-base sm:text-sm font-semibold text-slate-900 dark:text-slate-100" />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Tên phòng học *</label>
-              <input name="name" required placeholder="VD: Phòng Lab Máy tính 02" className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-xs font-semibold text-slate-900 dark:text-slate-100" />
+              <label htmlFor="room-name" className="text-xs font-bold text-slate-700 dark:text-slate-300">Tên phòng học *</label>
+              <input id="room-name" name="name" required placeholder="VD: Phòng Lab Máy tính 02" className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-base sm:text-sm font-semibold text-slate-900 dark:text-slate-100" />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Số dãy bàn (Rows)</label>
-              <input name="rows" type="number" defaultValue="5" min="2" max="10" required className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-xs font-semibold text-slate-900 dark:text-slate-100" />
+              <label htmlFor="room-rows" className="text-xs font-bold text-slate-700 dark:text-slate-300">Số dãy bàn</label>
+              <input id="room-rows" name="rows" type="number" defaultValue="5" min="2" max="10" required className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-base sm:text-sm font-semibold text-slate-900 dark:text-slate-100" />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Số cột bàn (Cols)</label>
-              <input name="cols" type="number" defaultValue="8" min="2" max="12" required className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-xs font-semibold text-slate-900 dark:text-slate-100" />
+              <label htmlFor="room-cols" className="text-xs font-bold text-slate-700 dark:text-slate-300">Số cột bàn</label>
+              <input id="room-cols" name="cols" type="number" defaultValue="8" min="2" max="12" required className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-base sm:text-sm font-semibold text-slate-900 dark:text-slate-100" />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Sức chứa (Máy/Học viên)</label>
-              <input name="capacity" type="number" defaultValue="40" required className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-xs font-semibold text-slate-900 dark:text-slate-100" />
+              <label htmlFor="room-capacity" className="text-xs font-bold text-slate-700 dark:text-slate-300">Sức chứa (Máy/Học viên)</label>
+              <input id="room-capacity" name="capacity" type="number" defaultValue="40" required className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-base sm:text-sm font-semibold text-slate-900 dark:text-slate-100" />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Loại phòng</label>
-              <select name="type" className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-xs font-semibold text-slate-900 dark:text-slate-100">
+              <label htmlFor="room-type" className="text-xs font-bold text-slate-700 dark:text-slate-300">Loại phòng</label>
+              <select id="room-type" name="type" className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-base sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
                 <option value="Lab">Phòng Lab Máy tính (LAB_PC)</option>
                 <option value="Theory">Phòng Thi Laptop (BYOD)</option>
                 <option value="Meeting">Hội trường / Trắc nghiệm chung</option>
@@ -361,8 +361,8 @@ export default function Campuses() {
             </div>
 
             <div className="col-span-2 space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Ghi chú thiết bị & camera</label>
-              <textarea name="note" rows={2} placeholder="VD: 40 máy Core i7, 2 camera CCTV góc trước và góc sau..." className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-xs font-medium text-slate-900 dark:text-slate-100 resize-none" />
+              <label htmlFor="room-note" className="text-xs font-bold text-slate-700 dark:text-slate-300">Ghi chú thiết bị & camera</label>
+              <textarea id="room-note" name="note" rows={2} placeholder="VD: 40 máy Core i7, 2 camera CCTV góc trước và góc sau..." className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-base sm:text-sm font-medium text-slate-900 dark:text-slate-100 resize-none" />
             </div>
           </div>
 

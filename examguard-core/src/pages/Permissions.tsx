@@ -1,29 +1,26 @@
-
 import React, { useState, useEffect, useCallback } from 'react';
 import { motion } from 'motion/react';
-import { 
+import {
   Shield,
-  ShieldCheck, 
-  Plus, 
-  Search, 
-  Check, 
+  ShieldCheck,
+  Plus,
+  Search,
+  Check,
   UserCog,
-  Trash2, 
   Info,
   Loader2,
-  AlertTriangle,
   Save,
   Users,
-  Settings,
-  Lock,
-  ChevronRight,
   ShieldAlert
 } from 'lucide-react';
 import { apiClient } from '../api/apiClient';
 import { toast } from 'react-hot-toast';
-import { PERMISSION_GROUPS, PERMISSIONS } from '../constants/permissions'; 
+import { PERMISSION_GROUPS, PERMISSIONS } from '../constants/permissions';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
+import { AceternityPageBanner } from '../components/ui/aceternity-examguard';
+import { Modal } from '../components/Modal';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -35,6 +32,11 @@ export default function Permissions() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [isAddRoleModalOpen, setIsAddRoleModalOpen] = useState(false);
+  const [newRoleName, setNewRoleName] = useState('');
+  const [newRoleDesc, setNewRoleDesc] = useState('');
+  const [addingRole, setAddingRole] = useState(false);
 
   // 1. Tải danh sách vai trò từ Server
   const fetchRoles = useCallback(async () => {
@@ -49,28 +51,27 @@ export default function Permissions() {
         );
         setRoles(rolesList);
 
-        // Logic chọn Role để hiển thị
-        if (!selectedRole && rolesList.length > 0) {
-          setSelectedRole(rolesList[0]);
-        } 
-        else if (selectedRole) {
-          // Tìm bản ghi mới nhất của Role đang chọn trong danh sách vừa tải về
-          const updated = rolesList.find((r: any) => r._id === selectedRole._id);
-          if (updated) {
-            setSelectedRole(updated);
+        setSelectedRole((prev: any) => {
+          if (!prev && rolesList.length > 0) {
+            return rolesList[0];
           }
-        }
+          if (prev) {
+            const updated = rolesList.find((r: any) => r._id === prev._id);
+            return updated || prev;
+          }
+          return null;
+        });
       }
     } catch (error: any) {
       toast.error("Không thể tải danh sách vai trò");
     } finally {
       setLoading(false);
     }
-  }, [selectedRole]);
+  }, []);
 
   useEffect(() => {
     fetchRoles();
-  }, []);
+  }, [fetchRoles]);
 
   // 2. Logic Bật/Tắt quyền
   const handleTogglePermission = (permId: string) => {
@@ -80,9 +81,8 @@ export default function Permissions() {
       return;
     }
 
-    // ĐẶC BIỆT: Quyền Syllabus.MANAGE chỉ dành cho Admin (Không cho gán cho role khác)
     if (permId === PERMISSIONS?.SYLLABUS?.MANAGE) {
-      toast.error("Chỉ duy nhất Admin được phép có quyền điều chỉnh Khung chương trình (Syllabus)");
+      toast.error("Chỉ Quản trị viên mới có quyền chỉnh sửa Khung chương trình");
       return;
     }
 
@@ -160,11 +160,13 @@ export default function Permissions() {
   };
 
   // 4. Xóa Vai trò
-  const handleDeleteRole = async () => {
+  const handleConfirmDeleteRole = async () => {
+    if (!selectedRole) return;
     if (selectedRole.isSystem || selectedRole.name?.toLowerCase() === 'admin') {
-      return toast.error("Không thể xóa vai trò hệ thống!");
+      toast.error("Không thể xóa vai trò hệ thống!");
+      setIsDeleteConfirmOpen(false);
+      return;
     }
-    if (!window.confirm(`Bạn có chắc chắn muốn xóa vai trò "${selectedRole.name}"?`)) return;
 
     try {
       const res = await apiClient.delete(`/roles/${selectedRole._id}`);
@@ -175,26 +177,34 @@ export default function Permissions() {
       }
     } catch (error) {
       toast.error("Lỗi khi xóa vai trò");
+    } finally {
+      setIsDeleteConfirmOpen(false);
     }
   };
 
   // 5. Thêm vai trò mới
-  const handleAddRole = async () => {
-    const name = prompt("Nhập tên vai trò mới:");
-    if (!name) return;
+  const handleSubmitNewRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newRoleName.trim()) return;
 
     try {
+      setAddingRole(true);
       const res = await apiClient.post('/roles', {
-        name,
+        name: newRoleName.trim(),
         permissions: [],
-        description: "Vai trò mới được tạo"
+        description: newRoleDesc.trim() || "Vai trò mới được tạo"
       });
       if (res.data.success) {
         toast.success("Đã thêm vai trò mới");
+        setIsAddRoleModalOpen(false);
+        setNewRoleName('');
+        setNewRoleDesc('');
         fetchRoles();
       }
     } catch (error) {
       toast.error("Vai trò đã tồn tại hoặc lỗi server");
+    } finally {
+      setAddingRole(false);
     }
   };
 
@@ -206,59 +216,43 @@ export default function Permissions() {
     }
   };
 
-  const itemVariants = {
-    hidden: { opacity: 0, y: 16 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] } }
-  };
-
   return (
     <motion.div
       variants={containerVariants}
       initial="hidden"
       animate="show"
-      className="space-y-6 max-w-7xl mx-auto pb-16 font-sans select-none"
+      className="space-y-6 max-w-7xl mx-auto pb-16 font-sans"
     >
       {/* ─── 1. BENTO HERO HEADER STAGE ─── */}
-      <motion.div
-        variants={itemVariants}
-        className="eg-hero-card p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6"
-      >
-        <div className="space-y-2 max-w-2xl">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full eg-glass-pill shadow-xs">
-            <ShieldCheck className="w-3.5 h-3.5 text-[var(--color-azure)]" />
-            <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[var(--color-azure)]">
-              Bảo Mật Zero-Trust & RBAC
-            </span>
-          </div>
-          <h1 className="text-2xl sm:text-4xl font-black text-slate-900 dark:text-white tracking-tight">
-            Phân Quyền & <span className="eg-text-gradient">Đặc Quyền Hệ Thống</span>
-          </h1>
-          <p className="text-slate-600 dark:text-slate-300 text-xs sm:text-sm font-medium leading-relaxed">
-            Cấu hình nhóm vai trò (Roles) và ma trận đặc quyền (Permissions) truy cập chức năng điều hành, coi thi và khảo thí.
-          </p>
-        </div>
-
-        <button 
-          onClick={handleAddRole}
-          className="eg-btn-gradient px-5 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md shrink-0"
-        >
-          <Plus className="w-4 h-4 stroke-[3]" />
-          <span>Tạo vai trò mới</span>
-        </button>
-      </motion.div>
+      <AceternityPageBanner
+        title="Phân quyền"
+        description="Thiết lập vai trò và quyền truy cập từng chức năng."
+        icon={<ShieldCheck className="w-3.5 h-3.5 text-[var(--color-azure)]" />}
+        actions={
+          <button
+            type="button"
+            onClick={() => setIsAddRoleModalOpen(true)}
+            className="eg-btn-gradient px-5 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md"
+          >
+            <Plus className="w-4 h-4 stroke-[3]" />
+            <span>Tạo vai trò mới</span>
+          </button>
+        }
+      />
 
       {/* ─── 2. MAIN CONTAINER ─── */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* LEFT COLUMN: ROLES LIST */}
         <div className="lg:col-span-4 space-y-4">
-          <div className="relative">
+          <div className="relative rounded-full">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input
               type="text"
+              aria-label="Tìm nhanh vai trò"
               placeholder="Tìm nhanh vai trò..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full bg-white/95 dark:bg-[#0B0C1E]/80 backdrop-blur-2xl pr-4 py-2.5 rounded-full border border-slate-200/80 dark:border-white/10 shadow-sm text-xs font-bold text-slate-900 dark:text-white outline-none placeholder:text-slate-400 focus:border-[var(--color-azure)] transition-all"
+              className="w-full bg-white/95 dark:bg-[var(--color-paper-2)] pr-4 py-2.5 rounded-full border border-slate-200/80 dark:border-white/10 shadow-sm text-base sm:text-xs font-bold text-slate-900 dark:text-white outline-none placeholder:text-slate-400 focus:border-[var(--color-azure)] transition-all"
               style={{ paddingLeft: '2.6rem' }}
             />
           </div>
@@ -267,7 +261,7 @@ export default function Permissions() {
             {loading && roles.length === 0 ? (
               <div className="eg-cyber-card p-12 text-center flex flex-col items-center justify-center">
                 <Loader2 className="animate-spin text-[var(--color-azure)] w-8 h-8" />
-                <span className="text-slate-400 text-xs mt-3 font-medium">Đang tải danh sách vai trò...</span>
+                <span className="text-slate-500 dark:text-slate-400 text-xs mt-3 font-medium">Đang tải danh sách vai trò...</span>
               </div>
             ) : (
               roles.filter(r => r.name.toLowerCase().includes(searchTerm.toLowerCase())).map((role) => {
@@ -275,12 +269,14 @@ export default function Permissions() {
                 return (
                   <button
                     key={role._id}
+                    type="button"
+                    aria-pressed={isActive}
                     onClick={() => setSelectedRole(role)}
                     className={cn(
-                      "w-full text-left p-4 rounded-3xl border transition-all duration-300 group relative flex flex-col cursor-pointer",
+                      "w-full text-left p-4 rounded-2xl border transition-all duration-300 group relative flex flex-col cursor-pointer",
                       isActive
                         ? 'bg-[var(--color-electric)]/15 border-[var(--color-azure)]/60 shadow-lg ring-1 ring-[var(--color-azure)]/40'
-                        : 'bg-white/90 dark:bg-[#0B0C1E]/80 border-slate-200/80 dark:border-white/10 hover:border-[var(--color-azure)]/50 hover:bg-slate-50 dark:hover:bg-white/5'
+                        : 'bg-white/95 dark:bg-[var(--color-paper-2)] border-slate-200/80 dark:border-white/10 hover:border-[var(--color-azure)]/50 hover:bg-slate-50 dark:hover:bg-white/5'
                     )}
                   >
                     <div className="flex items-center justify-between gap-3 w-full mb-2">
@@ -291,9 +287,9 @@ export default function Permissions() {
                         <ShieldCheck className="w-5 h-5 shrink-0" />
                       </div>
                       <span className={cn(
-                        "inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border transition-colors shrink-0",
-                        isActive 
-                          ? "eg-glass-pill font-bold shadow-xs" 
+                        "inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border transition-colors shrink-0 tabular-nums",
+                        isActive
+                          ? "eg-glass-pill font-bold shadow-xs"
                           : "bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-white/10"
                       )}>
                         <Users className="w-3.5 h-3.5 shrink-0 text-current" />
@@ -304,10 +300,6 @@ export default function Permissions() {
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2 leading-relaxed font-medium">
                       {role.description || "Chưa có mô tả chi tiết cho vai trò này."}
                     </p>
-                    
-                    {isActive && (
-                      <div className="absolute left-0 top-3 bottom-3 w-1.5 bg-[#1951fc] rounded-r-full" />
-                    )}
                   </button>
                 );
               })
@@ -322,23 +314,24 @@ export default function Permissions() {
               {/* SELECTED ROLE BANNER */}
               <div className="p-6 border-b border-slate-200/70 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <div className="p-3 bg-gradient-to-tr from-[#0b2cb1] to-[#1951fc] text-white rounded-2xl shadow-sm">
+                  <div className="p-3 bg-gradient-to-tr from-[var(--color-royal)] to-[var(--color-electric)] text-white rounded-2xl shadow-sm">
                     <UserCog className="w-5 h-5" />
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
                       <h2 className="font-black text-slate-900 dark:text-white text-lg">{selectedRole.name}</h2>
                       {selectedRole.isSystem ? (
-                        <span className="text-[10px] font-bold bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-white/10 px-2.5 py-0.5 rounded-full">Hệ Thống</span>
+                        <span className="text-[11px] font-bold bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-white/10 px-2.5 py-0.5 rounded-full">Hệ Thống</span>
                       ) : (
-                        <span className="text-[10px] font-bold bg-blue-500/10 text-blue-700 dark:text-[#cbe9fd] border border-blue-500/20 px-2.5 py-0.5 rounded-full">Tự Định Nghĩa</span>
+                        <span className="text-[11px] font-bold bg-blue-500/10 text-blue-700 dark:text-sky-200 border border-blue-500/20 px-2.5 py-0.5 rounded-full">Tự Định Nghĩa</span>
                       )}
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-medium uppercase tracking-wider">Cấu hình phân quyền hệ thống</p>
                   </div>
                 </div>
                 <div className="flex gap-2">
-                  <button 
+                  <button
+                    type="button"
                     onClick={handleSave}
                     disabled={saving}
                     className="eg-btn-gradient px-5 py-2.5 text-xs font-bold uppercase tracking-wider flex items-center gap-2 cursor-pointer shadow-md active:scale-95 disabled:opacity-50"
@@ -357,9 +350,9 @@ export default function Permissions() {
                       <ShieldCheck className="w-10 h-10" />
                     </div>
                     <div className="space-y-2">
-                      <h3 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">Quyền Hạn Tối Cao (ALL)</h3>
+                      <h3 className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">Toàn quyền hệ thống</h3>
                       <p className="text-slate-600 dark:text-slate-300 text-sm max-w-md mx-auto leading-relaxed">
-                        Vai trò <b className="text-slate-900 dark:text-white">{selectedRole.name}</b> đã được thiết lập quyền quản trị hệ thống đầy đủ. 
+                        Vai trò <b className="text-slate-900 dark:text-white">{selectedRole.name}</b> đã được thiết lập quyền quản trị hệ thống đầy đủ.
                         Không cần cấu hình thủ công vì vai trò này tự động sở hữu mọi đặc quyền.
                       </p>
                     </div>
@@ -375,12 +368,12 @@ export default function Permissions() {
                             <div className="h-3.5 w-1 bg-teal-500 rounded-full" />
                             <h3 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">{group.title}</h3>
                           </div>
-                          
+
                           <button
                             type="button"
                             onClick={() => handleToggleGroupPermissions(group.permissions.map(p => p.id), !allSelected)}
                             className={cn(
-                              "text-[10px] font-bold px-2.5 py-1 rounded-lg border transition-all cursor-pointer active:scale-95",
+                              "text-[11px] font-bold px-2.5 py-1 rounded-lg border transition-all cursor-pointer active:scale-95",
                               allSelected
                                 ? "bg-rose-50/50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-100/50"
                                 : "bg-teal-50/50 dark:bg-teal-950/30 border-teal-200 dark:border-teal-900/50 text-teal-700 dark:text-teal-300 hover:bg-teal-100/50"
@@ -395,50 +388,53 @@ export default function Permissions() {
                           {group.permissions.map((perm) => {
                             const isChecked = selectedRole.permissions.includes(perm.id);
                             return (
-                              <div
+                              <button
                                 key={perm.id}
+                                type="button"
+                                role="checkbox"
+                                aria-checked={isChecked}
                                 onClick={() => handleTogglePermission(perm.id)}
                                 className={cn(
-                                  "flex items-center justify-between p-4 rounded-xl border cursor-pointer transition-all duration-200 group select-none",
-                                  isChecked 
-                                    ? 'bg-teal-50/30 dark:bg-teal-950/30 border-teal-500 shadow-sm ring-1 ring-teal-500/10' 
-                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-350 dark:hover:border-slate-700 hover:bg-slate-50/55 dark:hover:bg-slate-800/40'
+                                  "w-full text-left flex items-center justify-between p-4 rounded-xl border cursor-pointer transition-all duration-200 group focus-visible:outline-2 focus-visible:outline-[var(--color-focus)]",
+                                  isChecked
+                                    ? 'bg-teal-50/30 dark:bg-teal-950/30 border-teal-500 shadow-sm ring-1 ring-teal-500/10'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/55 dark:hover:bg-slate-800/40'
                                 )}
                               >
-                                <div className="flex items-center gap-3.5 flex-1 min-w-0">
+                                <span className="flex items-center gap-3.5 flex-1 min-w-0">
                                   {/* Custom Checkbox */}
-                                  <div className={cn(
+                                  <span className={cn(
                                     "w-5 h-5 rounded-md border flex items-center justify-center transition-all shrink-0",
-                                    isChecked 
-                                      ? "bg-teal-600 border-teal-600 text-white shadow-sm scale-105" 
+                                    isChecked
+                                      ? "bg-teal-600 border-teal-600 text-white shadow-sm scale-105"
                                       : "bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 group-hover:border-teal-400"
                                   )}>
                                     {isChecked && <Check className="w-3.5 h-3.5 stroke-[3.5]" />}
-                                  </div>
-                                  
+                                  </span>
+
                                   {/* Title & ID */}
-                                  <div className="flex flex-col min-w-0">
+                                  <span className="flex flex-col min-w-0">
                                     <span className={cn(
                                       "text-sm font-semibold transition-colors truncate",
                                       isChecked ? 'text-teal-950 dark:text-teal-200 font-bold' : 'text-slate-700 dark:text-slate-200'
                                     )}>
                                       {perm.name}
                                     </span>
-                                    <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 font-medium block mt-0.5">
+                                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 font-medium block mt-0.5">
                                       {perm.id}
                                     </span>
-                                  </div>
-                                </div>
+                                  </span>
+                                </span>
 
-                                <div className="flex items-center gap-2 shrink-0 ml-2">
+                                <span className="flex items-center gap-2 shrink-0 ml-2">
                                   {perm.id === PERMISSIONS?.SYLLABUS?.MANAGE && (
-                                    <span className="text-[9px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-250/80 dark:border-amber-900/50 px-1.5 py-0.5 rounded uppercase tracking-wider scale-90">
+                                    <span className="text-[11px] font-bold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/50 px-1.5 py-0.5 rounded uppercase tracking-wider scale-90">
                                       Chỉ Admin
                                     </span>
                                   )}
-                                  <Info className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-slate-400 transition-colors" />
-                                </div>
-                              </div>
+                                  <Info className="w-4 h-4 text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300 transition-colors" />
+                                </span>
+                              </button>
                             );
                           })}
                         </div>
@@ -450,7 +446,7 @@ export default function Permissions() {
                 {/* DANGER ZONE */}
                 {(!selectedRole.isSystem && selectedRole.name?.toLowerCase() !== 'admin') && (
                   <div className="pt-6 border-t border-slate-200 dark:border-slate-800 mt-8">
-                    <div className="p-5 bg-rose-50/30 dark:bg-rose-950/20 border border-rose-150 dark:border-rose-900/40 rounded-2xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                    <div className="p-5 bg-rose-50/30 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40 rounded-2xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
                       <div className="flex gap-3">
                         <div className="p-2.5 bg-rose-100 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 rounded-xl shrink-0 mt-0.5 md:mt-0">
                           <ShieldAlert className="w-5 h-5" />
@@ -460,8 +456,9 @@ export default function Permissions() {
                           <p className="text-xs text-rose-600 dark:text-rose-400 font-medium mt-1">Lưu ý: Hành động này không thể hoàn tác. Tất cả nhân sự thuộc nhóm này sẽ bị thu hồi quyền truy cập tương ứng.</p>
                         </div>
                       </div>
-                      <button 
-                        onClick={handleDeleteRole}
+                      <button
+                        type="button"
+                        onClick={() => setIsDeleteConfirmOpen(true)}
                         className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs rounded-xl hover:shadow-md transition-all active:scale-[0.98] uppercase tracking-widest cursor-pointer whitespace-nowrap"
                       >
                         Xóa vĩnh viễn
@@ -472,18 +469,83 @@ export default function Permissions() {
               </div>
             </div>
           ) : (
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-24 text-center flex flex-col items-center justify-center space-y-4">
-               <div className="w-16 h-16 bg-slate-50 dark:bg-slate-800 text-slate-300 dark:text-slate-600 rounded-full flex items-center justify-center border border-slate-200/50 dark:border-slate-700">
-                 <Shield className="w-8 h-8 opacity-40" />
-               </div>
-               <div>
-                 <p className="font-bold text-sm text-slate-800 dark:text-white">Không có vai trò nào được chọn</p>
-                 <p className="text-xs text-slate-400 dark:text-slate-500 mt-1 max-w-xs leading-relaxed">Vui lòng bấm chọn một vai trò ở danh sách bên trái để bắt đầu thiết lập quyền truy cập.</p>
-               </div>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-24 text-center flex flex-col items-center justify-center space-y-4">
+              <div className="w-16 h-16 bg-slate-50 dark:bg-slate-800 text-slate-300 dark:text-slate-600 rounded-full flex items-center justify-center border border-slate-200/50 dark:border-slate-700">
+                <Shield className="w-8 h-8 opacity-40" />
+              </div>
+              <div>
+                <p className="font-bold text-sm text-slate-800 dark:text-white">Không có vai trò nào được chọn</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs leading-relaxed">Vui lòng bấm chọn một vai trò ở danh sách bên trái để bắt đầu thiết lập quyền truy cập.</p>
+              </div>
             </div>
           )}
         </div>
       </div>
+
+      {/* Modal tạo vai trò mới */}
+      <Modal
+        isOpen={isAddRoleModalOpen}
+        onClose={() => setIsAddRoleModalOpen(false)}
+        title="Tạo vai trò mới"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleSubmitNewRole} className="space-y-4">
+          <div className="space-y-1.5">
+            <label htmlFor="new-role-name" className="text-xs font-bold text-[var(--color-ink)] block">
+              Tên vai trò <span className="text-rose-500">*</span>
+            </label>
+            <input
+              id="new-role-name"
+              type="text"
+              required
+              value={newRoleName}
+              onChange={(e) => setNewRoleName(e.target.value)}
+              placeholder="Ví dụ: giám_thị, trợ_giảng..."
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-semibold focus:outline-none focus:border-[var(--color-azure)]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="new-role-desc" className="text-xs font-bold text-[var(--color-ink)] block">
+              Mô tả vai trò
+            </label>
+            <input
+              id="new-role-desc"
+              type="text"
+              value={newRoleDesc}
+              onChange={(e) => setNewRoleDesc(e.target.value)}
+              placeholder="Mô tả phạm vi nhiệm vụ..."
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-medium focus:outline-none focus:border-[var(--color-azure)]"
+            />
+          </div>
+          <div className="flex gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setIsAddRoleModalOpen(false)}
+              className="flex-1 py-2.5 rounded-xl border border-[var(--color-rule)] text-[var(--color-ink-2)] text-xs font-bold hover:bg-[var(--color-paper-2)] transition cursor-pointer"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              disabled={addingRole}
+              className="flex-1 py-2.5 rounded-xl eg-btn-gradient text-white text-xs font-bold shadow-md cursor-pointer disabled:opacity-50"
+            >
+              {addingRole ? 'Đang tạo...' : 'Tạo vai trò'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        isOpen={isDeleteConfirmOpen}
+        onClose={() => setIsDeleteConfirmOpen(false)}
+        onConfirm={handleConfirmDeleteRole}
+        variant="danger"
+        title="Xác nhận xóa vai trò"
+        description={`Bạn có chắc chắn muốn xóa vai trò "${selectedRole?.name || ''}"? Tất cả nhân sự thuộc nhóm này sẽ bị thu hồi quyền truy cập tương ứng.`}
+        confirmLabel="Xóa vai trò"
+        cancelLabel="Hủy"
+      />
     </motion.div>
   );
 }

@@ -15,16 +15,12 @@ import {
   Search,
   Sliders,
   ChevronRight,
-  Maximize2,
   CheckCircle2,
-  XCircle,
   Loader2,
   Volume2,
   VolumeX,
-  Activity,
   Filter,
   BarChart3,
-  ExternalLink,
   Wifi,
   WifiOff,
   Lock,
@@ -33,16 +29,18 @@ import {
   Building2,
   LayoutGrid,
   Video,
-  Radio,
-  User,
-  Sparkles,
   Award
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { io, Socket } from 'socket.io-client';
 import { apiClient } from '../../api/apiClient';
+import { useAuthStore } from '../../store/useAuthStore';
 import { RoomLayoutConfigModal } from '../../components/RoomLayoutConfigModal';
 import { ExamRoom3D } from '../../components/ExamRoom3D';
+import { CctvMultiCamWall, CctvAlertItem } from '../../components/CctvMultiCamWall';
+import { Tabs as AceternityTabs } from '../../components/ui/tabs';
+import { Modal } from '../../components/Modal';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface StudentSeat {
   _id: string;
@@ -51,13 +49,21 @@ interface StudentSeat {
   seatRow: number;
   seatCol: number;
   seatPin: string;
-  status: 'ASSIGNED' | 'CHECKED_IN' | 'IN_EXAM' | 'SUBMITTED' | 'SUSPENDED' | 'ABSENT';
+  status: 'ASSIGNED' | 'CHECKED_IN' | 'IN_EXAM' | 'SUSPICIOUS' | 'SUBMITTED' | 'COMPLETED' | 'SUSPENDED' | 'ABSENT';
   trustScore: number;
   extraTimeMinutes: number;
   proctorOverrideUntil?: string;
   isLateUnlocked?: boolean;
   lateUnlockedAt?: string;
   lateUnlockReason?: string;
+  isCheckInLocked?: boolean;
+  checkInAttemptCount?: number;
+  biometricMonitorMode?: 'KYC_1_TO_1' | 'SESSION_ANCHOR_1_TO_1' | 'POSE_AND_BROWSER_ONLY' | 'MANUAL_PROCTOR_ONLY';
+  forceCheckIn?: {
+    isForced?: boolean;
+    reason?: string;
+    reasonCategory?: string;
+  };
   isOnline?: boolean;
   currentQuestion?: number;
   student: {
@@ -79,6 +85,11 @@ interface ViolationLog {
   isDismissed: boolean;
   dismissReason?: string;
   snapshotUrl?: string;
+  metadata?: {
+    contextHint?: string;
+    recentPeerSubmits?: number;
+    [key: string]: any;
+  };
   createdAt: string;
   examStudent?: {
     _id?: string;
@@ -127,13 +138,53 @@ export default function LiveProctor() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [socketConnected, setSocketConnected] = useState(false);
   const [isRoomConfigOpen, setIsRoomConfigOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'MATRIX' | 'OVERLAY' | '3D'>('3D');
+  const [viewMode, setViewMode] = useState<'MATRIX' | 'OVERLAY' | '3D' | 'CCTV'>('3D');
 
   // Modal actions
   const [warningMsg, setWarningMsg] = useState('Yêu cầu tập trung làm bài, nhìn thẳng vào màn hình.');
   const [lateReason, setLateReason] = useState('Được sự đồng ý đặc cách của Hội đồng / Trưởng điểm thi');
   const [lateExtraMinutes, setLateExtraMinutes] = useState(0);
   const [actionLoading, setActionLoading] = useState(false);
+  const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
+  const [showEndSessionConfirm, setShowEndSessionConfirm] = useState(false);
+  const [snapshotLoadError, setSnapshotLoadError] = useState(false);
+
+  useEffect(() => {
+    setSnapshotLoadError(false);
+  }, [selectedSnapshot]);
+
+  // Force Check-in đặc cách & Cấu hình công cụ AI trực tiếp trong ca thi
+  const [showProctorConfigModal, setShowProctorConfigModal] = useState(false);
+  const [proctorConfigDraft, setProctorConfigDraft] = useState<Record<string, any>>({
+    enableFaceCheckIn: true,
+    enableContinuousFaceVerify: true,
+    enableHeadPoseTracking: true,
+    enableFaceOcclusionCheck: true,
+    enableEyeGazeTracking: true,
+    enableLivenessCheck: true,
+    enableMultipleFacesFilter: true,
+    enableStaffWhitelist: true,
+    enableCctvSurveillance: true,
+    enableYoloForWebcam: false,
+    enableAntiCheatBrowser: true,
+    allowInternalCopyPaste: true,
+    enableWindowBlurCheck: true,
+    enableEarlyEntryLimit: true,
+    earlyCheckInMinutes: 30,
+    enableLateLock15m: true,
+    lateLockMinutes: 15,
+    webcamCaptureFps: 15,
+    proctorLiveFeedFps: 2,
+    cctvAiTargetFps: 3,
+  });
+  const [aiHealth, setAiHealth] = useState<{
+    faceAiHealthy: boolean | null;
+    survHealthy: boolean | null;
+    engineName: string;
+  }>({ faceAiHealthy: null, survHealthy: null, engineName: 'ONNX AI' });
+  const [forceCategory, setForceCategory] = useState<'NO_KYC' | 'CAMERA_ERROR' | 'LIGHTING_FAIL' | 'TWIN_AMBIGUITY' | 'MEDICAL_BANDAGE' | 'OTHER'>('NO_KYC');
+  const [forceMonitorMode, setForceMonitorMode] = useState<'SESSION_ANCHOR_1_TO_1' | 'POSE_AND_BROWSER_ONLY' | 'MANUAL_PROCTOR_ONLY'>('SESSION_ANCHOR_1_TO_1');
+  const [forceReason, setForceReason] = useState('Giám thị xác nhận danh tính trực tiếp tại điểm thi');
 
   const socketRef = useRef<Socket | null>(null);
 
@@ -141,9 +192,16 @@ export default function LiveProctor() {
   const [allSessions, setAllSessions] = useState<any[]>([]);
   const [showMultiRoomOverview, setShowMultiRoomOverview] = useState(false);
 
-  // Giám sát Thể chất & CCTV Realtime (MediaPipe & OpenCV Flask Microservice)
+  // Giám sát Thể chất, CCTV Multi-Cam & Webcam Thí sinh Realtime (ONNX CPU + Socket.IO)
   const [postureAlerts, setPostureAlerts] = useState<Record<string, { event: string; severity: string; time: number }>>({});
-  const [cctvAlerts, setCctvAlerts] = useState<Array<{ roomId: string; eventType: string; time: string }>>([]);
+  const [cctvAlerts, setCctvAlerts] = useState<CctvAlertItem[]>([]);
+  const [liveStudentFrame, setLiveStudentFrame] = useState<{
+    examStudentId: string;
+    frameBase64: string;
+    pose?: any;
+    timestamp: number;
+  } | null>(null);
+  const [savingManualSnap, setSavingManualSnap] = useState(false);
 
   const fetchAllSessions = async () => {
     try {
@@ -165,7 +223,11 @@ export default function LiveProctor() {
       ]);
 
       if (roomRes.data && roomRes.data.success) {
-        setSession(roomRes.data.data.session);
+        const sObj = roomRes.data.data.session;
+        setSession(sObj);
+        if (sObj?.proctorConfig) {
+          setProctorConfigDraft(prev => ({ ...prev, ...sObj.proctorConfig }));
+        }
         const rData = roomRes.data.data.room;
         setRoom(rData);
         if (rData?.roomPhoto && rData?.layoutConfig?.viewMode === 'OVERLAY') {
@@ -185,14 +247,35 @@ export default function LiveProctor() {
     }
   };
 
-  // Socket.IO Realtime Connection
+  // Socket.IO Realtime Connection + Live AI Telemetry Health Polling
   useEffect(() => {
     fetchRoomState();
     fetchAllSessions();
 
+    const fetchAiHealth = () => {
+      apiClient
+        .get('/api/proctor/system-health')
+        .then((res) => {
+          const svc = res.data?.services;
+          if (svc) {
+            setAiHealth({
+              faceAiHealthy: Boolean(svc.faceAi?.healthy),
+              survHealthy: Boolean(svc.surveillance?.healthy),
+              engineName: svc.surveillance?.engine || 'YOLO11 ONNX',
+            });
+          }
+        })
+        .catch(() => {});
+    };
+    fetchAiHealth();
+    const healthTimer = setInterval(fetchAiHealth, 25000);
+
     const socketUrl = window.location.origin;
+    const token = useAuthStore.getState().accessToken;
     const socket = io(socketUrl, {
       transports: ['websocket', 'polling'],
+      withCredentials: true,
+      auth: token ? { token } : undefined,
       reconnectionAttempts: 10,
       reconnectionDelay: 1500
     });
@@ -252,11 +335,11 @@ export default function LiveProctor() {
       if (!violationData.isProctorPresence) {
         const sev = violationData.severity || 'LOW';
         if (sev === 'CRITICAL') {
-          toast.error(`🚨 BÀN R${violationData.seatRow}-C${violationData.seatCol} (${violationData.candidateCode}): VI PHẠM ĐẶC BIỆT NGHIÊM TRỌNG: ${violationData.type}!`, { duration: 6000 });
+          toast.error(`Bàn R${violationData.seatRow}-C${violationData.seatCol} (${violationData.candidateCode}): Vi phạm nghiêm trọng (${violationData.type})`, { duration: 6000 });
         } else if (sev === 'HIGH') {
-          toast.error(`⚠️ Bàn R${violationData.seatRow}-C${violationData.seatCol}: Cảnh báo ${violationData.type} (-${violationData.penalty}đ)`, { duration: 4000 });
+          toast.error(`Bàn R${violationData.seatRow}-C${violationData.seatCol}: Cảnh báo ${violationData.type} (-${violationData.penalty}đ)`, { duration: 4000 });
         } else {
-          toast(`⚠️ Bàn R${violationData.seatRow}-C${violationData.seatCol}: ${violationData.type}`, { icon: '⚠️' });
+          toast(`Bàn R${violationData.seatRow}-C${violationData.seatCol}: ${violationData.type}`);
         }
       }
     });
@@ -290,16 +373,26 @@ export default function LiveProctor() {
       toast.success(`Đã tạm dừng giám sát AI cho bàn R${overrideData.seatRow}-C${overrideData.seatCol}`);
     });
 
-    // 4. Sinh viên online / offline
+    // 4. Sinh viên online / offline (khớp cả examStudentId lẫn student._id)
     socket.on('student:online', (data: any) => {
       setStudents(prev =>
-        prev.map(s => (s.candidateCode === data.candidateCode ? { ...s, isOnline: true } : s))
+        prev.map(s =>
+          (s._id === data.examStudentId ||
+          s.student?._id === data.studentId ||
+          s.candidateCode === data.candidateCode)
+            ? { ...s, isOnline: true }
+            : s
+        )
       );
     });
 
     socket.on('student:offline', (data: any) => {
       setStudents(prev =>
-        prev.map(s => (s._id === data.studentId ? { ...s, isOnline: false } : s))
+        prev.map(s =>
+          (s._id === data.examStudentId || s.student?._id === data.studentId || s._id === data.studentId)
+            ? { ...s, isOnline: false }
+            : s
+        )
       );
     });
 
@@ -334,13 +427,77 @@ export default function LiveProctor() {
       }
     });
 
-    // 7. Nhận cảnh báo từ Camera CCTV phòng thi
+    // 7. Nhận cảnh báo từ Camera CCTV phòng thi (ONNX CPU Multi-Cam)
     socket.on('proctor:cctv_alert', (data: any) => {
-      toast.error(`📷 CCTV Phòng ${data.roomId || 'Thi'}: ${data.eventType}`, { duration: 5000 });
+      const labelCam = data.cameraName || data.roomId || 'Phòng thi';
+      const seatHint = data.seatKey ? ` (Bàn ${data.seatKey})` : '';
+      toast.error(`${labelCam}${seatHint}: ${data.eventType}`, { duration: 4500 });
       setCctvAlerts(prev => [
-        { roomId: data.roomId || 'Phòng thi', eventType: data.eventType, time: new Date().toLocaleTimeString('vi-VN') },
-        ...prev.slice(0, 5)
+        {
+          roomId: data.roomId || 'Phòng thi',
+          cameraId: data.cameraId,
+          cameraName: data.cameraName,
+          seatKey: data.seatKey,
+          eventType: data.eventType,
+          severity: data.severity,
+          peopleCount: data.peopleCount,
+          detectedObjects: data.detectedObjects,
+          snapshotUrl: data.snapshotUrl,
+          time: new Date().toLocaleTimeString('vi-VN')
+        },
+        ...prev.slice(0, 19)
       ]);
+    });
+
+    // 8. Nhận khung hình webcam trực tiếp khi giám thị đang mở modal soi bàn thi
+    socket.on('proctor:student_live_frame', (data: any) => {
+      if (data?.examStudentId && data?.frameBase64) {
+        setLiveStudentFrame({
+          examStudentId: data.examStudentId,
+          frameBase64: data.frameBase64,
+          pose: data.pose || null,
+          timestamp: data.timestamp || Date.now()
+        });
+      }
+    });
+
+    // 9. Cảnh báo khóa Check-in 1:1 (sau N lần sai) & cảnh báo Song sinh 2 lớp
+    socket.on('proctor:checkin_locked', (data: any) => {
+      toast.error(`Bàn R${data.seatRow}-C${data.seatCol} (${data.candidateCode}) tạm khóa điểm danh sau ${data.attempts} lần sai.`, { duration: 7000 });
+      setStudents(prev =>
+        prev.map(s =>
+          String(s._id) === String(data.examStudentId)
+            ? { ...s, isCheckInLocked: true, checkInAttemptCount: data.attempts }
+            : s
+        )
+      );
+    });
+
+    socket.on('proctor:twin_alert', (data: any) => {
+      toast(`Bàn R${data.seatRow}-C${data.seatCol} (${data.studentName}): Phát hiện nghi vấn SONG SINH — cần Giám thị duyệt lớp 2!`, { duration: 8000 });
+    });
+
+    socket.on('proctor:force_checkin_approved', (data: any) => {
+      setStudents(prev =>
+        prev.map(s =>
+          String(s._id) === String(data.examStudentId)
+            ? {
+                ...s,
+                status: 'IN_EXAM',
+                isCheckInLocked: false,
+                biometricMonitorMode: data.biometricMonitorMode,
+                forceCheckIn: { isForced: true, reason: data.reason, reasonCategory: data.reasonCategory }
+              }
+            : s
+        )
+      );
+    });
+
+    socket.on('session:config_updated', (data: any) => {
+      if (data?.proctorConfig) {
+        setProctorConfigDraft(prev => ({ ...prev, ...data.proctorConfig }));
+        setSession((prev: any) => prev ? { ...prev, proctorConfig: data.proctorConfig } : prev);
+      }
     });
 
     // Polling dự phòng mỗi 15 giây (thay vì 5s)
@@ -348,9 +505,33 @@ export default function LiveProctor() {
 
     return () => {
       clearInterval(interval);
+      clearInterval(healthTimer);
       socket.disconnect();
     };
   }, [sessionId]);
+
+  // Yêu cầu trình duyệt thí sinh bật/tắt luồng webcam trực tiếp khi giám thị mở/đóng Modal
+  useEffect(() => {
+    const socket = socketRef.current;
+    const activeSessionId = session?._id || sessionId;
+    if (!socket || !activeSessionId || !selectedSeat) {
+      setLiveStudentFrame(null);
+      return;
+    }
+
+    setLiveStudentFrame(null);
+    const payload = {
+      sessionId: activeSessionId,
+      studentId: selectedSeat.student?._id,
+      examStudentId: selectedSeat._id
+    };
+    socket.emit('proctor:watch_student', payload);
+
+    return () => {
+      socket.emit('proctor:unwatch_student', payload);
+      setLiveStudentFrame(null);
+    };
+  }, [selectedSeat?._id, session?._id, sessionId]);
 
   // Hành động: Gửi cảnh báo
   const handleSendWarning = async () => {
@@ -437,10 +618,14 @@ export default function LiveProctor() {
     }
   };
 
-  // Hành động: Đình chỉ thi
-  const handleSuspend = async () => {
+  // Hành động: Mở hộp thoại xác nhận Đình chỉ thi
+  const handleSuspend = () => {
     if (!selectedSeat) return;
-    if (!window.confirm(`XÁC NHẬN ĐÌNH CHỈ THI THÍ SINH ${selectedSeat.candidateCode}? Bài thi sẽ bị khóa ngay lập tức.`)) return;
+    setShowSuspendConfirm(true);
+  };
+
+  const executeSuspend = async () => {
+    if (!selectedSeat) return;
     setActionLoading(true);
     try {
       const res = await apiClient.post('/api/proctor/suspend', {
@@ -449,6 +634,7 @@ export default function LiveProctor() {
       });
       if (res.data?.success) {
         toast.success(`Đã đình chỉ thi thí sinh ${selectedSeat.candidateCode}!`);
+        setShowSuspendConfirm(false);
         setSelectedSeat(null);
         fetchRoomState();
       }
@@ -479,14 +665,19 @@ export default function LiveProctor() {
   };
 
   // Hành động: Kết thúc ca thi & Đóng buồng thi
-  const handleEndSession = async () => {
+  const handleEndSession = () => {
     if (!session?._id) return;
-    if (!window.confirm(`XÁC NHẬN KẾT THÚC CA THI VÀ ĐÓNG BUỒNG THI?\n\n- Toàn bộ bài làm của thí sinh sẽ được tự động thu nhận.\n- Hệ thống tự động tính điểm trắc nghiệm.\n- Buồng thi sẽ được niêm phong để chuyển sang hội đồng rà soát & duyệt điểm.`)) return;
+    setShowEndSessionConfirm(true);
+  };
+
+  const executeEndSession = async () => {
+    if (!session?._id) return;
     setActionLoading(true);
     try {
       const res = await apiClient.post(`/api/exam/sessions/${session._id}/end-session`);
       if (res.data?.success) {
-        toast.success(res.data.message || 'Đã kết thúc ca thi và đóng buồng thi thành công!', { icon: '🏁' });
+        setShowEndSessionConfirm(false);
+        toast.success(res.data.message || 'Đã kết thúc ca thi và đóng buồng thi thành công!');
         fetchRoomState();
       }
     } catch (e: any) {
@@ -498,9 +689,9 @@ export default function LiveProctor() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white">
-        <Loader2 className="w-10 h-10 text-cyan-400 animate-spin mb-3" />
-        <p className="text-slate-400 font-medium">Đang kết nối phòng giám sát ExamGuard AI Socket.IO Live...</p>
+      <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)] flex flex-col items-center justify-center">
+        <Loader2 className="w-10 h-10 text-[var(--color-azure)] animate-spin mb-3" />
+        <p className="text-[var(--color-muted)] font-medium">Đang kết nối phòng giám sát trực tiếp...</p>
       </div>
     );
   }
@@ -529,129 +720,125 @@ export default function LiveProctor() {
   const getSeverityBadge = (sev?: string) => {
     switch (sev) {
       case 'CRITICAL':
-        return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30 animate-pulse">NGHIÊM TRỌNG</span>;
+        return <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-rose-500/15 text-rose-700 dark:text-rose-400 border border-rose-500/35">Nghiêm trọng</span>;
       case 'HIGH':
-        return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">CAO</span>;
+        return <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30">Cao</span>;
       case 'MEDIUM':
-        return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-yellow-500/20 text-yellow-300 border border-yellow-500/30">TRUNG BÌNH</span>;
+        return <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-yellow-500/20 text-yellow-300 border border-yellow-500/30">Trung bình</span>;
       default:
-        return <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">THẤP</span>;
+        return <span className="px-1.5 py-0.5 rounded text-[11px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">Thấp</span>;
     }
   };
 
   return (
-    <div className="space-y-6 font-sans select-none">
+    <div className="space-y-6 font-sans">
       <div className="space-y-5">
-        {/* ── 1. HEADER (CYBER-LUXURY GLASS) ── */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-white/10">
+        {/* ── 1. HEADER ── */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[var(--color-rule)]">
           <div>
-            <div className="flex items-center space-x-2 text-xs text-slate-400 mb-1">
-              <span className="hover:text-white cursor-pointer transition" onClick={() => navigate('/exam-sessions')}>Lịch Thi & Ca Thi</span>
-              <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-              <span className="text-[#3781fc] font-semibold">Giám Thị 3D Realtime</span>
+            <div className="flex items-center space-x-2 text-xs text-[var(--color-muted)] mb-1">
+              <button
+                type="button"
+                onClick={() => navigate('/exam-sessions')}
+                className="hover:text-[var(--color-ink)] cursor-pointer transition font-medium"
+              >
+                Lịch Thi & Ca Thi
+              </button>
+              <ChevronRight className="w-3.5 h-3.5 text-[var(--color-muted)]" />
+              <span className="text-[var(--color-royal)] dark:text-[var(--color-azure)] font-semibold">Giám Thị 3D Realtime</span>
             </div>
             <div className="flex items-center flex-wrap gap-3">
-              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight flex items-center space-x-3">
-                <span className="bg-gradient-to-r from-white via-[#cbe9fd] to-[#7c3aed] bg-clip-text text-transparent">
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight flex flex-wrap items-center gap-3 text-[var(--color-ink)]">
+                <span>
                   Phòng Giám Sát: {room?.name || 'Phòng Thi'}
                 </span>
-                <span className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-bold border flex items-center space-x-1.5 ${
-                  socketConnected
-                    ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                    : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                }`}>
-                  {socketConnected ? <Wifi className="w-3 h-3 text-emerald-400" /> : <WifiOff className="w-3 h-3 text-amber-400 animate-pulse" />}
-                  <span>{socketConnected ? 'SOCKET.IO LIVE' : 'KẾT NỐI LẠI...'}</span>
+                <span
+                  className={`inline-flex items-center space-x-1.5 rounded-full border px-2.5 py-0.5 text-xs font-mono font-bold bg-[var(--color-paper-2)] ${
+                    socketConnected
+                      ? 'border-emerald-300 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-400'
+                      : 'border-amber-300 dark:border-amber-700/60 text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {socketConnected ? (
+                    <Wifi className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <WifiOff className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                  )}
+                  <span>{socketConnected ? 'Trực tuyến' : 'Đang kết nối lại'}</span>
                 </span>
               </h1>
 
               {/* BỘ CHUYỂN PHÒNG THI NHANH */}
-              <div className="flex items-center space-x-1.5 bg-white/5 border border-white/10 rounded-full px-3 py-1">
-                <Building2 className="w-3.5 h-3.5 text-[#3781fc]" />
-                <span className="text-xs text-slate-400 font-semibold">Phòng:</span>
+              <div className="flex items-center space-x-1.5 bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-full px-3 py-1">
+                <Building2 className="w-3.5 h-3.5 text-[var(--color-royal)] dark:text-[var(--color-azure)]" />
+                <label htmlFor="live-proctor-room-select" className="text-xs text-[var(--color-muted)] font-semibold">
+                  Phòng:
+                </label>
                 <select
+                  id="live-proctor-room-select"
                   value={session?._id || ''}
                   onChange={e => {
                     if (e.target.value) navigate(`/live-proctor/${e.target.value}`);
                   }}
-                  className="bg-transparent text-xs text-white font-bold outline-none cursor-pointer pr-1"
+                  className="bg-transparent text-xs text-[var(--color-ink)] font-bold outline-none cursor-pointer pr-1"
                 >
                   {allSessions.map(s => (
-                    <option key={s._id} value={s._id} className="bg-[#0B0C1E] text-white">
-                      {s.room?.code || 'Phòng'} - {s.code} ({s.status === 'IN_PROGRESS' ? 'ĐANG THI' : 'LÊN LỊCH'})
+                    <option key={s._id} value={s._id} className="bg-[var(--color-paper-2)] text-[var(--color-ink)]">
+                      {s.room?.code || 'Phòng'} - {s.code} ({s.status === 'IN_PROGRESS' ? 'Đang thi' : 'Lên lịch'})
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            <p className="text-xs text-slate-400 mt-1">
-              Ca: <b className="text-white">{session?.title}</b> • Môn: <b className="text-[#cbe9fd]">{session?.subject?.name}</b> • Giám thị: <b className="text-slate-300">{session?.proctor1?.fullName || 'Hệ thống AI'}</b>
+            <p className="text-xs text-[var(--color-muted)] mt-1">
+              Ca: <b className="text-[var(--color-ink)]">{session?.title}</b> • Môn: <b className="text-[var(--color-royal)] dark:text-[var(--color-azure)]">{session?.subject?.name}</b> • Giám thị: <b className="text-[var(--color-ink-2)]">{session?.proctor1?.fullName || 'Hệ thống AI'}</b>
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {/* Chế độ xem 3D / 2D / Ảnh Thật */}
-            <div className="flex items-center p-1 bg-[#070814]/80 border border-white/10 rounded-full">
-              <button
-                type="button"
-                onClick={() => setViewMode('3D')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer ${
-                  viewMode === '3D'
-                    ? 'eg-glass-pill shadow-md'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>3D WebGL</span>
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-azure)] animate-ping" />
-              </button>
+            <AceternityTabs
+              showContent={false}
+              value={viewMode}
+              onValueChange={(val) => setViewMode(val as any)}
+              tabs={[
+                { title: 'Phòng 3D', value: '3D', icon: <Eye className="w-3.5 h-3.5" /> },
+                { title: 'Ma trận 2D', value: 'MATRIX', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+                { title: `Camera CCTV${cctvAlerts.length ? ` (${cctvAlerts.length})` : ''}`, value: 'CCTV', icon: <Video className="w-3.5 h-3.5" /> },
+                ...(room?.roomPhoto ? [{ title: 'Ảnh thực tế', value: 'OVERLAY', icon: <Camera className="w-3.5 h-3.5" /> }] : []),
+              ]}
+            />
 
-              <button
-                type="button"
-                onClick={() => setViewMode('MATRIX')}
-                className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all flex items-center space-x-1 cursor-pointer ${
-                  viewMode === 'MATRIX'
-                    ? 'eg-glass-pill shadow-md'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Ma Trận 2D</span>
-              </button>
-
-              {room?.roomPhoto && (
-                <button
-                  type="button"
-                  onClick={() => setViewMode('OVERLAY')}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all flex items-center space-x-1 cursor-pointer ${
-                    viewMode === 'OVERLAY'
-                      ? 'eg-glass-pill shadow-md'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>Phủ Ảnh Thật</span>
-                </button>
-              )}
-            </div>
-
-            {/* Cấu Hình Phòng Thi AI */}
+            {/* Cấu Hình Công Cụ AI & Phòng Thi */}
             <button
-              onClick={() => setIsRoomConfigOpen(true)}
-              className="px-3.5 py-2 rounded-full text-xs font-bold transition flex items-center space-x-1.5 border border-[#3781fc]/30 bg-white/5 hover:bg-[#1951fc]/20 text-[#cbe9fd] cursor-pointer"
+              type="button"
+              onClick={() => setShowProctorConfigModal(true)}
+              className="eg-glass-pill px-3 py-1.5 min-h-[34px] rounded-lg text-xs flex items-center space-x-1.5 cursor-pointer"
             >
-              <Sliders className="w-3.5 h-3.5 text-[#3781fc]" />
+              <Sliders className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+              <span>Công Cụ AI</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsRoomConfigOpen(true)}
+              className="eg-glass-pill px-3 py-1.5 min-h-[34px] rounded-lg text-xs flex items-center space-x-1.5 cursor-pointer"
+              title="Cấu hình số dãy, số cột, thêm bàn thi, tải ảnh phòng"
+            >
+              <Sliders className="w-3.5 h-3.5 text-[var(--color-electric)]" />
               <span>Sơ Đồ 3D</span>
             </button>
 
             {/* Toggle Tổng quan Đa Phòng */}
             <button
+              type="button"
+              aria-pressed={showMultiRoomOverview}
               onClick={() => setShowMultiRoomOverview(!showMultiRoomOverview)}
-              className={`px-3.5 py-2 rounded-full text-xs font-bold transition flex items-center space-x-1.5 border cursor-pointer ${
+              className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 border cursor-pointer ${
                 showMultiRoomOverview
-                  ? 'bg-[#1951fc] text-white border-[#3781fc]'
-                  : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                  ? 'bg-[var(--color-royal)] text-white border-[var(--color-royal)]'
+                  : 'bg-[var(--color-paper-2)] border-[var(--color-rule-strong)] text-[var(--color-ink)] hover:border-[var(--color-electric)]'
               }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
@@ -659,32 +846,37 @@ export default function LiveProctor() {
             </button>
 
             <button
+              type="button"
+              aria-pressed={soundEnabled}
+              aria-label={soundEnabled ? 'Tắt chuông cảnh báo' : 'Bật chuông cảnh báo'}
               onClick={() => setSoundEnabled(!soundEnabled)}
-              className="p-2 bg-white/5 border border-white/10 hover:bg-white/10 text-slate-300 rounded-full transition text-xs flex items-center space-x-1 cursor-pointer"
+              className="min-w-[34px] min-h-[34px] p-1.5 bg-[var(--color-paper-2)] border border-[var(--color-rule-strong)] hover:border-[var(--color-electric)] text-[var(--color-ink)] rounded-lg transition text-xs flex items-center justify-center cursor-pointer"
               title={soundEnabled ? 'Tắt chuông cảnh báo' : 'Bật chuông cảnh báo'}
             >
-              {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-emerald-400" /> : <VolumeX className="w-3.5 h-3.5 text-slate-500" />}
+              {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> : <VolumeX className="w-3.5 h-3.5 text-[var(--color-muted)]" />}
             </button>
 
             {session?.status === 'COMPLETED' ? (
-              <div className="px-3.5 py-2 bg-white/5 border border-white/10 text-slate-400 rounded-full text-xs font-semibold flex items-center space-x-1.5">
-                <Lock className="w-3.5 h-3.5 text-slate-500" />
+              <div className="px-3 py-1.5 min-h-[34px] bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-muted)] rounded-lg text-xs font-semibold flex items-center space-x-1.5">
+                <Lock className="w-3.5 h-3.5" />
                 <span>Đã Đóng</span>
               </div>
             ) : (
               <button
+                type="button"
                 onClick={handleEndSession}
                 disabled={actionLoading}
-                className="px-3.5 py-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 rounded-full text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                className="px-3 py-1.5 min-h-[34px] bg-rose-500/15 hover:bg-rose-500/25 text-rose-700 dark:text-rose-300 border border-rose-500/35 rounded-lg text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
               >
-                <Lock className="w-3.5 h-3.5 text-rose-400" />
+                <Lock className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
                 <span>Kết Thúc Ca</span>
               </button>
             )}
 
             <button
+              type="button"
               onClick={() => navigate(`/grading-review/${session?._id}`)}
-              className="px-4 py-2 eg-btn-gradient text-white rounded-full text-xs font-bold shadow-md hover:shadow-lg transition flex items-center space-x-1.5 cursor-pointer"
+              className="px-3.5 py-1.5 min-h-[34px] eg-btn-gradient rounded-lg text-xs flex items-center space-x-1.5 cursor-pointer"
             >
               <BarChart3 className="w-3.5 h-3.5" />
               <span>Duyệt Điểm</span>
@@ -692,112 +884,134 @@ export default function LiveProctor() {
           </div>
         </div>
 
-        {/* ── 2. BENTO BOX TELEMETRY MATRIX ── */}
+        {/* ── 2. TOP-RULED MONOGRAPH TELEMETRY STRIP ── */}
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
-          {/* Bento Card 1: Tổng bàn thi */}
-          <div className="relative overflow-hidden bg-white/90 dark:bg-[#0B0C1E]/80 backdrop-blur-2xl border border-slate-200 dark:border-white/10 hover:border-[var(--color-azure)]/50 rounded-3xl p-4 shadow-xl transition-all duration-200 group">
+          {/* Card 1: Tổng bàn thi */}
+          <div className="eg-cyber-card eg-folio-accent p-4">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Tổng bàn thi</span>
-              <div className="p-1.5 rounded-full bg-[var(--color-electric)]/15 text-[var(--color-azure)]">
-                <LayoutGrid className="w-3.5 h-3.5" />
-              </div>
+              <span className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wider">Tổng bàn thi</span>
+              <LayoutGrid className="w-4 h-4 text-[var(--color-electric)]" />
             </div>
-            <div className="text-2xl font-black font-mono text-slate-900 dark:text-white tracking-tight">{rows * cols} bàn</div>
-            <div className="flex items-center space-x-1.5 mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-              <span className="text-[var(--color-azure)] font-bold">{rows} dãy</span>
+            <div className="text-2xl font-bold font-mono tabular-nums text-[var(--color-ink)] tracking-tight">{rows * cols} bàn</div>
+            <div className="flex items-center space-x-1.5 mt-1.5 text-[11px] text-[var(--color-muted)] font-mono tabular-nums">
+              <span className="text-[var(--color-electric)] font-bold">{rows} dãy</span>
               <span>×</span>
-              <span className="text-[var(--color-azure)] font-bold">{cols} cột</span>
-              <span className="text-slate-300 dark:text-white/20">•</span>
+              <span className="text-[var(--color-electric)] font-bold">{cols} cột</span>
+              <span className="opacity-40">·</span>
               <span>{room?.code || 'LAB'}</span>
             </div>
           </div>
 
-          {/* Bento Card 2: Thí sinh làm bài */}
-          <div className="relative overflow-hidden bg-white/90 dark:bg-[#0B0C1E]/80 backdrop-blur-2xl border border-slate-200 dark:border-white/10 hover:border-emerald-500/50 rounded-3xl p-4 shadow-xl transition-all duration-200 group">
+          {/* Card 2: Thí sinh làm bài */}
+          <div className="eg-cyber-card eg-folio-emerald p-4">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Đang làm bài</span>
-              <div className="p-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                <Users className="w-3.5 h-3.5" />
-              </div>
+              <span className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wider">Đang làm bài</span>
+              <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             </div>
-            <div className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 tracking-tight flex items-center space-x-1.5">
+            <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 tracking-tight flex items-baseline">
               <span>{inExamCount}</span>
-              <span className="text-xs font-normal text-slate-500 dark:text-slate-400 font-sans">/ {students.length} SV</span>
+              <span className="text-xs font-normal text-[var(--color-muted)] font-sans ml-1.5">/ {students.length} SV</span>
             </div>
-            <div className="flex items-center space-x-1.5 mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span className="text-emerald-600 dark:text-emerald-400 font-medium">{students.length > 0 ? Math.round((inExamCount / students.length) * 100) : 0}% hiện diện</span>
+            <div className="mt-1.5">
+              <span className="eg-state-cell eg-state-cell--safe font-mono tabular-nums">
+                <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                {students.length > 0 ? Math.round((inExamCount / students.length) * 100) : 0}% hiện diện
+              </span>
             </div>
           </div>
 
-          {/* Bento Card 3: Cảnh báo vi phạm */}
-          <div className="relative overflow-hidden bg-white/90 dark:bg-[#0B0C1E]/80 backdrop-blur-2xl border border-slate-200 dark:border-white/10 hover:border-amber-500/50 rounded-3xl p-4 shadow-xl transition-all duration-200 group">
+          {/* Card 3: Cảnh báo vi phạm */}
+          <div className={`eg-cyber-card p-4 ${violationCount > 0 ? 'eg-folio-amber' : 'eg-folio-emerald'}`}>
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Cảnh báo vi phạm</span>
-              <div className={`p-1.5 rounded-full ${violationCount > 0 ? 'bg-amber-500/20 text-amber-500 animate-bounce' : 'bg-slate-100 dark:bg-white/5 text-slate-400'}`}>
-                <ShieldAlert className="w-3.5 h-3.5" />
-              </div>
+              <span className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wider">Cảnh báo vi phạm</span>
+              <ShieldAlert className={`w-4 h-4 ${violationCount > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-[var(--color-muted)]'}`} />
             </div>
-            <div className={`text-2xl font-black font-mono tracking-tight ${violationCount > 0 ? 'text-amber-500' : 'text-slate-700 dark:text-slate-300'}`}>
+            <div className={`text-2xl font-bold font-mono tabular-nums tracking-tight ${violationCount > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-[var(--color-ink)]'}`}>
               {violationCount} bàn
             </div>
-            <div className="flex items-center space-x-1.5 mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="mt-1.5">
               {violationCount > 0 ? (
-                <span className="text-amber-500 font-medium">⚠️ Cần quan sát</span>
+                <span className="eg-state-cell eg-state-cell--warn">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>Cần quan sát</span>
+                </span>
               ) : (
-                <span className="text-emerald-600 dark:text-emerald-400 font-medium">✓ An toàn tuyệt đối</span>
+                <span className="eg-state-cell eg-state-cell--safe">
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  <span>An toàn tuyệt đối</span>
+                </span>
               )}
             </div>
           </div>
 
-          {/* Bento Card 4: Điểm uy tín TB */}
-          <div className="relative overflow-hidden bg-white/90 dark:bg-[#0B0C1E]/80 backdrop-blur-2xl border border-slate-200 dark:border-white/10 hover:border-[var(--color-azure)]/50 rounded-3xl p-4 shadow-xl transition-all duration-200 group">
+          {/* Card 4: Điểm uy tín TB */}
+          <div className={`eg-cyber-card p-4 ${avgTrust >= 85 ? 'eg-folio-emerald' : avgTrust >= 70 ? 'eg-folio-amber' : 'eg-folio-danger'}`}>
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Điểm uy tín TB</span>
-              <div className="p-1.5 rounded-full bg-[var(--color-electric)]/15 text-[var(--color-azure)]">
-                <Award className="w-3.5 h-3.5" />
-              </div>
+              <span className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wider">Điểm uy tín TB</span>
+              <Award className="w-4 h-4 text-[var(--color-electric)]" />
             </div>
-            <div className={`text-2xl font-black font-mono tracking-tight ${avgTrust >= 85 ? 'text-emerald-600 dark:text-emerald-400' : avgTrust >= 70 ? 'text-amber-500' : 'text-rose-500'}`}>
-              {avgTrust}<span className="text-xs font-sans text-slate-500 dark:text-slate-400 font-normal"> / 100</span>
+            <div className={`text-2xl font-bold font-mono tabular-nums tracking-tight ${avgTrust >= 85 ? 'text-emerald-700 dark:text-emerald-400' : avgTrust >= 70 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-700 dark:text-rose-400'}`}>
+              {avgTrust}<span className="text-xs font-sans text-[var(--color-muted)] font-normal"> / 100</span>
             </div>
-            <div className="w-full h-1.5 bg-slate-200 dark:bg-white/10 rounded-full mt-2 overflow-hidden p-0.5">
+            <div className="w-full h-1.5 bg-[var(--color-paper-3)] rounded-full mt-2.5 overflow-hidden">
               <div
-                className={`h-full rounded-full transition-all duration-500 ${avgTrust >= 85 ? 'bg-gradient-to-r from-emerald-500 to-[#3781fc]' : avgTrust >= 70 ? 'bg-amber-500' : 'bg-rose-500'}`}
+                className={`h-full transition-all duration-500 ${avgTrust >= 85 ? 'bg-emerald-700 dark:bg-emerald-500' : avgTrust >= 70 ? 'bg-amber-600' : 'bg-rose-700'}`}
                 style={{ width: `${Math.min(100, Math.max(0, avgTrust))}%` }}
               />
             </div>
           </div>
 
-          {/* Bento Card 5: AI Engine Telemetry */}
-          <div className="relative overflow-hidden bg-white/90 dark:bg-[#0B0C1E]/80 backdrop-blur-2xl border border-slate-200 dark:border-white/10 hover:border-[#7c3aed]/50 rounded-3xl p-4 shadow-xl transition-all duration-200 group">
+          {/* Card 5: AI Engine Telemetry */}
+          <div className={`eg-cyber-card p-4 ${
+            aiHealth.faceAiHealthy && aiHealth.survHealthy
+              ? 'eg-folio-emerald'
+              : aiHealth.faceAiHealthy || aiHealth.survHealthy
+              ? 'eg-folio-amber'
+              : 'eg-folio-danger'
+          }`}>
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">ArcFace 3D Core</span>
-              <div className="p-1.5 rounded-full bg-[#7c3aed]/20 text-purple-600 dark:text-[#a855f7]">
-                <ShieldCheck className="w-3.5 h-3.5" />
-              </div>
+              <span className="text-[11px] font-semibold text-[var(--color-muted)] uppercase tracking-wider">Hệ thống AI</span>
+              <ShieldCheck className="w-4 h-4 text-[var(--color-electric)]" />
             </div>
-            <div className="text-2xl font-black font-mono text-purple-600 dark:text-[#a855f7] tracking-tight">100%</div>
-            <div className="flex items-center space-x-1.5 mt-1 text-[11px] text-[#cbe9fd] font-medium">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#a855f7] animate-pulse" />
-              <span>Zero-Trust Spoof Guard</span>
+            <div className={`text-lg leading-snug font-bold font-mono tabular-nums tracking-tight whitespace-nowrap ${
+              aiHealth.faceAiHealthy && aiHealth.survHealthy
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : aiHealth.faceAiHealthy || aiHealth.survHealthy
+                ? 'text-amber-700 dark:text-amber-400'
+                : 'text-rose-700 dark:text-rose-400'
+            }`}>
+              {aiHealth.faceAiHealthy === null
+                ? 'Đang kiểm tra…'
+                : aiHealth.faceAiHealthy && aiHealth.survHealthy
+                ? '2/2 Sẵn sàng'
+                : aiHealth.faceAiHealthy || aiHealth.survHealthy
+                ? '1/2 Hoạt động'
+                : 'Mất kết nối AI'}
+            </div>
+            <div className="flex items-center space-x-2 mt-2 text-[11px] text-[var(--color-ink-2)] font-medium">
+              <span className={`w-1.5 h-1.5 rounded-full ${aiHealth.faceAiHealthy ? 'bg-emerald-600' : 'bg-rose-600'}`} />
+              <span>Face AI</span>
+              <span className={`w-1.5 h-1.5 rounded-full ${aiHealth.survHealthy ? 'bg-emerald-600' : 'bg-rose-600'}`} />
+              <span>YOLO Behavior</span>
             </div>
           </div>
         </div>
 
         {/* Bộ lọc nhanh sơ đồ bàn */}
         <div className="flex items-center justify-between flex-wrap gap-2 pt-1 pb-1">
-          <div className="flex items-center space-x-2">
-            <Filter className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold uppercase">Lọc hiển thị:</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Filter className="w-3.5 h-3.5 text-[var(--color-muted)]" />
+            <span className="text-xs text-[var(--color-muted)] font-semibold uppercase">Lọc hiển thị:</span>
             {(['ALL', 'FLAGGED', 'IN_EXAM', 'SUSPENDED'] as const).map(mode => (
               <button
                 key={mode}
+                type="button"
+                aria-pressed={filterMode === mode}
                 onClick={() => setFilterMode(mode)}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 ${
+                className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 ${
                   filterMode === mode
-                    ? 'eg-btn-gradient text-white shadow-sm shadow-[var(--accent-glow)]'
-                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 border border-slate-200 dark:border-slate-800'
+                    ? 'eg-btn-gradient'
+                    : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
                 }`}
               >
                 <span>{mode === 'ALL' && 'Tất cả bàn'}</span>
@@ -808,19 +1022,18 @@ export default function LiveProctor() {
             ))}
           </div>
 
-          {/* Chú giải trạng thái màu sắc theo chuẩn UI/UX Pro Max */}
-          <div className="flex items-center space-x-3 text-xs text-slate-500 dark:text-slate-400">
-            <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shadow-xs shadow-emerald-500/50" /><span>Bình thường</span></span>
-            <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded-full bg-amber-500 shadow-xs shadow-amber-500/50" /><span>Cảnh báo</span></span>
-            <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-xs shadow-rose-500/50" /><span>Nghiêm trọng</span></span>
-            <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded-full bg-purple-500 shadow-xs shadow-purple-500/50" /><span>Giám thị tại bàn</span></span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--color-ink-2)]">
+            <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-emerald-600" /><span>Bình thường</span></span>
+            <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-amber-600" /><span>Cảnh báo</span></span>
+            <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-rose-700" /><span>Nghiêm trọng</span></span>
+            <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded-xs bg-teal-700" /><span>Giám thị tại bàn</span></span>
           </div>
         </div>
 
         {/* Layout: Sơ đồ phòng bên trái (75%) + Alert Feed bên phải (25%) */}
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-4 gap-5">
           {/* SƠ ĐỒ LƯỚI BÀN THI */}
-          <div className="lg:col-span-3 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-6 shadow-sm dark:shadow-xl space-y-4 relative overflow-hidden">
+          <div className="lg:col-span-3 eg-cyber-card p-5 space-y-3.5 relative overflow-hidden">
             {/* Lớp nền ảnh chụp phòng thi thực tế (khi bật chế độ OVERLAY) */}
             {room?.roomPhoto && viewMode === 'OVERLAY' && (
               <>
@@ -836,76 +1049,14 @@ export default function LiveProctor() {
               </>
             )}
 
-            <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800 gap-3">
-              <div className="flex items-center space-x-2">
-                <span className="text-sm font-bold text-slate-900 dark:text-white">SƠ ĐỒ BÀN THI THỰC TẾ (REALTIME DESK MATRIX)</span>
-                <span className="text-xs text-slate-500 dark:text-slate-400">(Nhấp vào bàn để điều khiển, bù giờ, gửi cảnh báo)</span>
+            <div className="relative z-10 flex flex-wrap items-center justify-between pb-2.5 border-b border-[var(--color-rule)] gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                <span className="text-sm font-bold text-[var(--color-ink)] whitespace-nowrap">Sơ đồ bàn thi trực tiếp</span>
+                <span className="text-xs text-[var(--color-muted)]">(Nhấp vào bàn để điều khiển, bù giờ hoặc cảnh báo)</span>
               </div>
-
-              {/* Nhóm điều khiển xem & Cấu hình nhanh */}
-              <div className="flex items-center space-x-1.5 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('3D')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer ${
-                    viewMode === '3D'
-                      ? 'eg-btn-gradient text-white shadow-md shadow-[var(--accent-glow)]'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                  title="Chuyển sang Không Gian 3D Digital Twin tương tác xoay 360 độ"
-                >
-                  <Eye className="w-3.5 h-3.5 text-white" />
-                  <span>Phòng Thi 3D Live</span>
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-frosted-ice)] animate-ping"></span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setViewMode('MATRIX')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center space-x-1 cursor-pointer ${
-                    viewMode === 'MATRIX'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                  title="Xem ma trận phẳng 2D"
-                >
-                  <span>Ma Trận 2D</span>
-                </button>
-
-                {room?.roomPhoto && (
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('OVERLAY')}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center space-x-1 ${
-                      viewMode === 'OVERLAY'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                    title="Chuyển sang chế độ phủ lên ảnh chụp phòng thi thực tế"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>Phủ Ảnh Thật</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setIsRoomConfigOpen(true)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-[var(--color-azure)] hover:bg-[var(--color-electric)]/10 transition cursor-pointer flex items-center space-x-1 ml-0.5"
-                  title="Cấu hình số dãy, số cột, thêm bàn thi, tải ảnh phòng"
-                >
-                  <Sliders className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Cấu hình</span>
-                </button>
-              </div>
-
-              {/* Chú giải màu sắc */}
-              <div className="hidden md:flex items-center space-x-3 text-xs text-slate-500 dark:text-slate-400">
-                <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded bg-emerald-500/20 border border-emerald-500"></span><span>Bình thường</span></span>
-                <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded bg-amber-500/20 border border-amber-500"></span><span>Cảnh báo</span></span>
-                <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded bg-rose-500/20 border border-rose-500"></span><span>Nghiêm trọng</span></span>
-                <span className="flex items-center space-x-1.5"><span className="w-2.5 h-2.5 rounded bg-purple-500/20 border border-purple-500"></span><span>Giám thị tại bàn</span></span>
-              </div>
+              <span className="text-[11px] font-mono text-[var(--color-muted)]">
+                {viewMode === '3D' ? 'Không gian 3D' : viewMode === 'MATRIX' ? 'Ma trận 2D' : viewMode === 'CCTV' ? 'Tường CCTV' : 'Ảnh thực tế'}
+              </span>
             </div>
 
             {viewMode === '3D' ? (
@@ -919,27 +1070,34 @@ export default function LiveProctor() {
                 selectedSeat={selectedSeat}
                 height={580}
               />
+            ) : viewMode === 'CCTV' ? (
+              <CctvMultiCamWall
+                room={room}
+                cctvAlerts={cctvAlerts}
+                onOpenConfig={() => setIsRoomConfigOpen(true)}
+                onViewSnapshot={(url) => setSelectedSnapshot(url)}
+              />
             ) : (
               <>
                 {/* THIẾT KẾ MẶT BẰNG PHÒNG THI THỰC TẾ: CỬA RA VÀO & BÀN GIÁM THỊ */}
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800/80">
               {/* CỬA RA VÀO CHÍNH */}
-              <div className="flex items-center space-x-2 px-3.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-bold shadow-sm">
-                <DoorOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-pulse" />
-                <span>CỬA CHÍNH (RA VÀO)</span>
+              <div className="flex items-center space-x-2 px-3.5 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 text-xs font-bold shadow-2xs">
+                <DoorOpen className="w-4 h-4" />
+                <span>Cửa chính (ra vào)</span>
               </div>
 
               {/* BỤC GIẢNG & TRẠM ĐIỀU KHIỂN CỦA GIÁM THỊ */}
-              <div className="flex-1 max-w-xl bg-slate-100 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-4 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 shadow-sm">
+              <div className="flex-1 max-w-xl bg-slate-100 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-4 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 shadow-2xs">
                 <div className="flex items-center space-x-2">
-                  <span className="w-2 h-2 rounded-full bg-[var(--color-azure)] animate-ping"></span>
-                  <span>BỤC GIẢNG & TRẠM ĐIỀU KHIỂN GIÁM THỊ (AI SURVEILLANCE)</span>
+                  <span className="w-2 h-2 rounded-full bg-[var(--color-azure)]"></span>
+                  <span>Bục giảng & trạm điều khiển giám thị</span>
                 </div>
-                <div className="flex items-center space-x-2 text-[10px] font-mono">
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold">
-                    CCTV: 3.0 FPS
+                <div className="flex items-center space-x-2 text-[11px] font-mono">
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold">
+                    CCTV: {Array.isArray(room?.cameras) && room.cameras.length > 0 ? `${room.cameras.length} Cam` : (room?.rtspCameraUrl ? '1 Cam' : '0 Cam')}
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-[var(--color-electric)]/15 text-[var(--color-azure)] font-bold">
+                  <span className="px-2 py-0.5 rounded bg-[var(--color-electric)]/15 text-[var(--color-royal)] dark:text-[var(--color-azure)] font-bold">
                     Anti-Overload: Active
                   </span>
                 </div>
@@ -948,7 +1106,7 @@ export default function LiveProctor() {
               {/* CỬA PHỤ / THOÁT HIỂM */}
               <div className="flex items-center space-x-2 px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-xs font-bold">
                 <DoorOpen className="w-4 h-4 text-slate-500" />
-                <span>CỬA THOÁT HIỂM</span>
+                <span>Cửa thoát hiểm</span>
               </div>
             </div>
 
@@ -967,11 +1125,11 @@ export default function LiveProctor() {
                     return (
                       <div
                         key={seatKey}
-                        className="p-2.5 rounded-xl border border-dashed border-rose-300 dark:border-rose-900/60 bg-rose-50/20 dark:bg-rose-950/20 text-rose-400 text-xs text-center flex flex-col justify-center items-center opacity-55 select-none min-h-[64px]"
+                        className="p-2.5 rounded-xl border border-dashed border-rose-300 dark:border-rose-900/60 bg-rose-50/30 dark:bg-rose-950/20 text-rose-700 dark:text-rose-400 text-xs text-center flex flex-col justify-center items-center opacity-70 min-h-[64px]"
                         title="Bàn thi này đang tạm khóa hoặc bảo trì thiết bị"
                       >
-                        <span className="font-mono text-[10px] line-through">{customLabel}</span>
-                        <span className="text-[9px] font-bold text-rose-500 uppercase mt-0.5">Khóa / Hỏng</span>
+                        <span className="font-mono text-[11px] line-through">{customLabel}</span>
+                        <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400 uppercase mt-0.5">Khóa / Hỏng</span>
                       </div>
                     );
                   }
@@ -984,116 +1142,150 @@ export default function LiveProctor() {
                   const isLateLocked = st && (st.status === 'ASSIGNED' || st.status === 'ABSENT') && currentLateMinutes >= 15 && !st.isLateUnlocked;
                   const isHiddenByFilter = st && filterMode !== 'ALL' && !filteredStudents.some(f => f._id === st._id);
 
-                  // Kiểm tra cảnh báo tư thế thể chất từ Flask Surveillance Microservice
                   const activePosture = st && postureAlerts[st._id] && (Date.now() - postureAlerts[st._id].time < 30000)
                     ? postureAlerts[st._id]
                     : null;
 
-                  let cardClass = 'bg-white/90 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 hover:border-slate-300 dark:hover:border-slate-700 backdrop-blur-xs';
+                  let cardClass = 'bg-[var(--color-paper)] border-[var(--color-rule)] text-[var(--color-muted)]';
                   if (st) {
                     if (isHiddenByFilter) {
-                      cardClass = 'opacity-25 bg-slate-100 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-600';
+                      cardClass = 'opacity-30 bg-[var(--color-paper-3)] border-[var(--color-rule)] text-[var(--color-muted)]';
                     } else if (activePosture) {
                       if (activePosture.event === 'POSTURE_ABSENT') {
-                        cardClass = 'bg-rose-100 dark:bg-rose-950/60 border-rose-500 text-rose-800 dark:text-rose-200 ring-2 ring-rose-500 animate-pulse shadow-md';
+                        cardClass = 'bg-rose-500/15 border-rose-600 text-rose-900 dark:text-rose-200';
                       } else if (activePosture.event === 'POSTURE_COLLAPSE') {
-                        cardClass = 'bg-purple-100 dark:bg-purple-950/60 border-purple-500 text-purple-800 dark:text-purple-200 ring-2 ring-purple-500 animate-pulse shadow-md';
+                        cardClass = 'bg-indigo-500/15 border-indigo-600 text-indigo-900 dark:text-indigo-200';
                       } else if (activePosture.event === 'POSTURE_STANDING') {
-                        cardClass = 'bg-amber-100 dark:bg-amber-950/60 border-amber-500 text-amber-800 dark:text-amber-200 ring-2 ring-amber-500 animate-pulse shadow-md';
+                        cardClass = 'bg-amber-500/15 border-amber-600 text-amber-900 dark:text-amber-200';
                       } else {
-                        cardClass = 'bg-yellow-100 dark:bg-yellow-950/60 border-yellow-500 text-yellow-800 dark:text-yellow-200 ring-2 ring-yellow-500 animate-pulse shadow-md';
+                        cardClass = 'bg-amber-500/12 border-amber-500 text-amber-900 dark:text-amber-200';
                       }
                     } else if (st.status === 'SUSPENDED') {
-                      cardClass = 'bg-rose-50 dark:bg-rose-950/40 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300 ring-1 ring-rose-500/40 shadow-sm';
+                      cardClass = 'bg-rose-500/12 border-rose-600 text-rose-900 dark:text-rose-200';
                     } else if (isOverride) {
-                      cardClass = 'bg-purple-50 dark:bg-purple-950/40 border-purple-400 dark:border-purple-500/60 text-purple-700 dark:text-purple-300 animate-pulse ring-1 ring-purple-500/50 shadow-sm';
+                      cardClass = 'bg-indigo-500/12 border-indigo-600 text-indigo-900 dark:text-indigo-200';
                     } else if (isLateLocked) {
-                      cardClass = 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-500/80 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/60 animate-pulse shadow-sm';
+                      cardClass = 'bg-amber-500/12 border-amber-600 text-amber-900 dark:text-amber-200';
                     } else if (st.isLateUnlocked) {
-                      cardClass = 'bg-[var(--color-electric)]/10 border-[var(--color-azure)] text-[var(--color-azure)] ring-1 ring-[var(--color-azure)]/40 shadow-sm';
+                      cardClass = 'bg-[var(--color-electric)]/10 border-[var(--color-electric)] text-[var(--color-ink)]';
                     } else if (st.trustScore < 60) {
-                      cardClass = 'bg-rose-50 dark:bg-rose-950/40 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300 animate-pulse ring-1 ring-rose-500/50 shadow-sm';
+                      cardClass = 'bg-rose-500/12 border-rose-600 text-rose-900 dark:text-rose-200';
                     } else if (st.trustScore < 85) {
-                      cardClass = 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-500/60 text-amber-800 dark:text-amber-300 ring-1 ring-amber-500/40 shadow-sm';
+                      cardClass = 'bg-amber-500/12 border-amber-600 text-amber-900 dark:text-amber-200';
                     } else if (st.status === 'IN_EXAM') {
-                      cardClass = 'bg-white/95 dark:bg-slate-900/95 border-emerald-400 dark:border-emerald-500/40 text-slate-900 dark:text-slate-200 hover:border-emerald-500 shadow-sm dark:shadow-lg backdrop-blur-xs';
+                      cardClass = 'bg-emerald-500/10 border-emerald-600/70 text-[var(--color-ink)] hover:border-emerald-600';
                     } else {
-                      cardClass = 'bg-white/90 dark:bg-slate-900/90 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-300 shadow-sm backdrop-blur-xs';
+                      cardClass = 'bg-[var(--color-paper-2)] border-[var(--color-rule)] text-[var(--color-ink)]';
                     }
                   }
 
-                  return (
-                    <div
-                      key={seatKey}
-                      onClick={() => st && setSelectedSeat(st)}
-                      className={`p-2.5 rounded-xl border text-xs cursor-pointer transition-all hover:scale-[1.02] ${cardClass}`}
-                    >
-                      <div className="flex items-center justify-between text-[10px] text-slate-400 dark:text-slate-500 pb-1 border-b border-slate-100 dark:border-slate-800/40">
+                  const seatContent = (
+                    <>
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pb-1 border-b border-slate-100 dark:border-slate-800/40 w-full">
                         <span className="font-mono font-bold text-slate-700 dark:text-slate-300 truncate max-w-[80px]">{customLabel}</span>
                         {st && (
                           <span className="flex items-center space-x-1 shrink-0">
                             <span className={`w-1.5 h-1.5 rounded-full ${st.isOnline ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'}`}></span>
-                            <span className="font-mono text-[var(--color-azure)] font-bold">PIN:{st.seatPin}</span>
+                            <span className="font-mono text-[var(--color-royal)] dark:text-[var(--color-azure)] font-bold">PIN:{st.seatPin}</span>
                           </span>
                         )}
                       </div>
 
                       {st ? (
-                        <div className="pt-1.5 space-y-1">
+                        <div className="pt-1.5 space-y-1 w-full">
                           <p className="font-bold text-xs truncate text-slate-900 dark:text-white">{st.student?.fullName || st.student?.name || 'Thí sinh'}</p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate">{st.candidateCode}</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{st.candidateCode}</p>
 
                           <div className="flex items-center justify-between pt-1">
-                            <span className={`text-[10px] font-bold ${
-                              st.trustScore >= 80 ? 'text-emerald-600 dark:text-emerald-400' : st.trustScore >= 60 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400'
+                            <span className={`text-[11px] font-bold tabular-nums ${
+                              st.trustScore >= 80 ? 'text-emerald-700 dark:text-emerald-400' : st.trustScore >= 60 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-700 dark:text-rose-400'
                             }`}>
                               {st.trustScore}đ
                             </span>
 
                             {activePosture ? (
                               activePosture.event === 'POSTURE_ABSENT' ? (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-rose-600 text-white font-bold animate-pulse">
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-rose-700 text-white font-bold">
                                   RỜI GHẾ
                                 </span>
                               ) : activePosture.event === 'POSTURE_COLLAPSE' ? (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-purple-600 text-white font-bold animate-pulse">
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-700 text-white font-bold">
                                   GỤC XUỐNG
                                 </span>
                               ) : activePosture.event === 'POSTURE_STANDING' ? (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-amber-600 text-white font-bold animate-pulse">
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-bold">
                                   ĐỨNG DẬY
                                 </span>
+                              ) : activePosture.event === 'POSTURE_TURN_SIDE' ? (
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-bold">
+                                  XOAY NGƯỜI
+                                </span>
+                              ) : activePosture.event === 'POSTURE_HAND_RAISE' ? (
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-cyan-700 text-white font-bold">
+                                  GIƠ TAY
+                                </span>
+                              ) : activePosture.event === 'PHONE_DETECTED' ? (
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-rose-700 text-white font-bold">
+                                  ĐIỆN THOẠI
+                                </span>
+                              ) : activePosture.event === 'BOOK_DETECTED' ? (
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-orange-700 text-white font-bold">
+                                  TÀI LIỆU
+                                </span>
                               ) : (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-yellow-600 text-white font-bold animate-pulse">
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-bold">
                                   BẤT ĐỘNG
                                 </span>
                               )
                             ) : isOverride ? (
-                              <span className="text-[9px] px-1 py-0.5 rounded bg-purple-500/20 text-purple-700 dark:text-purple-300 font-semibold">
+                              <span className="text-[11px] px-1 py-0.5 rounded bg-purple-500/15 text-purple-700 dark:text-purple-300 font-semibold">
                                 Tại bàn
                               </span>
                             ) : isLateLocked ? (
-                              <span className="text-[9px] px-1 py-0.5 rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold flex items-center space-x-0.5">
+                              <span className="text-[11px] px-1 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold flex items-center space-x-0.5">
                                 <Lock className="w-2.5 h-2.5 inline" />
                                 <span>Khóa {currentLateMinutes}p</span>
                               </span>
                             ) : st.isLateUnlocked ? (
-                              <span className="text-[9px] px-1 py-0.5 rounded bg-[var(--color-electric)]/20 text-[var(--color-azure)] font-semibold flex items-center space-x-0.5">
+                              <span className="text-[11px] px-1 py-0.5 rounded bg-[var(--color-electric)]/15 text-[var(--color-royal)] dark:text-[var(--color-azure)] font-semibold flex items-center space-x-0.5">
                                 <Unlock className="w-2.5 h-2.5 inline" />
                                 <span>Đặc cách</span>
                               </span>
                             ) : st.status === 'IN_EXAM' ? (
-                              <span className="text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-semibold">
+                              <span className="text-[11px] px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-semibold">
                                 {st.currentQuestion ? `Câu ${st.currentQuestion}` : 'Làm bài'}
                               </span>
                             ) : null}
                           </div>
                         </div>
                       ) : (
-                        <div className="h-10 flex items-center justify-center text-[10px] text-slate-400 dark:text-slate-600">
+                        <div className="h-10 flex items-center justify-center text-[11px] text-slate-400 dark:text-slate-600">
                           Trống
                         </div>
                       )}
+                    </>
+                  );
+
+                  if (st) {
+                    return (
+                      <button
+                        key={seatKey}
+                        type="button"
+                        onClick={() => setSelectedSeat(st)}
+                        aria-label={`Điều khiển ${customLabel}: ${st.student?.fullName || st.student?.name || st.candidateCode}, uy tín ${st.trustScore} điểm`}
+                        className={`w-full text-left p-2.5 rounded-xl border text-xs cursor-pointer transition-all hover:scale-[1.02] ${cardClass}`}
+                      >
+                        {seatContent}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={seatKey}
+                      className={`p-2.5 rounded-xl border text-xs ${cardClass}`}
+                    >
+                      {seatContent}
                     </div>
                   );
                 };
@@ -1111,7 +1303,7 @@ export default function LiveProctor() {
                       </div>
 
                       {/* LỐI ĐI CHÍNH GIỮA (CENTRAL WALKWAY AISLE) */}
-                      <div className="hidden lg:flex flex-col items-center justify-center w-7 py-2 bg-slate-100 dark:bg-slate-950/60 rounded-xl border border-dashed border-slate-300 dark:border-slate-800/80 text-[10px] font-mono text-slate-500 font-bold select-none shrink-0">
+                      <div className="hidden lg:flex flex-col items-center justify-center w-7 py-2 bg-slate-100 dark:bg-slate-950/60 rounded-xl border border-dashed border-slate-300 dark:border-slate-800/80 text-[11px] font-mono text-slate-500 font-bold shrink-0">
                         <span>L</span><span>Ố</span><span>I</span><span className="my-0.5 text-slate-400 dark:text-slate-700">•</span><span>Đ</span><span>I</span>
                       </div>
 
@@ -1136,10 +1328,10 @@ export default function LiveProctor() {
             <div>
               <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800 mb-4">
                 <span className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-                  <ShieldAlert className="w-4 h-4 text-[var(--color-azure)]" />
-                  <span>FEED GIÁM SÁT AI REALTIME</span>
+                  <ShieldAlert className="w-4 h-4 text-[var(--color-royal)] dark:text-[var(--color-azure)]" />
+                  <span>Nhật ký giám sát trực tiếp</span>
                 </span>
-                <span className="w-2 h-2 rounded-full bg-[var(--color-azure)] animate-ping"></span>
+                <span className="w-2 h-2 rounded-full bg-[var(--color-azure)]"></span>
               </div>
 
               <div className="space-y-3 max-h-[560px] overflow-y-auto custom-scrollbar pr-1">
@@ -1166,12 +1358,39 @@ export default function LiveProctor() {
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center space-x-1.5">
-                          <span className="font-bold text-[11px]">
-                            {v.isProctorPresence ? '👮 Giám thị tại bàn' : v.type}
+                          <span className="font-bold text-[11px] flex items-center space-x-1">
+                            {v.isProctorPresence ? (
+                              <>
+                                <ShieldCheck className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                                <span>Giám thị tại bàn</span>
+                              </>
+                            ) : (
+                              <span>{
+                                ({
+                                  SPOOF_DETECTED: 'Giả mạo ảnh/màn hình',
+                                  EYE_GAZE_AWAY: 'Liếc mắt / Đảo con ngươi',
+                                  HEAD_POSE_PHONE: 'Cúi sâu nghi dùng ĐT',
+                                  SUSPICIOUS_SIDE: 'Nghiêng đầu liếc bài',
+                                  FACE_OCCLUDED: 'Che mặt / Vật lạ trên mặt',
+                                  WINDOW_BLUR: 'Mất tiêu điểm cửa sổ',
+                                  MULTIPLE_FACES: 'Nhiều người trong khung hình',
+                                  NO_FACE: 'Rời khỏi khung hình',
+                                  IMPERSONATION_DETECTED: 'Nghi vấn thi hộ',
+                                  LOOK_AWAY: 'Nhìn lệch màn hình',
+                                  PHONE_DETECTED: 'Phát hiện điện thoại',
+                                  BOOK_DETECTED: 'Phát hiện tài liệu',
+                                  TAB_SWITCH: 'Chuyển tab trình duyệt',
+                                  COPY_PASTE: 'Dán nội dung ngoài bài thi',
+                                  DEVTOOLS_OPEN: 'Mở công cụ F12',
+                                  FULLSCREEN_EXIT: 'Thoát toàn màn hình',
+                                  RIGHT_CLICK: 'Click chuột phải',
+                                } as Record<string, string>)[v.type] || v.type
+                              }</span>
+                            )}
                           </span>
                           {!v.isProctorPresence && getSeverityBadge(v.severity)}
                         </div>
-                        <span className="text-[10px] text-slate-500 font-mono">
+                        <span className="text-[11px] text-slate-500 font-mono">
                           {new Date(v.createdAt).toLocaleTimeString('vi-VN')}
                         </span>
                       </div>
@@ -1182,21 +1401,28 @@ export default function LiveProctor() {
                         ) : 'Thí sinh'}
                       </p>
 
+                      {v.metadata?.contextHint === 'RECENT_PEER_SUBMISSION_IN_ROOM' && (
+                        <div className="px-2 py-1 rounded-lg bg-sky-500/15 border border-sky-500/30 text-[11px] text-sky-800 dark:text-sky-300 font-medium">
+                          Có thí sinh cùng phòng vừa nộp bài trong 30s qua (có thể là thí sinh đi ngang ra cửa)
+                        </div>
+                      )}
+
                       {v.isProctorPresence ? (
-                        <p className="text-[10px] text-purple-600 dark:text-purple-300">
+                        <p className="text-[11px] text-purple-700 dark:text-purple-300">
                           AI nhận diện cán bộ: {v.proctorName || 'Coi thi'}. Miễn trừ phạt điểm uy tín.
                         </p>
                       ) : (
                         <div className="flex items-center justify-between pt-0.5">
-                          <span className="text-[10px] text-rose-600 dark:text-rose-400 font-semibold">
+                          <span className="text-[11px] text-rose-700 dark:text-rose-400 font-semibold">
                             {v.penalty > 0 ? `Trừ ${v.penalty} điểm uy tín` : 'Cảnh báo vi phạm'}
                           </span>
 
                           <div className="flex items-center space-x-1">
                             {v.snapshotUrl && (
                               <button
+                                type="button"
                                 onClick={() => setSelectedSnapshot(v.snapshotUrl!)}
-                                className="px-1.5 py-0.5 text-[10px] bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-cyan-700 dark:text-cyan-400 rounded transition font-medium"
+                                className="px-2 py-1 min-h-[28px] text-[11px] bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-cyan-800 dark:text-cyan-400 rounded transition font-medium"
                               >
                                 Xem ảnh
                               </button>
@@ -1204,8 +1430,9 @@ export default function LiveProctor() {
 
                             {!v.isDismissed && (
                               <button
+                                type="button"
                                 onClick={() => handleDismissViolation(v._id)}
-                                className="px-1.5 py-0.5 text-[10px] bg-slate-200 hover:bg-emerald-100 dark:bg-slate-800 dark:hover:bg-emerald-950 text-slate-600 hover:text-emerald-700 dark:text-slate-400 dark:hover:text-emerald-400 rounded transition"
+                                className="px-2 py-1 min-h-[28px] text-[11px] bg-slate-200 hover:bg-emerald-100 dark:bg-slate-800 dark:hover:bg-emerald-950 text-slate-700 hover:text-emerald-800 dark:text-slate-300 dark:hover:text-emerald-400 rounded transition"
                                 title="Bỏ qua vi phạm nếu AI bắt nhầm"
                               >
                                 Hủy phạt
@@ -1216,7 +1443,7 @@ export default function LiveProctor() {
                       )}
 
                       {v.isDismissed && (
-                        <p className="text-[9px] text-slate-500 italic">
+                        <p className="text-[11px] text-slate-500 italic">
                           (Đã bỏ qua: {v.dismissReason || 'Xác nhận bắt nhầm'})
                         </p>
                       )}
@@ -1227,122 +1454,150 @@ export default function LiveProctor() {
             </div>
 
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 flex items-center justify-between">
-              <span>ExamGuard AI Core v2.0</span>
-              <span className="text-cyan-600 dark:text-cyan-400 font-mono text-[10px]">WebSocket Active</span>
+              <span>ExamGuard AI</span>
+              <span className="text-cyan-700 dark:text-cyan-400 font-mono text-[11px]">Kết nối trực tiếp</span>
             </div>
           </div>
         </div>
       </div>
 
       {/* ── MODAL ĐIỀU KHIỂN BÀN THI & XEM CAMERA THÍ SINH CỦA GIÁM THỊ ── */}
-      {selectedSeat && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-4xl w-full p-6 md:p-8 shadow-2xl animate-in zoom-in-95 my-8 relative">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800 mb-6">
-              <div>
-                <div className="flex items-center space-x-2">
-                  <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-bold bg-[var(--color-electric)]/10 text-[var(--color-azure)] border border-[var(--color-azure)]/20">
-                    BÀN DÃY {selectedSeat.seatRow} — CỘT {selectedSeat.seatCol}
-                  </span>
-                  <span className="font-mono text-xs text-slate-500 dark:text-slate-400">PIN: {selectedSeat.seatPin}</span>
-                </div>
-                <h3 className="text-xl font-bold text-slate-900 dark:text-white mt-1 flex items-center space-x-2">
-                  <span>{selectedSeat.student?.fullName || selectedSeat.student?.name || 'Thí sinh'}</span>
-                  <span className="text-xs font-normal text-slate-500 dark:text-slate-400 font-mono">({selectedSeat.candidateCode})</span>
-                </h3>
-              </div>
-
-              <div className="flex items-center space-x-3">
-                <span className={`px-3 py-1 rounded-xl text-xs font-bold border flex items-center space-x-1.5 ${
-                  selectedSeat.trustScore >= 80 
-                    ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/30' 
-                    : selectedSeat.trustScore >= 60 
-                    ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-500/30' 
-                    : 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-500/30 animate-pulse'
-                }`}>
-                  <span>Điểm Uy Tín:</span>
-                  <b className="font-mono text-sm">{selectedSeat.trustScore}đ</b>
+      <Modal
+        isOpen={Boolean(selectedSeat)}
+        onClose={() => setSelectedSeat(null)}
+        title={selectedSeat ? `Điều khiển bàn thi: ${selectedSeat.student?.fullName || selectedSeat.student?.name || 'Thí sinh'} (${selectedSeat.candidateCode})` : ''}
+        maxWidth="max-w-4xl"
+      >
+        {selectedSeat && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--color-rule)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg text-xs font-mono font-bold bg-[var(--color-electric)]/10 text-[var(--color-royal)] dark:text-[var(--color-azure)] border border-[var(--color-azure)]/25">
+                  Bàn dãy {selectedSeat.seatRow} — Cột {selectedSeat.seatCol}
                 </span>
-
-                <button
-                  onClick={() => setSelectedSeat(null)}
-                  className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-white rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/60 dark:hover:bg-slate-800 transition"
-                >
-                  ✕
-                </button>
+                <span className="font-mono text-xs text-[var(--color-muted)]">PIN: {selectedSeat.seatPin}</span>
               </div>
+
+              <span className={`px-3 py-1 rounded-xl text-xs font-bold border flex items-center space-x-1.5 ${
+                selectedSeat.trustScore >= 80
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                  : selectedSeat.trustScore >= 60
+                  ? 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                  : 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/30'
+              }`}>
+                <span>Điểm uy tín:</span>
+                <b className="font-mono text-sm tabular-nums">{selectedSeat.trustScore}đ</b>
+              </span>
             </div>
 
             {/* BỐ CỤC 2 CỘT: CỘT TRÁI (CAMERA THÍ SINH) & CỘT PHẢI (CÔNG CỤ GIÁM THỊ) */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
               {/* CỘT TRÁI: LIVE WEBCAM & AI PROCTORING VISION */}
               <div className="md:col-span-5 space-y-4">
-                <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700/80 bg-slate-950 aspect-video flex items-center justify-center shadow-xl group">
-                  {/* Video/Image Live Cam Stream */}
-                  <img
-                    src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80"
-                    alt="Candidate Live Feed"
-                    className="w-full h-full object-cover filter contrast-105 brightness-95"
-                  />
+                <div className="relative rounded-2xl overflow-hidden border border-[var(--color-rule)] bg-slate-950 aspect-video flex items-center justify-center shadow-sm group">
+                  {liveStudentFrame && liveStudentFrame.examStudentId === selectedSeat._id ? (
+                    <>
+                      <img
+                        src={liveStudentFrame.frameBase64}
+                        alt="Camera trực tiếp của thí sinh"
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute top-2.5 left-2.5 z-20 flex items-center space-x-1.5 bg-slate-950/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[11px] text-emerald-400 font-mono shadow-sm">
+                        <span className="w-2 h-2 rounded-full bg-rose-500"></span>
+                        <span>Đang phát trực tiếp</span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-center px-4 space-y-2 text-slate-400">
+                      <Camera className="w-8 h-8 mx-auto text-slate-500" />
+                      <p className="text-xs font-semibold text-slate-200">
+                        {selectedSeat.isOnline || selectedSeat.status === 'IN_EXAM'
+                          ? 'Đang kết nối luồng Webcam thí sinh...'
+                          : 'Thí sinh chưa vào buồng thi / đang ngoại tuyến'}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-400">
+                        Luồng hình ảnh tự động truyền trực tiếp khi thí sinh mở buồng thi
+                      </p>
+                    </div>
+                  )}
 
-                  {/* Lớp phủ Bounding Box AI Nhận Diện Khuôn Mặt */}
-                  <div className="absolute inset-x-[26%] inset-y-[14%] border-2 border-emerald-400/90 rounded-2xl z-20 pointer-events-none shadow-[0_0_20px_rgba(52,211,153,0.35)] flex flex-col justify-between p-1.5">
-                    <span className="text-[9px] font-bold bg-emerald-500 text-slate-950 px-1.5 py-0.5 rounded shadow self-start">
-                      99.4% KYC VERIFIED
-                    </span>
-                    <span className="text-[8px] font-mono text-emerald-300 bg-slate-950/80 px-1 py-0.2 rounded self-end">
-                      ARCFACE 3D
-                    </span>
+                  {/* Thanh trạng thái góc trên bên phải */}
+                  <div className="absolute top-2.5 right-2.5 z-20 bg-slate-950/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[11px] text-emerald-400 font-mono shadow-sm">
+                    {postureAlerts[selectedSeat._id]
+                      ? `AI: ${postureAlerts[selectedSeat._id].event}`
+                      : `Uy tín: ${selectedSeat.trustScore}đ`}
                   </div>
 
-                  {/* Thanh Metadata góc trên bên trái */}
-                  <div className="absolute top-2.5 left-2.5 z-20 flex items-center space-x-1.5 bg-slate-950/85 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[10px] text-[var(--color-azure)] font-mono shadow-sm">
-                    <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping"></span>
-                    <span>LIVE HD • 30FPS</span>
-                  </div>
-
-                  {/* Thanh Gaze góc trên bên phải */}
-                  <div className="absolute top-2.5 right-2.5 z-20 bg-slate-950/85 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[10px] text-emerald-400 font-mono shadow-sm">
-                    Gaze: Thẳng (1.2°)
-                  </div>
-
-                  {/* Nút Chụp Snapshot Nhanh */}
+                  {/* Nút Chụp Snapshot Nhanh lưu bằng chứng thật */}
                   <div className="absolute bottom-2.5 right-2.5 z-20">
                     <button
-                      onClick={() => {
-                        toast.success(`Đã chụp ảnh bằng chứng bàn thi ${selectedSeat.seatRow}-${selectedSeat.seatCol}`, { icon: '📸' });
+                      type="button"
+                      disabled={savingManualSnap || !(liveStudentFrame && liveStudentFrame.examStudentId === selectedSeat._id)}
+                      onClick={async () => {
+                        if (!liveStudentFrame?.frameBase64) return;
+                        setSavingManualSnap(true);
+                        try {
+                          const res = await apiClient.post('/api/proctor/save-snapshot', {
+                            sessionStudentId: selectedSeat._id,
+                            imageBase64: liveStudentFrame.frameBase64,
+                            cameraId: 'CANDIDATE_WEBCAM',
+                            note: `Giám thị chụp bàn ${selectedSeat.seatRow}-${selectedSeat.seatCol}`
+                          });
+                          if (res.data?.success) {
+                            toast.success(`Đã lưu ảnh bằng chứng bàn ${selectedSeat.seatRow}-${selectedSeat.seatCol}`);
+                            fetchRoomState();
+                          }
+                        } catch {
+                          toast.error('Lỗi lưu ảnh bằng chứng');
+                        } finally {
+                          setSavingManualSnap(false);
+                        }
                       }}
-                      className="p-1.5 bg-slate-900/90 hover:bg-slate-800 text-slate-200 rounded-lg border border-slate-700 text-[10px] font-semibold flex items-center space-x-1 backdrop-blur-sm transition active:scale-95 shadow"
+                      className="px-2.5 py-1.5 min-h-[32px] bg-slate-900/95 hover:bg-slate-800 disabled:opacity-40 text-slate-100 rounded-lg border border-slate-700 text-[11px] font-semibold flex items-center space-x-1 backdrop-blur-sm transition active:scale-95 shadow cursor-pointer"
                       title="Chụp ảnh snapshot lưu trữ làm bằng chứng vi phạm"
                     >
-                      <Camera className="w-3.5 h-3.5 text-[var(--color-azure)]" />
-                      <span>Chụp ảnh</span>
+                      <Camera className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>{savingManualSnap ? 'Đang lưu...' : 'Chụp ảnh'}</span>
                     </button>
                   </div>
                 </div>
 
                 {/* Thông tin chi tiết thí sinh & trạng thái */}
-                <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
-                  <div className="flex justify-between items-center pb-2 border-b border-slate-200 dark:border-slate-800/60">
-                    <span className="text-slate-500 dark:text-slate-400">Trạng thái thi:</span>
-                    <span className="font-bold text-[var(--color-azure)] flex items-center space-x-1">
-                      <span className="w-2 h-2 rounded-full bg-[var(--color-azure)] animate-pulse"></span>
+                <div className="bg-[var(--color-paper)] p-4 rounded-2xl border border-[var(--color-rule)] space-y-2.5 text-xs">
+                  <div className="flex justify-between items-center pb-2 border-b border-[var(--color-rule)]">
+                    <span className="text-[var(--color-ink-2)]">Trạng thái thi:</span>
+                    <span className="font-bold text-[var(--color-royal)] dark:text-[var(--color-azure)] flex items-center space-x-1.5">
+                      <span className="w-2 h-2 rounded-full bg-[var(--color-azure)]"></span>
                       <span>{selectedSeat.status === 'IN_EXAM' ? 'Đang làm bài' : selectedSeat.status}</span>
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-500 dark:text-slate-400">Câu hỏi hiện tại:</span>
-                    <span className="font-bold text-slate-900 dark:text-white font-mono">
+                    <span className="text-[var(--color-ink-2)]">Câu hỏi hiện tại:</span>
+                    <span className="font-bold text-[var(--color-ink)] font-mono">
                       {selectedSeat.currentQuestion ? `Câu ${selectedSeat.currentQuestion}` : 'Đang xử lý'}
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-500 dark:text-slate-400">Mã phách ẩn danh:</span>
-                    <span className="font-mono text-purple-600 dark:text-purple-400 font-semibold">{selectedSeat.blindCode || 'BLIND-xxxx'}</span>
+                    <span className="text-[var(--color-ink-2)]">Mã phách ẩn danh:</span>
+                    <span className="font-mono text-purple-700 dark:text-purple-400 font-semibold">{selectedSeat.blindCode || '—'}</span>
                   </div>
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-500 dark:text-slate-400">Kết nối mạng thí sinh:</span>
-                    <span className="font-mono text-emerald-600 dark:text-emerald-400 text-[11px]">Độ trễ: 18ms (Ổn định)</span>
+                    <span className="text-[var(--color-ink-2)]">Chế độ giám sát AI:</span>
+                    <span className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded border ${
+                      selectedSeat.isCheckInLocked
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30'
+                        : selectedSeat.forceCheckIn?.isForced
+                        ? 'bg-blue-500/15 text-blue-700 dark:text-blue-400 border-blue-500/30'
+                        : 'bg-teal-500/15 text-teal-700 dark:text-teal-400 border-teal-500/30'
+                    }`}>
+                      {selectedSeat.isCheckInLocked ? 'LOCKED_CHECKIN' : (selectedSeat.biometricMonitorMode || 'KYC_1_TO_1')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-[var(--color-ink-2)]">Kết nối thí sinh:</span>
+                    <span className={`font-mono text-[11px] font-medium ${selectedSeat.isOnline ? 'text-emerald-700 dark:text-emerald-400' : 'text-[var(--color-muted)]'}`}>
+                      {selectedSeat.isOnline ? 'Trực tuyến' : 'Ngoại tuyến'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1350,54 +1605,57 @@ export default function LiveProctor() {
               {/* CỘT PHẢI: BẢNG ĐIỀU KHIỂN & CÔNG CỤ CỦA GIÁM THỊ */}
               <div className="md:col-span-7 space-y-4 text-xs">
                 {/* 1. Gửi cảnh báo nhắc nhở */}
-                <div className="bg-slate-50 dark:bg-slate-950 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
-                  <span className="font-bold text-slate-800 dark:text-slate-200 block flex items-center space-x-1.5">
-                    <AlertTriangle className="w-4 h-4 text-amber-500" />
-                    <span>1. Gửi cảnh báo lên màn hình thí sinh (Socket.IO Realtime):</span>
-                  </span>
+                <div className="bg-[var(--color-paper)] p-3.5 rounded-2xl border border-[var(--color-rule)] space-y-2">
+                  <label htmlFor="proctor-warning-msg" className="font-bold text-[var(--color-ink)] flex items-center space-x-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    <span>1. Gửi cảnh báo trực tiếp cho thí sinh:</span>
+                  </label>
                   <input
+                    id="proctor-warning-msg"
                     type="text"
                     value={warningMsg}
                     onChange={e => setWarningMsg(e.target.value)}
-                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 text-xs text-slate-900 dark:text-slate-200 focus:outline-none focus:border-amber-500"
+                    className="w-full bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl p-2.5 text-base sm:text-xs text-[var(--color-ink)] focus:outline-none focus:border-amber-500"
                   />
                   <button
+                    type="button"
                     onClick={handleSendWarning}
                     disabled={actionLoading}
-                    className="w-full py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-bold rounded-xl transition shadow-md shadow-amber-500/20 active:scale-95"
+                    className="w-full py-2 min-h-[38px] bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-xl transition shadow-sm active:scale-95 disabled:opacity-50"
                   >
                     Gửi Cảnh Báo Trực Tiếp (-5đ Uy Tín)
                   </button>
                 </div>
 
                 {/* 2. Tạm dừng giám sát 2 phút (Proctor Override) */}
-                <div className="bg-slate-50 dark:bg-slate-950 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div className="bg-[var(--color-paper)] p-3.5 rounded-2xl border border-[var(--color-rule)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <span className="font-bold text-slate-800 dark:text-slate-200 block flex items-center space-x-1.5">
-                      <PauseCircle className="w-4 h-4 text-purple-500" />
+                    <span className="font-bold text-[var(--color-ink)] flex items-center space-x-1.5">
+                      <PauseCircle className="w-4 h-4 text-purple-600 dark:text-purple-400" />
                       <span>2. Tạm dừng AI giám sát (2 phút Override):</span>
                     </span>
-                    <span className="text-[11px] text-slate-500">Khử trừ điểm khi Giám thị đứng cạnh hỗ trợ kỹ thuật tại bàn</span>
+                    <span className="text-[11px] text-[var(--color-muted)] block mt-0.5">Khử trừ điểm khi Giám thị đứng cạnh hỗ trợ kỹ thuật tại bàn</span>
                   </div>
                   <button
+                    type="button"
                     onClick={handleProctorOverride}
                     disabled={actionLoading}
-                    className="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl font-bold transition shadow-md shadow-purple-600/20 active:scale-95"
+                    className="px-4 py-2 min-h-[38px] bg-purple-700 hover:bg-purple-600 text-white rounded-xl font-bold transition shadow-sm active:scale-95 disabled:opacity-50 shrink-0"
                   >
                     Bật Override
                   </button>
                 </div>
 
                 {/* 3. Cộng bù giờ */}
-                <div className="bg-slate-50 dark:bg-slate-950 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
-                  <span className="font-bold text-slate-800 dark:text-slate-200 block flex items-center space-x-1.5">
-                    <Clock className="w-4 h-4 text-cyan-500" />
+                <div className="bg-[var(--color-paper)] p-3.5 rounded-2xl border border-[var(--color-rule)] space-y-2">
+                  <span className="font-bold text-[var(--color-ink)] flex items-center space-x-1.5">
+                    <Clock className="w-4 h-4 text-cyan-700 dark:text-cyan-400" />
                     <span>3. Cộng bù giờ (khi thí sinh gặp sự cố mạng/máy tính):</span>
                   </span>
                   <div className="grid grid-cols-3 gap-2">
-                    <button onClick={() => handleAddExtraTime(5)} className="py-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-cyan-700 dark:text-cyan-300 border border-slate-200 dark:border-slate-800 rounded-xl transition font-bold shadow-sm">+5 phút</button>
-                    <button onClick={() => handleAddExtraTime(10)} className="py-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-cyan-700 dark:text-cyan-300 border border-slate-200 dark:border-slate-800 rounded-xl transition font-bold shadow-sm">+10 phút</button>
-                    <button onClick={() => handleAddExtraTime(15)} className="py-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-cyan-700 dark:text-cyan-300 border border-slate-200 dark:border-slate-800 rounded-xl transition font-bold shadow-sm">+15 phút</button>
+                    <button type="button" onClick={() => handleAddExtraTime(5)} className="py-2 min-h-[36px] bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-cyan-700 dark:text-cyan-300 border border-[var(--color-rule)] rounded-xl transition font-bold shadow-2xs">+5 phút</button>
+                    <button type="button" onClick={() => handleAddExtraTime(10)} className="py-2 min-h-[36px] bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-cyan-700 dark:text-cyan-300 border border-[var(--color-rule)] rounded-xl transition font-bold shadow-2xs">+10 phút</button>
+                    <button type="button" onClick={() => handleAddExtraTime(15)} className="py-2 min-h-[36px] bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-cyan-700 dark:text-cyan-300 border border-[var(--color-rule)] rounded-xl transition font-bold shadow-2xs">+15 phút</button>
                   </div>
                 </div>
 
@@ -1408,40 +1666,43 @@ export default function LiveProctor() {
                   const isLateLocked = (selectedSeat.status === 'ASSIGNED' || selectedSeat.status === 'ABSENT') && lateMins >= 15 && !selectedSeat.isLateUnlocked;
 
                   return (
-                    <div className="bg-slate-50 dark:bg-slate-950 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center space-x-1.5">
-                          <Unlock className="w-4 h-4 text-amber-500" />
+                    <div className="bg-[var(--color-paper)] p-3.5 rounded-2xl border border-[var(--color-rule)] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[var(--color-ink)] flex items-center space-x-1.5">
+                          <Unlock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                           <span>4. Mở bàn thí sinh đi muộn (Đặc cách):</span>
                         </span>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                          isLateLocked ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/30' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-400'
+                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                          isLateLocked ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30' : 'bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-ink-2)]'
                         }`}>
                           {lateMins >= 15 ? `Muộn ${lateMins}p (Bàn bị khóa)` : `Muộn ${lateMins}p (<15p)`}
                         </span>
                       </div>
 
                       {selectedSeat.isLateUnlocked ? (
-                        <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-700 dark:text-emerald-300 text-[11px]">
-                          ✓ Bàn thi này đã được mở đặc cách lúc {selectedSeat.lateUnlockedAt ? new Date(selectedSeat.lateUnlockedAt).toLocaleTimeString('vi-VN') : 'trước đó'}.
+                        <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/25 rounded-xl text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center space-x-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Bàn thi này đã được mở đặc cách lúc {selectedSeat.lateUnlockedAt ? new Date(selectedSeat.lateUnlockedAt).toLocaleTimeString('vi-VN') : 'trước đó'}.</span>
                         </div>
                       ) : lateMins < 15 ? (
-                        <div className="p-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-500 dark:text-slate-400 text-[11px]">
-                          ℹ️ Thí sinh đến muộn dưới 15 phút. Theo quy chế thi, thí sinh vẫn được tự do đăng nhập và làm bài bình thường.
+                        <div className="p-2.5 bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl text-[var(--color-ink-2)] text-[11px]">
+                          Thí sinh đến muộn dưới 15 phút. Theo quy chế thi, thí sinh vẫn được tự do đăng nhập và làm bài bình thường.
                         </div>
                       ) : (
                         <div className="space-y-2">
                           <input
                             type="text"
+                            aria-label="Lý do mở bàn cho thí sinh đi muộn"
                             value={lateReason}
                             onChange={e => setLateReason(e.target.value)}
                             placeholder="Lý do mở bàn (vd: Có xác nhận sự cố từ Hội đồng thi)..."
-                            className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2 text-xs text-slate-900 dark:text-slate-200 focus:outline-none focus:border-amber-500"
+                            className="w-full bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl p-2 text-base sm:text-xs text-[var(--color-ink)] focus:outline-none focus:border-amber-500"
                           />
                           <button
+                            type="button"
                             onClick={handleUnlockLateStudent}
                             disabled={actionLoading}
-                            className="w-full py-2 bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 font-bold rounded-xl transition shadow-md shadow-amber-500/20 flex items-center justify-center space-x-1.5"
+                            className="w-full py-2 min-h-[38px] bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold rounded-xl transition shadow-sm flex items-center justify-center space-x-1.5 disabled:opacity-50"
                           >
                             <Unlock className="w-3.5 h-3.5" />
                             <span>Xác Nhận Mở Bàn Cho Thí Sinh Đi Muộn</span>
@@ -1452,59 +1713,138 @@ export default function LiveProctor() {
                   );
                 })()}
 
+                {/* 4B. Force Check-in Đặc Cách */}
+                <div className="bg-[var(--color-paper)] p-3.5 rounded-2xl border border-blue-500/30 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--color-ink)] flex items-center space-x-1.5">
+                      <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <span>4B. Mở khóa đặc cách vào phòng thi:</span>
+                    </span>
+                    {selectedSeat.isCheckInLocked && (
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                        Đang khóa điểm danh
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      aria-label="Nhóm lý do mở khóa đặc cách"
+                      value={forceCategory}
+                      onChange={e => setForceCategory(e.target.value as any)}
+                      className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl px-2.5 py-2 text-base sm:text-[11px] text-[var(--color-ink)]"
+                    >
+                      <option value="NO_KYC">Chưa đăng ký / Lỗi ảnh mẫu</option>
+                      <option value="LIGHTING_FAIL">Ngược sáng / Không khớp khuôn mặt</option>
+                      <option value="TWIN_AMBIGUITY">Xác nhận trùng khớp thủ công</option>
+                      <option value="MEDICAL_BANDAGE">Chấn thương / Che vùng mặt</option>
+                      <option value="CAMERA_ERROR">Hỏng camera thiết bị</option>
+                      <option value="OTHER">Lý do đặc cách khác</option>
+                    </select>
+                    <select
+                      aria-label="Chế độ giám sát sinh trắc học"
+                      value={forceMonitorMode}
+                      onChange={e => setForceMonitorMode(e.target.value as any)}
+                      className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl px-2.5 py-2 text-base sm:text-[11px] text-[var(--color-ink)]"
+                    >
+                      <option value="SESSION_ANCHOR_1_TO_1">Neo ảnh phiên thi (nếu có camera)</option>
+                      <option value="POSE_AND_BROWSER_ONLY">Chỉ theo dõi tư thế & trình duyệt</option>
+                      <option value="MANUAL_PROCTOR_ONLY">Giám thị quan sát thủ công</option>
+                    </select>
+                  </div>
+                  <input
+                    type="text"
+                    aria-label="Ghi chú xác minh mở khóa đặc cách"
+                    value={forceReason}
+                    onChange={e => setForceReason(e.target.value)}
+                    placeholder="Ghi chú xác minh (ví dụ: Đã kiểm tra thẻ SV)..."
+                    className="w-full bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl p-2 text-base sm:text-xs text-[var(--color-ink)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!selectedSeat) return;
+                      try {
+                        setActionLoading(true);
+                        const snapshotBase64 =
+                          liveStudentFrame && liveStudentFrame.examStudentId === selectedSeat._id
+                            ? liveStudentFrame.frameBase64
+                            : '';
+                        const res = await apiClient.post('/api/proctor/force-checkin', {
+                          examStudentId: selectedSeat._id,
+                          reasonCategory: forceCategory,
+                          biometricMonitorMode: forceMonitorMode,
+                          reason: forceReason,
+                          snapshotBase64,
+                        });
+                        if (res.data?.success) {
+                          toast.success(res.data.message || 'Đã mở khóa đặc cách thành công!');
+                          fetchRoomState();
+                          setSelectedSeat(null);
+                        }
+                      } catch (err: any) {
+                        toast.error(err.response?.data?.message || 'Không thể mở khóa đặc cách');
+                      } finally {
+                        setActionLoading(false);
+                      }
+                    }}
+                    disabled={actionLoading}
+                    className="w-full py-2 min-h-[38px] eg-btn-gradient text-white font-bold rounded-xl transition shadow-sm flex items-center justify-center space-x-1.5 disabled:opacity-50"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Mở khóa đặc cách ngay</span>
+                  </button>
+                </div>
+
                 {/* 5. Đình chỉ thi khẩn cấp */}
                 <button
+                  type="button"
                   onClick={handleSuspend}
                   disabled={actionLoading}
-                  className="w-full py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl transition shadow-lg shadow-rose-600/20 flex items-center justify-center space-x-2 active:scale-95"
+                  className="w-full py-2.5 min-h-[40px] bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl transition shadow-sm flex items-center justify-center space-x-2 active:scale-95 disabled:opacity-50"
                 >
                   <Ban className="w-4 h-4" />
-                  <span>ĐÌNH CHỈ THI & KHÓA BÀI THI NGAY LẬP TỨC</span>
+                  <span>Đình chỉ thi & khóa bài ngay</span>
                 </button>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* ── MODAL XEM ẢNH SNAPSHOT BẰNG CHỨNG ── */}
-      {selectedSnapshot && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 dark:bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-5 shadow-2xl animate-in zoom-in-95 space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
-              <span className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-                <Camera className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-                <span>BẰNG CHỨNG VI PHẠM TỪ CAMERA</span>
-              </span>
-              <button
-                onClick={() => setSelectedSnapshot(null)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-white text-xs"
-              >
-                Đóng [×]
-              </button>
-            </div>
-
-            <div className="rounded-xl overflow-hidden bg-black aspect-video flex items-center justify-center border border-slate-200 dark:border-slate-800">
-              <img
-                src={selectedSnapshot}
-                alt="Violation snapshot"
-                className="w-full h-full object-contain"
-                onError={(e: any) => {
-                  e.target.style.display = 'none';
-                  e.target.parentNode.innerHTML = '<span class="text-xs text-slate-500">Không thể tải ảnh snapshot bằng chứng</span>';
-                }}
-              />
+      <Modal
+        isOpen={Boolean(selectedSnapshot)}
+        onClose={() => setSelectedSnapshot(null)}
+        title="Bằng chứng vi phạm từ Camera"
+        maxWidth="max-w-lg"
+      >
+        {selectedSnapshot && (
+          <div className="space-y-4">
+            <div className="rounded-xl overflow-hidden bg-slate-950 aspect-video flex items-center justify-center border border-[var(--color-rule)]">
+              {snapshotLoadError ? (
+                <span className="text-xs text-slate-400 px-4 text-center">
+                  Không thể tải ảnh snapshot bằng chứng
+                </span>
+              ) : (
+                <img
+                  src={selectedSnapshot}
+                  alt="Ảnh bằng chứng vi phạm từ camera"
+                  className="w-full h-full object-contain"
+                  onError={() => setSnapshotLoadError(true)}
+                />
+              )}
             </div>
 
             <button
+              type="button"
               onClick={() => setSelectedSnapshot(null)}
-              className="w-full py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold rounded-xl transition"
+              className="w-full py-2.5 min-h-[40px] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink)] text-xs font-semibold rounded-xl transition"
             >
               Đóng
             </button>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* MODAL CẤU HÌNH SƠ ĐỒ PHÒNG THI & CHỖ NGỒI TRỰC QUAN */}
       {room && (
@@ -1521,6 +1861,161 @@ export default function LiveProctor() {
           }}
         />
       )}
+
+      {/* MODAL BẬT/TẮT TÙY CHỌN CÔNG CỤ AI & CHỐNG GIAN LẬN LIVE */}
+      <Modal
+        isOpen={showProctorConfigModal}
+        onClose={() => setShowProctorConfigModal(false)}
+        title="Bật / Tắt công cụ giám sát AI (Ca thi hiện tại)"
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            {[
+              { k: 'enableFaceCheckIn', label: 'Bắt buộc điểm danh khuôn mặt' },
+              { k: 'enableContinuousFaceVerify', label: 'Xác thực khuôn mặt liên tục' },
+              { k: 'enableHeadPoseTracking', label: 'Theo dõi hướng nhìn 3D' },
+              { k: 'enableFaceOcclusionCheck', label: 'Phát hiện che mặt / vật lạ' },
+              { k: 'enableEyeGazeTracking', label: 'Quan sát ánh nhìn & con ngươi' },
+              { k: 'enableLivenessCheck', label: 'Chống giả mạo khuôn mặt thật' },
+              { k: 'enableMultipleFacesFilter', label: 'Lọc nền nhiều khuôn mặt' },
+              { k: 'enableStaffWhitelist', label: 'Miễn trừ giám thị kiểm tra' },
+              { k: 'enableCctvSurveillance', label: 'Giám sát camera phòng thi' },
+              { k: 'enableYoloForWebcam', label: 'Nhận diện vật thể webcam' },
+              { k: 'enableAntiCheatBrowser', label: 'Chống chuyển thẻ trình duyệt' },
+              { k: 'allowInternalCopyPaste', label: 'Cho phép Copy/Paste nội bộ' },
+              { k: 'enableWindowBlurCheck', label: 'Bắt rời tiêu điểm cửa sổ' },
+              { k: 'enableEarlyEntryLimit', label: 'Giới hạn mở phòng sớm' },
+              { k: 'enableLateLock15m', label: 'Khóa thí sinh vào muộn' },
+            ].map(opt => (
+              <label key={opt.k} htmlFor={`proctor-cfg-${opt.k}`} className="flex items-center justify-between p-2.5 min-h-[42px] rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] cursor-pointer hover:border-[var(--color-azure)]/50 transition">
+                <span className="text-[var(--color-ink)] font-medium">{opt.label}</span>
+                <input
+                  id={`proctor-cfg-${opt.k}`}
+                  type="checkbox"
+                  checked={Boolean(proctorConfigDraft[opt.k])}
+                  onChange={e => setProctorConfigDraft(prev => ({ ...prev, [opt.k]: e.target.checked }))}
+                  className="rounded border-[var(--color-rule)] text-teal-600 focus:ring-teal-500"
+                />
+              </label>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-[var(--color-rule)] text-xs">
+            <div className="space-y-1">
+              <label htmlFor="live-cfg-early" className="block text-[11px] font-semibold text-[var(--color-muted)]">
+                Mở vào trước (phút)
+              </label>
+              <input
+                id="live-cfg-early"
+                type="number"
+                min={0}
+                max={240}
+                value={proctorConfigDraft.earlyCheckInMinutes ?? 30}
+                onChange={(e) => setProctorConfigDraft((prev) => ({ ...prev, earlyCheckInMinutes: Math.max(0, Number(e.target.value) || 0) }))}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono font-bold text-[var(--color-ink)]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="live-cfg-late" className="block text-[11px] font-semibold text-[var(--color-muted)]">
+                Khóa đi muộn (phút)
+              </label>
+              <input
+                id="live-cfg-late"
+                type="number"
+                min={1}
+                max={120}
+                value={proctorConfigDraft.lateLockMinutes ?? 15}
+                onChange={(e) => setProctorConfigDraft((prev) => ({ ...prev, lateLockMinutes: Math.max(1, Number(e.target.value) || 15) }))}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono font-bold text-[var(--color-ink)]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="live-cfg-wcfps" className="block text-[11px] font-semibold text-[var(--color-muted)]">
+                FPS Webcam (5–30)
+              </label>
+              <input
+                id="live-cfg-wcfps"
+                type="number"
+                min={5}
+                max={30}
+                value={proctorConfigDraft.webcamCaptureFps ?? 15}
+                onChange={(e) => setProctorConfigDraft((prev) => ({ ...prev, webcamCaptureFps: Math.max(5, Math.min(30, Number(e.target.value) || 15)) }))}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono font-bold text-[var(--color-ink)]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="live-cfg-livefps" className="block text-[11px] font-semibold text-[var(--color-muted)]">
+                FPS Xem trực tiếp (1–10)
+              </label>
+              <input
+                id="live-cfg-livefps"
+                type="number"
+                min={1}
+                max={10}
+                value={proctorConfigDraft.proctorLiveFeedFps ?? 2}
+                onChange={(e) => setProctorConfigDraft((prev) => ({ ...prev, proctorLiveFeedFps: Math.max(1, Math.min(10, Number(e.target.value) || 2)) }))}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono font-bold text-[var(--color-ink)]"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end space-x-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowProctorConfigModal(false)}
+              className="px-4 py-2 min-h-[38px] rounded-xl text-xs font-semibold bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink)]"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const targetSid = session?._id || sessionId;
+                if (!targetSid) return;
+                try {
+                  const res = await apiClient.put(`/api/exam/sessions/${targetSid}/proctor-config`, {
+                    proctorConfig: proctorConfigDraft,
+                  });
+                  if (res.data?.success) {
+                    toast.success('Đã cập nhật & đồng bộ cấu hình AI tới toàn phòng thi!');
+                    setShowProctorConfigModal(false);
+                  }
+                } catch (err: any) {
+                  toast.error(err.response?.data?.message || 'Lỗi lưu cấu hình');
+                }
+              }}
+              className="px-4 py-2 min-h-[38px] rounded-xl text-xs font-bold bg-teal-700 hover:bg-teal-600 text-white"
+            >
+              Lưu & Áp Dụng Ngay
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* ── XÁC NHẬN ĐÌNH CHỈ THI THÍ SINH ── */}
+      <ConfirmDialog
+        isOpen={showSuspendConfirm}
+        onClose={() => setShowSuspendConfirm(false)}
+        onConfirm={executeSuspend}
+        loading={actionLoading}
+        title={selectedSeat ? `Đình chỉ thi thí sinh ${selectedSeat.candidateCode}?` : 'Đình chỉ thi thí sinh?'}
+        description="Bài thi của thí sinh sẽ bị khóa ngay lập tức trên hệ thống và không thể tiếp tục làm bài."
+        confirmLabel="Xác nhận đình chỉ"
+        cancelLabel="Hủy bỏ"
+        variant="danger"
+      />
+
+      {/* ── XÁC NHẬN KẾT THÚC CA THI ── */}
+      <ConfirmDialog
+        isOpen={showEndSessionConfirm}
+        onClose={() => setShowEndSessionConfirm(false)}
+        onConfirm={executeEndSession}
+        loading={actionLoading}
+        title="Kết thúc ca thi và đóng buồng thi?"
+        description="Toàn bộ bài làm đang mở sẽ được tự động thu nhận, hệ thống chấm điểm trắc nghiệm và niêm phong buồng thi để chuyển sang rà soát."
+        confirmLabel="Kết thúc ca thi"
+        cancelLabel="Tiếp tục giám sát"
+        variant="warning"
+      />
     </div>
   );
 }

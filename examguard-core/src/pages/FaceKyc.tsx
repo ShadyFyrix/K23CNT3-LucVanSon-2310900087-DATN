@@ -4,24 +4,21 @@ import {
   CheckCircle,
   AlertCircle,
   Search,
-  Filter,
   Camera,
   RefreshCw,
-  UserCheck,
   UserX,
   Users,
   GraduationCap,
-  Sparkles,
   ShieldCheck,
-  CheckCircle2,
-  Trash2,
-  ArrowRight
+  CheckCircle2
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../api/apiClient';
 import { FaceRegistrationModal } from '../components/FaceRegistrationModal';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
+import { AceternityPageBanner, AceternityStatTile } from '@/components/ui/aceternity-examguard';
+import { Tabs as AceternityTabs } from '@/components/ui/tabs';
 
 export default function FaceKyc() {
   const { user: currentUser, hasRole } = useAuth();
@@ -38,13 +35,17 @@ export default function FaceKyc() {
   // Modal State
   const [selectedPerson, setSelectedPerson] = useState<any>(null);
   const [isFaceModalOpen, setIsFaceModalOpen] = useState(false);
+  const [aiHealthy, setAiHealthy] = useState<boolean | null>(null);
+  const [kycSummary, setKycSummary] = useState<string>('5/5 góc · Chính diện bắt buộc · Chống trùng');
 
   const fetchData = async () => {
     try {
       setLoading(true);
-      const [resStudents, resTeachers] = await Promise.all([
+      const [resStudents, resTeachers, resHealth, resPublicCfg] = await Promise.all([
         apiClient.get('/students?limit=1000').catch(() => ({ data: { data: [] } })),
-        apiClient.get('/teachers?limit=1000').catch(() => ({ data: { data: [] } }))
+        apiClient.get('/teachers?limit=1000').catch(() => ({ data: { data: [] } })),
+        apiClient.get('/face/health').catch(() => ({ data: { data: { healthy: false } } })),
+        apiClient.get('/proctor/config/public').catch(() => ({ data: { config: null } })),
       ]);
 
       if (resStudents.data?.data) {
@@ -52,6 +53,18 @@ export default function FaceKyc() {
       }
       if (resTeachers.data?.data) {
         setTeachers(resTeachers.data.data);
+      }
+      const healthData = resHealth.data?.data;
+      setAiHealthy(Boolean(healthData?.healthy ?? resHealth.data?.success));
+
+      const cfg = resPublicCfg.data?.config;
+      if (cfg) {
+        const minAngles = Number(cfg.kycMinRequiredAngles || 5);
+        const parts = [`Tối thiểu ${minAngles}/5 góc`];
+        if (cfg.kycRequireStraightAngle !== false) parts.push('Bắt buộc Chính diện');
+        if (cfg.kycRejectOcclusion !== false) parts.push('Chặn che mặt');
+        if (cfg.kycPreventDuplicateFace !== false) parts.push('Chống trùng SV');
+        setKycSummary(parts.join(' · '));
       }
     } catch (e: any) {
       console.error('Fetch error:', e);
@@ -64,38 +77,12 @@ export default function FaceKyc() {
   useEffect(() => {
     if (isAdmin) {
       fetchData();
+    } else {
+      setLoading(false);
     }
   }, [isAdmin]);
 
-  // Nếu không phải Admin, chặn hoàn toàn giao diện và không cho xem danh sách sinh viên khác
-  if (!isAdmin) {
-    return (
-      <div className="min-h-[65vh] flex flex-col items-center justify-center text-center p-8">
-        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 shadow-xl">
-          <div className="w-16 h-16 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
-            <ShieldCheck className="w-8 h-8" />
-          </div>
-          <span className="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40">
-            Giới Hạn Quyền Quản Trị Khảo Thí
-          </span>
-          <h2 className="text-xl font-black text-slate-900 dark:text-white mt-3">
-            Khu Vực Quản Trị Viên (Admin Only)
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed font-medium">
-            Theo quy chế khảo thí, sinh viên không được phép xem dữ liệu và trạng thái sinh trắc học Face ID của thí sinh khác. Việc đăng ký và xác minh khuôn mặt chỉ được thực hiện tại bảng điều khiển của <strong>Quản trị viên Khảo thí (Admin)</strong>.
-          </p>
-          <button
-            onClick={() => navigate('/')}
-            className="mt-6 w-full py-3 eg-btn-gradient text-white font-bold text-xs uppercase tracking-wider rounded-xl transition shadow-md cursor-pointer active:scale-95"
-          >
-            Quay lại Cổng Thí Sinh
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Filtered List
+  // Filtered List (kept above conditional return to uphold Rules of Hooks)
   const targetList = activeTab === 'STUDENT' ? students : teachers;
 
   const filteredList = useMemo(() => {
@@ -121,13 +108,45 @@ export default function FaceKyc() {
   const teacherTotal = teachers.length;
   const teacherKycCount = teachers.filter(t => t.isFaceKyc || t.userId?.isFaceRegistered || (Array.isArray(t.faceEmbedding) && t.faceEmbedding.length > 0)).length;
 
+  // Nếu không phải Admin, chặn hoàn toàn giao diện và không cho xem danh sách sinh viên khác
+  if (!isAdmin) {
+    return (
+      <div className="min-h-[65vh] flex flex-col items-center justify-center text-center p-8">
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 shadow-xl">
+          <div className="w-16 h-16 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-4">
+            <ShieldCheck className="w-8 h-8" />
+          </div>
+          <span className="px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40">
+            Giới hạn quyền truy cập
+          </span>
+          <h2 className="text-xl font-black text-slate-900 dark:text-white mt-3">
+            Chỉ dành cho Quản trị viên
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed font-medium">
+            Sinh viên không được phép xem dữ liệu khuôn mặt của người khác. Việc đăng ký và xác minh chỉ thực hiện tại trang của <strong>Quản trị viên Khảo thí</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="mt-6 w-full py-3 eg-btn-gradient text-white font-bold text-xs uppercase tracking-wider rounded-xl transition shadow-md cursor-pointer active:scale-95"
+          >
+            Quay lại trang chủ
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const handleOpenKyc = (item: any) => {
+    const isKyc = Boolean(item.isFaceKyc || item.userId?.isFaceRegistered || (Array.isArray(item.faceEmbedding) && item.faceEmbedding.length > 0));
     setSelectedPerson({
       _id: item._id,
       fullName: item.fullName || item.name,
       email: item.email,
       department: activeTab === 'STUDENT' ? (item.class?.name || 'Sinh viên') : (item.department?.name || 'Giảng viên'),
-      code: item.studentCode || item.teacherCode
+      code: item.studentCode || item.teacherCode,
+      isFaceRegistered: isKyc,
+      isFaceKyc: isKyc,
     });
     setIsFaceModalOpen(true);
   };
@@ -135,12 +154,15 @@ export default function FaceKyc() {
   const handleSelfKyc = () => {
     if (!currentUser) return;
     const u = currentUser as any;
+    const isKyc = Boolean(u.isFaceKyc || u.isFaceRegistered || u.facePhoto);
     setSelectedPerson({
       _id: u._id || u.id,
       fullName: u.fullName || u.name,
       email: u.email,
       department: u.role || 'Cán bộ / Thí sinh',
-      code: u.username || u.email
+      code: u.username || u.email,
+      isFaceRegistered: isKyc,
+      isFaceKyc: isKyc,
     });
     setIsFaceModalOpen(true);
   };
@@ -148,139 +170,125 @@ export default function FaceKyc() {
   return (
     <div className="space-y-6 font-sans">
       <div className="space-y-6">
-        {/* Header */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-200/80 dark:border-slate-800">
-          <div>
-            <div className="flex items-center space-x-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
-              <span className="text-cyan-600 dark:text-cyan-400 font-semibold">ExamGuard AI</span>
-              <span>•</span>
-              <span>Định Danh Sinh Trắc Học Gốc</span>
-            </div>
-            <h1 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight flex items-center space-x-3">
-              <ScanFace className="w-7 h-7 text-cyan-600 dark:text-cyan-400" />
-              <span>TRUNG TÂM ĐĂNG KÝ & QUẢN LÝ FACE ID (KYC)</span>
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Khuôn mặt là căn cước sinh trắc học gốc chuẩn KYC. Bắt buộc hoàn thành để được cấp quyền dự thi và phân công coi thi.
-            </p>
-          </div>
+        {/* Page Banner */}
+        <AceternityPageBanner
+          icon={<ScanFace className="w-6 h-6" />}
+          title="Xác thực"
+          highlight="khuôn mặt"
+          description="Đăng ký và quản lý dữ liệu khuôn mặt bắt buộc cho thí sinh và giám thị."
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={handleSelfKyc}
+                className="eg-btn-gradient px-4 py-2.5 rounded-xl text-xs font-bold text-white flex items-center gap-2 shadow-md cursor-pointer active:scale-95 transition"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Quét khuôn mặt ({currentUser?.fullName || 'Cá nhân'})</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Làm mới danh sách xác thực khuôn mặt"
+                onClick={fetchData}
+                className="p-2.5 eg-glass-pill text-slate-600 dark:text-slate-300 rounded-xl transition cursor-pointer"
+                title="Làm mới"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </>
+          }
+        />
 
-          <div className="flex items-center space-x-3">
-            <button
-              onClick={handleSelfKyc}
-              className="flex items-center space-x-2 px-4 py-2.5 eg-btn-gradient text-white rounded-xl text-xs font-bold shadow-md transition active:scale-95 cursor-pointer"
-            >
-              <Camera className="w-4 h-4" />
-              <span>Quét Face ID Cho Tôi ({currentUser?.fullName || 'Bản thân'})</span>
-            </button>
-            <button
-              onClick={fetchData}
-              className="p-2.5 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl transition cursor-pointer shadow-xs"
-              title="Làm mới"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-        </div>
-
-        {/* 4 Thẻ Thống Kê Tổng Quan */}
+        {/* 4 Stat Tiles */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 flex items-center space-x-4 shadow-sm">
-            <div className="w-12 h-12 rounded-xl bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/20 flex items-center justify-center text-[var(--color-azure)] shrink-0">
-              <GraduationCap className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Sinh viên đã KYC</p>
-              <div className="flex items-baseline space-x-2">
-                <span className="text-xl font-bold text-slate-900 dark:text-white">{studentKycCount}</span>
-                <span className="text-xs text-slate-400 dark:text-slate-500">/ {studentTotal} SV</span>
-              </div>
-              <p className="text-[10px] text-[var(--color-azure)] font-semibold mt-0.5">
+          <AceternityStatTile
+            delay={0}
+            label="Sinh viên đã xác thực"
+            value={
+              <span className="tabular-nums">
+                {studentKycCount}{' '}
+                <span className="text-xs font-medium text-slate-400">/ {studentTotal} SV</span>
+              </span>
+            }
+            sublabel={
+              <span className="tabular-nums" style={{ color: 'var(--color-electric)' }}>
                 {studentTotal > 0 ? Math.round((studentKycCount / studentTotal) * 100) : 0}% hoàn thành
-              </p>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 flex items-center space-x-4 shadow-sm">
-            <div className="w-12 h-12 rounded-xl bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/20 flex items-center justify-center text-[var(--color-azure)] shrink-0">
-              <ShieldCheck className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Giảng viên đã KYC</p>
-              <div className="flex items-baseline space-x-2">
-                <span className="text-xl font-bold text-slate-900 dark:text-white">{teacherKycCount}</span>
-                <span className="text-xs text-slate-400 dark:text-slate-500">/ {teacherTotal} GV</span>
-              </div>
-              <p className="text-[10px] text-[var(--color-azure)] font-semibold mt-0.5">
+              </span>
+            }
+            icon={<GraduationCap className="w-5 h-5" />}
+          />
+          <AceternityStatTile
+            delay={0.05}
+            label="Giảng viên đã xác thực"
+            value={
+              <span className="tabular-nums">
+                {teacherKycCount}{' '}
+                <span className="text-xs font-medium text-slate-400">/ {teacherTotal} GV</span>
+              </span>
+            }
+            sublabel={
+              <span className="tabular-nums" style={{ color: 'var(--color-electric)' }}>
                 {teacherTotal > 0 ? Math.round((teacherKycCount / teacherTotal) * 100) : 0}% hoàn thành
-              </p>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 flex items-center space-x-4 shadow-sm">
-            <div className="w-12 h-12 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
-              <UserX className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Chưa hoàn tất KYC</p>
-              <div className="flex items-baseline space-x-2">
-                <span className="text-xl font-bold text-amber-600 dark:text-amber-400">
-                  {(studentTotal - studentKycCount) + (teacherTotal - teacherKycCount)}
+              </span>
+            }
+            icon={<ShieldCheck className="w-5 h-5" />}
+          />
+          <AceternityStatTile
+            delay={0.1}
+            label="Chưa xác thực"
+            value={
+              <span className="text-amber-600 dark:text-amber-400 tabular-nums">
+                {(studentTotal - studentKycCount) + (teacherTotal - teacherKycCount)}{' '}
+                <span className="text-xs font-medium text-slate-400">người</span>
+              </span>
+            }
+            sublabel="Chờ quét khuôn mặt 5 góc"
+            icon={<UserX className="w-5 h-5" />}
+          />
+          <AceternityStatTile
+            delay={0.15}
+            label="Dịch vụ nhận diện AI"
+            value={
+              aiHealthy === null ? (
+                <span className="flex items-center gap-2 text-lg text-muted-token tabular-nums">
+                  <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                  Đang kiểm tra...
                 </span>
-                <span className="text-xs text-slate-400 dark:text-slate-500">người</span>
-              </div>
-              <p className="text-[10px] text-amber-600 dark:text-amber-400/80 mt-0.5 font-medium">Bị chặn thi / chặn coi thi</p>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 flex items-center space-x-4 shadow-sm">
-            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
-              <Sparkles className="w-6 h-6" />
-            </div>
-            <div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">AI Face Microservice</p>
-              <div className="flex items-center space-x-1.5 mt-1">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Port 8000 Sẵn Sàng</span>
-              </div>
-              <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">YuNet + ArcFace w600k 512D</p>
-            </div>
-          </div>
+              ) : aiHealthy ? (
+                <span className="flex items-center gap-2 text-lg text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                  Trực tuyến · Cổng 8000
+                </span>
+              ) : (
+                <span className="flex items-center gap-2 text-lg text-rose-700 dark:text-rose-400 tabular-nums">
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+                  Ngoại tuyến · Kiểm tra AI
+                </span>
+              )
+            }
+            sublabel={kycSummary || 'Nhận diện khuôn mặt eKYC'}
+            icon={<ScanFace className="w-5 h-5" />}
+          />
         </div>
 
         {/* Toolbar & Tabs */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-sm">
-          {/* Tabs: Sinh viên / Giảng viên */}
-          <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 shrink-0">
-            <button
-              onClick={() => setActiveTab('STUDENT')}
-              className={`px-4 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
-                activeTab === 'STUDENT'
-                  ? 'eg-btn-gradient text-white shadow-md'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <GraduationCap className="w-4 h-4" />
-              <span>Sinh Viên & Thí Sinh ({students.length})</span>
-            </button>
-            <button
-              onClick={() => setActiveTab('TEACHER')}
-              className={`px-4 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
-                activeTab === 'TEACHER'
-                  ? 'eg-btn-gradient text-white shadow-md'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4" />
-              <span>Giảng Viên & Giám Thị ({teachers.length})</span>
-            </button>
-          </div>
+        <div className="eg-cyber-card flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl p-4">
+          <AceternityTabs
+            showContent={false}
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v as 'STUDENT' | 'TEACHER')}
+            tabs={[
+              { title: 'Sinh viên', value: 'STUDENT', icon: <GraduationCap className="w-4 h-4" />, badge: students.length },
+              { title: 'Giảng viên', value: 'TEACHER', icon: <ShieldCheck className="w-4 h-4" />, badge: teachers.length },
+            ]}
+          />
 
           {/* Search box */}
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3 top-3 pointer-events-none" />
             <input
               type="text"
+              aria-label="Tìm kiếm theo mã định danh, họ tên hoặc email"
               placeholder={activeTab === 'STUDENT' ? "Tìm theo MSSV, họ tên, email..." : "Tìm theo Mã GV, họ tên, email..."}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -291,6 +299,8 @@ export default function FaceKyc() {
           {/* Filter KYC Status */}
           <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 shrink-0">
             <button
+              type="button"
+              aria-pressed={kycFilter === 'ALL'}
               onClick={() => setKycFilter('ALL')}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
                 kycFilter === 'ALL' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -299,22 +309,26 @@ export default function FaceKyc() {
               Tất cả
             </button>
             <button
+              type="button"
+              aria-pressed={kycFilter === 'KYC_PENDING'}
               onClick={() => setKycFilter('KYC_PENDING')}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center space-x-1 ${
                 kycFilter === 'KYC_PENDING' ? 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 font-bold border border-amber-200 dark:border-amber-500/30' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               <AlertCircle className="w-3.5 h-3.5" />
-              <span>Chưa KYC</span>
+              <span>Chưa xác thực</span>
             </button>
             <button
+              type="button"
+              aria-pressed={kycFilter === 'KYC_DONE'}
               onClick={() => setKycFilter('KYC_DONE')}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer flex items-center space-x-1 ${
                 kycFilter === 'KYC_DONE' ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200 dark:border-emerald-500/30' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               <CheckCircle className="w-3.5 h-3.5" />
-              <span>Đã KYC</span>
+              <span>Đã xác thực</span>
             </button>
           </div>
         </div>
@@ -329,7 +343,7 @@ export default function FaceKyc() {
                   <th className="py-3.5 px-4">Họ và Tên</th>
                   <th className="py-3.5 px-4">Mã Định Danh</th>
                   <th className="py-3.5 px-4">Đơn Vị / Lớp</th>
-                  <th className="py-3.5 px-4">Trạng Thái Face KYC</th>
+                  <th className="py-3.5 px-4">Trạng thái xác thực</th>
                   <th className="py-3.5 px-4 text-right">Thao Tác</th>
                 </tr>
               </thead>
@@ -358,7 +372,7 @@ export default function FaceKyc() {
 
                     return (
                       <tr key={item._id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors group">
-                        <td className="py-3 px-4 text-center font-mono text-slate-400 dark:text-slate-500">{idx + 1}</td>
+                        <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-400 dark:text-slate-500">{idx + 1}</td>
                         <td className="py-3 px-4">
                           <div className="flex items-center space-x-3">
                             <div className="w-8 h-8 rounded-xl bg-[var(--color-electric)]/15 border border-[var(--color-azure)]/30 flex items-center justify-center text-[var(--color-azure)] font-bold text-xs shrink-0 shadow-xs">
@@ -370,23 +384,24 @@ export default function FaceKyc() {
                             </div>
                           </div>
                         </td>
-                        <td className="py-3 px-4 font-mono font-bold text-[var(--color-azure)]">{code}</td>
+                        <td className="py-3 px-4 font-mono font-bold text-[var(--color-azure)] tabular-nums">{code}</td>
                         <td className="py-3 px-4 text-slate-600 dark:text-slate-400">{deptOrClass}</td>
                         <td className="py-3 px-4">
                           {isKyc ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/20">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>ĐÃ KYC 5 GÓC (APPROVED)</span>
+                              <span>Đã xác thực 5 góc</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-500/20">
                               <AlertCircle className="w-3.5 h-3.5" />
-                              <span>CHƯA KYC (BLOCKED)</span>
+                              <span>Chưa xác thực</span>
                             </span>
                           )}
                         </td>
                         <td className="py-3 px-4 text-right">
                           <button
+                            type="button"
                             onClick={() => handleOpenKyc(item)}
                             className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shadow-xs ${
                               isKyc
@@ -395,7 +410,7 @@ export default function FaceKyc() {
                             }`}
                           >
                             <Camera className="w-3.5 h-3.5" />
-                            <span>{isKyc ? 'Cập Nhật Face' : 'Đăng Ký Face ID'}</span>
+                            <span>{isKyc ? 'Cập nhật khuôn mặt' : 'Đăng ký khuôn mặt'}</span>
                           </button>
                         </td>
                       </tr>
@@ -418,7 +433,7 @@ export default function FaceKyc() {
             user={selectedPerson}
             onSuccess={() => {
               fetchData();
-              toast.success(`Đã hoàn tất đăng ký Face KYC cho ${selectedPerson.fullName}!`);
+              toast.success(`Đã hoàn tất đăng ký khuôn mặt cho ${selectedPerson.fullName}!`);
             }}
           />
         )}

@@ -16,17 +16,7 @@ const examSessionController = require('../controllers/examSession.controller');
 const examSubmissionController = require('../controllers/examSubmission.controller');
 const proctorController = require('../controllers/proctor.controller');
 const authMiddleware = require('../middlewares/authMiddleware');
-const { userHasAnyRole } = require('../utils/roleHelper');
-
-const requireStaffRole = (req, res, next) => {
-  if (!req.user || !userHasAnyRole(req.user, ['admin', 'superadmin', 'teacher', 'academic'])) {
-    return res.status(403).json({
-      success: false,
-      message: 'Chỉ Giảng viên hoặc Quản trị viên Khảo thí mới có quyền tạo ca thi!'
-    });
-  }
-  next();
-};
+const { requireStaffOrAdmin, enforceProctorTimeWindow } = require('../middlewares/examAuth.middleware');
 
 const multer = require('multer');
 const path = require('path');
@@ -35,6 +25,21 @@ const fs = require('fs');
 const uploadDir = path.join(__dirname, '..', '..', 'uploads', 'exam-papers');
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
+}
+
+const mediaUploadDir = path.join(__dirname, '..', '..', 'uploads', 'question-media');
+if (!fs.existsSync(mediaUploadDir)) {
+  fs.mkdirSync(mediaUploadDir, { recursive: true });
+}
+
+const studentImportDir = path.join(__dirname, '..', '..', 'uploads', 'student-imports');
+if (!fs.existsSync(studentImportDir)) {
+  fs.mkdirSync(studentImportDir, { recursive: true });
+}
+
+const aiDocUploadDir = path.join(__dirname, '..', '..', 'uploads', 'ai-quiz-tmp');
+if (!fs.existsSync(aiDocUploadDir)) {
+  fs.mkdirSync(aiDocUploadDir, { recursive: true });
 }
 
 const storage = multer.diskStorage({
@@ -52,57 +57,163 @@ const upload = multer({
   storage,
   limits: { fileSize: 25 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    const allowed = ['.pdf', '.doc', '.docx', '.png', '.jpg', '.jpeg'];
+    const allowed = ['.pdf', '.doc', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp'];
     const ext = path.extname(file.originalname).toLowerCase();
     if (allowed.includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Chỉ chấp nhận file PDF, Word (.docx) hoặc hình ảnh (.png, .jpg)'));
+      cb(new Error('Định dạng tệp không được hỗ trợ! Chỉ chấp nhận PDF, Word (.docx/.doc), Văn bản (.txt) hoặc Hình ảnh (.png, .jpg, .webp).'));
     }
   }
 });
 
+const mediaStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, mediaUploadDir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    cb(null, `media_${Date.now()}_${cleanName}${ext}`);
+  }
+});
+
+const mediaUpload = multer({
+  storage: mediaStorage,
+  limits: { fileSize: 25 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.mp3', '.wav', '.ogg', '.m4a', '.aac', '.webm'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (allowed.includes(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Chỉ chấp nhận tệp hình ảnh (.png, .jpg, .webp, .svg) hoặc âm thanh (.mp3, .wav, .ogg, .m4a).'));
+    }
+  }
+});
+
+const studentImportStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, studentImportDir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    cb(null, `students_${Date.now()}_${cleanName}${ext}`);
+  }
+});
+
+const studentFileUpload = multer({
+  storage: studentImportStorage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = ['.xlsx', '.xls', '.csv', '.txt'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (allowed.includes(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Định dạng tệp danh sách sinh viên không hợp lệ! Chỉ chấp nhận Excel (.xlsx, .xls), CSV (.csv) hoặc Văn bản (.txt).'));
+    }
+  }
+});
+
+const aiDocStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, aiDocUploadDir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    const cleanName = path.basename(file.originalname, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+    cb(null, `aidoc_${Date.now()}_${cleanName}${ext}`);
+  }
+});
+
+const aiDocUpload = multer({
+  storage: aiDocStorage,
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = ['.pdf', '.doc', '.docx', '.txt', '.md', '.png', '.jpg', '.jpeg', '.webp'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (allowed.includes(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Định dạng tài liệu không được hỗ trợ! Chỉ chấp nhận PDF, Word (.docx/.doc), Văn bản (.txt/.md) hoặc Hình ảnh (.png, .jpg, .webp).'));
+    }
+  }
+});
+
+const wrapMulterSingle = (multerInstance) => (req, res, next) => {
+  multerInstance.single('file')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({
+        success: false,
+        code: 'FILE_TOO_LARGE',
+        message: 'Dung lượng tệp vượt quá giới hạn cho phép!'
+      });
+    }
+    return res.status(400).json({
+      success: false,
+      code: 'INVALID_FILE_TYPE',
+      message: err.message || 'Tệp tải lên không hợp lệ!'
+    });
+  });
+};
+
 // ==============================
 // 1. ĐỀ THI (EXAM PAPERS)
 // ==============================
-router.post('/upload-paper-file', upload.single('file'), examPaperController.uploadPaperFile);
-router.post('/papers', examPaperController.createExamPaper);
-router.get('/papers', examPaperController.getExamPapers);
-router.get('/papers/:id', examPaperController.getExamPaperDetail);
-router.put('/papers/:id', examPaperController.updateExamPaper);
+router.post('/upload-paper-file', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(upload), examPaperController.uploadPaperFile);
+router.post('/generate-quiz-from-document', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(aiDocUpload), examPaperController.generateQuizFromDocument);
+router.get('/knowledge-documents', authMiddleware, requireStaffOrAdmin, examPaperController.getKnowledgeDocuments);
+router.post('/extract-scan-paper', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(aiDocUpload), examPaperController.extractScanPaperWithAi);
+router.post('/upload-question-media', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(mediaUpload), examPaperController.uploadQuestionMedia);
+router.post('/run-code-tests', authMiddleware, examPaperController.runCodeTests);
+router.post('/papers', authMiddleware, requireStaffOrAdmin, examPaperController.createExamPaper);
+router.get('/papers', authMiddleware, requireStaffOrAdmin, examPaperController.getExamPapers);
+router.get('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperController.getExamPaperDetail);
+router.put('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperController.updateExamPaper);
+router.delete('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperController.deleteExamPaper);
 
 // ==============================
 // 2. PHÒNG THI (EXAM ROOMS)
 // ==============================
-router.get('/rooms', examSessionController.getExamRooms);
-router.post('/rooms', examSessionController.createExamRoom);
+router.get('/rooms', authMiddleware, examSessionController.getExamRooms);
+router.post('/rooms', authMiddleware, requireStaffOrAdmin, examSessionController.createExamRoom);
 
 // ==============================
 // 3. CA THI & THÍ SINH (EXAM SESSIONS)
 // ==============================
-router.post('/sessions', authMiddleware, requireStaffRole, examSessionController.createExamSession);
-router.get('/sessions', examSessionController.getExamSessions);
-router.get('/sessions/:id', examSessionController.getExamSessionDetail);
-router.post('/sessions/:sessionId/assign-students', examSessionController.assignStudentsToSession);
-router.put('/sessions/:sessionId/students/:examStudentId', examSessionController.updateExamStudent);
-router.post('/sessions/:sessionId/generate-candidate-codes', examSessionController.bulkGenerateCandidateCodes);
-router.post('/sessions/:sessionId/add-student', examSessionController.addStudentToSession);
-router.post('/sessions/:sessionId/bulk-add-students', examSessionController.bulkAddStudentsToSession);
-router.delete('/sessions/:sessionId/students/:examStudentId', examSessionController.removeStudentFromSession);
-router.post('/sessions/:sessionId/end-session', examSessionController.endExamSession);
+router.post('/sessions/check-conflicts', authMiddleware, requireStaffOrAdmin, examSessionController.checkSessionConflictsEndpoint);
+router.get('/sessions/student-import-template', authMiddleware, requireStaffOrAdmin, examSessionController.downloadStudentImportTemplate);
+router.post('/sessions/parse-student-file', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(studentFileUpload), examSessionController.parseStudentImportFile);
+router.post('/sessions', authMiddleware, requireStaffOrAdmin, examSessionController.createExamSession);
+router.get('/sessions', authMiddleware, examSessionController.getExamSessions);
+router.get('/sessions/:id', authMiddleware, examSessionController.getExamSessionDetail);
+router.put('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.updateExamSession);
+router.delete('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.deleteExamSession);
+router.post('/sessions/:sessionId/cancel', authMiddleware, requireStaffOrAdmin, examSessionController.cancelExamSession);
+router.put('/sessions/:sessionId/proctor-config', authMiddleware, requireStaffOrAdmin, examSessionController.updateProctorConfig);
+router.post('/sessions/:sessionId/assign-students', authMiddleware, requireStaffOrAdmin, examSessionController.assignStudentsToSession);
+router.put('/sessions/:sessionId/students/:examStudentId', authMiddleware, requireStaffOrAdmin, examSessionController.updateExamStudent);
+router.post('/sessions/:sessionId/generate-candidate-codes', authMiddleware, requireStaffOrAdmin, examSessionController.bulkGenerateCandidateCodes);
+router.post('/sessions/:sessionId/add-student', authMiddleware, requireStaffOrAdmin, examSessionController.addStudentToSession);
+router.post('/sessions/:sessionId/bulk-add-students', authMiddleware, requireStaffOrAdmin, examSessionController.bulkAddStudentsToSession);
+router.delete('/sessions/:sessionId/students/:examStudentId', authMiddleware, requireStaffOrAdmin, examSessionController.removeStudentFromSession);
+router.post('/sessions/:sessionId/end-session', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, examSessionController.endExamSession);
 
 // ==============================
 // 4. THÍ SINH LÀM BÀI (CANDIDATE WORKSPACE)
 // ==============================
-router.get('/questions/:sessionStudentId', examSubmissionController.getSanitizedQuestions);
-router.post('/save-progress', examSubmissionController.saveProgress);
-router.post('/submit', examSubmissionController.submitExam);
-router.post('/unlock-late-student', proctorController.unlockLateStudent);
+router.get('/questions/:sessionStudentId', authMiddleware, examSubmissionController.getSanitizedQuestions);
+router.post('/save-progress', authMiddleware, examSubmissionController.saveProgress);
+router.post('/submit', authMiddleware, examSubmissionController.submitExam);
+router.post('/unlock-late-student', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, proctorController.unlockLateStudent);
 
 // ==============================
 // 5. TRA CỨU KẾT QUẢ & LỊCH THI
 // ==============================
-router.get('/results/:sessionStudentId', examSubmissionController.getStudentExamResult);
-router.get('/student-schedule', examSubmissionController.getStudentExamSchedule);
+router.get('/results/:sessionStudentId', authMiddleware, examSubmissionController.getStudentExamResult);
+router.get('/student-schedule', authMiddleware, examSubmissionController.getStudentExamSchedule);
 
 module.exports = router;

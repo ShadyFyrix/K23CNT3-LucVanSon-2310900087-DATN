@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { EXAMGUARD_COLORS } from '../../constants/theme.constants';
 
 export type BiometricScanStatus = 'idle' | 'scanning' | 'success' | 'failed';
@@ -15,7 +15,6 @@ interface FaceIdVerificationAnimationProps {
 
 /**
  * Component Hiệu ứng Sinh Trắc Học Face ID Verification Chuẩn Quốc Tế
- * Tham chiếu phong cách: IconScout Lottie Face ID Verification
  * Tự động đồng bộ với EXAMGUARD_COLORS (Muted Biometric Teal #0D9488 & Deep Academic Navy #1E40AF)
  */
 export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationProps> = ({
@@ -26,6 +25,7 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
   showLivenessRing = true,
   className = ''
 }) => {
+  const shouldReduceMotion = useReducedMotion();
   const isScanning = status === 'scanning';
   const isSuccess = status === 'success';
   const isFailed = status === 'failed';
@@ -46,33 +46,10 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
     : EXAMGUARD_COLORS.biometric[400];
 
   return (
-    <div className={`relative flex flex-col items-center justify-center select-none ${className}`}>
-      {/* Vòng hào quang xung quanh */}
-      <AnimatePresence>
-        {isScanning && (
-          <motion.div
-            initial={{ scale: 0.8, opacity: 0 }}
-            animate={{
-              scale: [0.95, 1.15, 0.95],
-              opacity: [0.15, 0.35, 0.15]
-            }}
-            transition={{
-              duration: 2.4,
-              repeat: Infinity,
-              ease: 'easeInOut'
-            }}
-            style={{
-              width: size * 1.35,
-              height: size * 1.35,
-              backgroundColor: EXAMGUARD_COLORS.biometric[500]
-            }}
-            className="absolute rounded-full blur-2xl pointer-events-none"
-          />
-        )}
-      </AnimatePresence>
-
+    <div className={`relative flex flex-col items-center justify-center ${className}`}>
       {/* SVG Canvas chứa khung Face ID và các điểm mốc sinh trắc học */}
       <motion.svg
+        aria-hidden="true"
         width={size}
         height={size}
         viewBox="0 0 200 200"
@@ -80,12 +57,12 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
         xmlns="http://www.w3.org/2000/svg"
         animate={
           isFailed
-            ? { x: [-6, 6, -4, 4, -2, 2, 0] }
-            : isSuccess
+            ? (shouldReduceMotion ? { opacity: 0.9 } : { x: [-6, 6, -4, 4, -2, 2, 0] })
+            : isSuccess && !shouldReduceMotion
             ? { scale: [1, 1.05, 1] }
             : {}
         }
-        transition={{ duration: 0.5 }}
+        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] as const }}
         className="relative z-10"
       >
         <defs>
@@ -120,8 +97,8 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
             strokeWidth="1.5"
             strokeDasharray="4 8"
             strokeOpacity="0.3"
-            animate={isScanning ? { rotate: 360 } : { rotate: 0 }}
-            transition={{ duration: 12, repeat: Infinity, ease: 'linear' }}
+            animate={isScanning ? (shouldReduceMotion ? { opacity: 0.5 } : { rotate: 360 }) : { rotate: 0 }}
+            transition={{ duration: 16, repeat: Infinity, ease: 'linear' }}
             style={{ transformOrigin: 'center' }}
           />
         )}
@@ -134,7 +111,7 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
           strokeWidth="4"
           strokeLinecap="round"
           filter="url(#biometricGlow)"
-          animate={isScanning ? { opacity: [0.8, 1, 0.8] } : { opacity: 0.9 }}
+          animate={isScanning && !shouldReduceMotion ? { opacity: [0.8, 1, 0.8] } : { opacity: 0.9 }}
           transition={{ duration: 1.5, repeat: Infinity }}
         />
         {/* Góc trên bên phải */}
@@ -144,7 +121,7 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
           strokeWidth="4"
           strokeLinecap="round"
           filter="url(#biometricGlow)"
-          animate={isScanning ? { opacity: [0.8, 1, 0.8] } : { opacity: 0.9 }}
+          animate={isScanning && !shouldReduceMotion ? { opacity: [0.8, 1, 0.8] } : { opacity: 0.9 }}
           transition={{ duration: 1.5, repeat: Infinity }}
         />
         {/* Góc dưới bên trái */}
@@ -154,7 +131,7 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
           strokeWidth="4"
           strokeLinecap="round"
           filter="url(#biometricGlow)"
-          animate={isScanning ? { opacity: [0.8, 1, 0.8] } : { opacity: 0.9 }}
+          animate={isScanning && !shouldReduceMotion ? { opacity: [0.8, 1, 0.8] } : { opacity: 0.9 }}
           transition={{ duration: 1.5, repeat: Infinity }}
         />
         {/* Góc dưới bên phải */}
@@ -164,7 +141,7 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
           strokeWidth="4"
           strokeLinecap="round"
           filter="url(#biometricGlow)"
-          animate={isScanning ? { opacity: [0.8, 1, 0.8] } : { opacity: 0.9 }}
+          animate={isScanning && !shouldReduceMotion ? { opacity: [0.8, 1, 0.8] } : { opacity: 0.9 }}
           transition={{ duration: 1.5, repeat: Infinity }}
         />
 
@@ -188,7 +165,7 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
               rx="4"
               ry="3"
               fill={bracketColor}
-              animate={isScanning ? { scale: [1, 1.25, 1] } : {}}
+              animate={isScanning && !shouldReduceMotion ? { scale: [1, 1.25, 1] } : {}}
               transition={{ duration: 1.2, repeat: Infinity }}
             />
             {/* Mắt phải */}
@@ -198,7 +175,7 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
               rx="4"
               ry="3"
               fill={bracketColor}
-              animate={isScanning ? { scale: [1, 1.25, 1] } : {}}
+              animate={isScanning && !shouldReduceMotion ? { scale: [1, 1.25, 1] } : {}}
               transition={{ duration: 1.2, repeat: Infinity, delay: 0.2 }}
             />
 
@@ -233,11 +210,11 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
         {/* ── 4. TIA LASER QUÉT SINH TRẮC HỌC CHUYỂN ĐỘNG LÊN XUỐNG ── */}
         {isScanning && (
           <motion.g
-            animate={{ y: [35, 135, 35] }}
+            animate={shouldReduceMotion ? { y: 85, opacity: 0.85 } : { y: [35, 135, 35] }}
             transition={{
-              duration: 2.2,
-              repeat: Infinity,
-              ease: 'easeInOut'
+              duration: shouldReduceMotion ? 0.3 : 2.0,
+              repeat: shouldReduceMotion ? 0 : Infinity,
+              ease: [0.16, 1, 0.3, 1] as const
             }}
           >
             {/* Chùm sáng đổ bóng theo vệt quét */}
@@ -300,8 +277,8 @@ export const FaceIdVerificationAnimation: React.FC<FaceIdVerificationAnimationPr
                 : 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30'
             }`}
           >
-            <span>ArcFace 512D:</span>
-            <span>{similarity}%</span>
+            <span>Độ tương khớp:</span>
+            <span className="tabular-nums">{similarity}%</span>
           </motion.div>
         )}
 

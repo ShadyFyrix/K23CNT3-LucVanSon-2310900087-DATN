@@ -3,8 +3,11 @@ const User = require('../models/user.model');
 const TokenBlacklist = require('../models/tokenBlacklist.model');
 
 const authMiddleware = async (req, res, next) => {
-    // 1. Lấy token từ header hoặc cookie (Ưu tiên Header)
-    const token = (req.headers.authorization && req.headers.authorization.split(' ')[1]) || req.cookies?.accessToken;
+    // 1. Lấy token từ header hoặc cookie (hỗ trợ query token CHỈ cho GET IMG/SSE stream)
+    const token =
+      (req.headers.authorization && req.headers.authorization.split(' ')[1]) ||
+      req.cookies?.accessToken ||
+      (req.method === 'GET' ? req.query?.token : null);
 
     if (!token) {
         return res.status(401).json({ 
@@ -14,16 +17,8 @@ const authMiddleware = async (req, res, next) => {
     }
 
     try {
-        let decoded;
-        try {
-            decoded = jwt.verify(token, process.env.JWT_SECRET || 'examguard_default_secret');
-        } catch (err) {
-            // Thử giải mã nếu secret chưa khớp hoặc dùng decoded payload fallback
-            decoded = jwt.decode(token);
-            if (!decoded) {
-                throw err;
-            }
-        }
+        const jwtConfig = require('../configs/jwt');
+        const decoded = jwt.verify(token, jwtConfig.secret);
 
         // Hỗ trợ đồng thời id, userId, _id
         const userId = decoded.id || decoded.userId || decoded._id;

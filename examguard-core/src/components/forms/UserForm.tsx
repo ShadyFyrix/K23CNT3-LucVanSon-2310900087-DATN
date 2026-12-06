@@ -34,6 +34,8 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const [showAvatarUrlInput, setShowAvatarUrlInput] = useState(false);
+  const [avatarUrlDraft, setAvatarUrlDraft] = useState('');
 
   const [formData, setFormData] = useState({
     fullName: '',
@@ -152,11 +154,8 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
   };
 
   const handlePromptUrl = () => {
-    const url = window.prompt('Nhập link URL ảnh đại diện:', formData.avatar || '');
-    if (url !== null) {
-      setImgError(false);
-      setFormData(prev => ({ ...prev, avatar: url.trim() }));
-    }
+    setAvatarUrlDraft(formData.avatar || '');
+    setShowAvatarUrlInput(prev => !prev);
   };
 
   const toggleRole = (roleId: string) => {
@@ -213,11 +212,11 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
         />
 
         <div className="relative group shrink-0">
-          <div className="w-24 h-24 rounded-2xl bg-white dark:bg-slate-850 flex items-center justify-center overflow-hidden border-2 border-slate-200 dark:border-slate-700 shadow-sm relative group">
+          <div className="w-24 h-24 rounded-2xl bg-white dark:bg-slate-900 flex items-center justify-center overflow-hidden border-2 border-slate-200 dark:border-slate-700 shadow-sm relative group">
             {isUploading ? (
               <div className="flex flex-col items-center justify-center gap-1">
                 <Loader2 className="w-7 h-7 animate-spin text-blue-600 dark:text-blue-400" />
-                <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold">Đang tải...</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-bold">Đang tải...</span>
               </div>
             ) : formData.avatar && !imgError ? (
               <img
@@ -229,7 +228,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
             ) : (
               <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-100 to-blue-50/60 dark:from-slate-900 dark:to-slate-800 text-slate-400">
                 <User className="w-10 h-10 text-blue-400" />
-                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-tighter mt-1">Mặc định</span>
+                <span className="text-[11px] font-semibold text-slate-400 mt-1">Mặc định</span>
               </div>
             )}
           </div>
@@ -237,6 +236,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
           {/* Quick trigger camera button */}
           <button
             type="button"
+            aria-label="Tải ảnh đại diện"
             disabled={isUploading}
             onClick={() => fileInputRef.current?.click()}
             className="absolute -bottom-2 -right-2 p-2 bg-blue-600 text-white rounded-xl shadow-md hover:bg-blue-700 transition-all cursor-pointer disabled:opacity-50"
@@ -249,7 +249,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
         <div className="flex-1 text-center sm:text-left space-y-2">
           <div>
             <h4 className="text-sm font-black text-slate-800 dark:text-white">Ảnh đại diện nhân sự</h4>
-            <p className="text-xs text-slate-400 dark:text-slate-500">Hỗ trợ định dạng JPG, PNG, WEBP (Tối đa 5MB). Nếu chưa có, hệ thống hiển thị icon mặc định.</p>
+            <p className="text-xs text-slate-400 dark:text-slate-500">JPG, PNG, WEBP · tối đa 5MB.</p>
           </div>
 
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
@@ -285,15 +285,47 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
               </button>
             )}
           </div>
+
+          {showAvatarUrlInput && (
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <input
+                type="url"
+                aria-label="URL ảnh đại diện nhân sự"
+                value={avatarUrlDraft}
+                onChange={e => setAvatarUrlDraft(e.target.value)}
+                placeholder="https://example.com/avatar.jpg"
+                className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 outline-none focus:border-blue-500"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setImgError(false);
+                  setFormData(prev => ({ ...prev, avatar: avatarUrlDraft.trim() }));
+                  setShowAvatarUrlInput(false);
+                }}
+                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg cursor-pointer"
+              >
+                Áp dụng
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAvatarUrlInput(false)}
+                className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-fullname" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <User className="w-3.5 h-3.5 text-blue-500" /> Họ và tên nhân viên
           </label>
           <input
+            id="user-fullname"
             required
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
             value={formData.fullName}
@@ -302,10 +334,11 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
           />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-email" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <Mail className="w-3.5 h-3.5 text-blue-500" /> Email đăng nhập
           </label>
           <input
+            id="user-email"
             required
             type="email"
             disabled={isEdit}
@@ -319,21 +352,23 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-phone" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <Phone className="w-3.5 h-3.5 text-teal-500" /> Số điện thoại
           </label>
           <input
-            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
+            id="user-phone"
+            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm tabular-nums text-slate-900 dark:text-slate-100 placeholder-slate-400"
             value={formData.phone}
             onChange={e => setFormData({ ...formData, phone: e.target.value })}
             placeholder="0912345678"
           />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-hometown" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <MapPin className="w-3.5 h-3.5 text-teal-500" /> Quê quán / Địa chỉ
           </label>
           <input
+            id="user-hometown"
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
             value={formData.hometown}
             onChange={e => setFormData({ ...formData, hometown: e.target.value })}
@@ -344,40 +379,43 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-yob" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <Calendar className="w-3.5 h-3.5 text-amber-500" /> Năm sinh
           </label>
           <input
+            id="user-yob"
             type="number"
-            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
+            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm tabular-nums text-slate-900 dark:text-slate-100 placeholder-slate-400"
             value={formData.yearOfBirth}
             onChange={e => setFormData({ ...formData, yearOfBirth: e.target.value })}
             placeholder="199x"
           />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-gender" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <Users className="w-3.5 h-3.5 text-amber-500" /> Giới tính
           </label>
           <select
+            id="user-gender"
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none font-bold text-sm text-slate-900 dark:text-slate-100"
             value={formData.gender}
             onChange={e => setFormData({ ...formData, gender: e.target.value })}
           >
-            <option value="">-- Chọn giới tính --</option>
-            <option value="male">Nam</option>
-            <option value="female">Nữ</option>
-            <option value="other">Khác</option>
+            <option value="" className="dark:bg-slate-900">-- Chọn giới tính --</option>
+            <option value="male" className="dark:bg-slate-900">Nam</option>
+            <option value="female" className="dark:bg-slate-900">Nữ</option>
+            <option value="other" className="dark:bg-slate-900">Khác</option>
           </select>
         </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-bank-name" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <CreditCard className="w-3.5 h-3.5 text-blue-500" /> Ngân hàng
           </label>
           <input
+            id="user-bank-name"
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
             value={formData.bankName}
             onChange={e => setFormData({ ...formData, bankName: e.target.value })}
@@ -385,11 +423,12 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
           />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-bank-account" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <CreditCard className="w-3.5 h-3.5 text-blue-500" /> Số tài khoản
           </label>
           <input
-            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
+            id="user-bank-account"
+            className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-bold text-sm tabular-nums text-slate-900 dark:text-slate-100 placeholder-slate-400"
             value={formData.bankAccountNumber}
             onChange={e => setFormData({ ...formData, bankAccountNumber: e.target.value })}
             placeholder="0123456789"
@@ -398,10 +437,11 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
       </div>
 
       <div className="space-y-1.5">
-        <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+        <label htmlFor="user-password" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
           <Lock className="w-3.5 h-3.5 text-blue-500" /> {isEdit ? "Mật khẩu mới (Để trống nếu không đổi)" : "Mật khẩu khởi tạo"}
         </label>
         <input
+          id="user-password"
           required={!isEdit}
           type="password"
           className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
@@ -413,36 +453,38 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-department" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <Briefcase className="w-3.5 h-3.5 text-teal-500" /> Phòng ban hạch toán
           </label>
           <select
+            id="user-department"
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none font-bold text-sm text-slate-900 dark:text-slate-100"
             value={formData.department}
             onChange={e => setFormData({ ...formData, department: e.target.value })}
           >
-            <option value="">-- Chọn đơn vị / phòng ban --</option>
-            <option value="khao_thi">Phòng Khảo thí & ĐBCL</option>
-            <option value="dao_tao">Phòng Quản lý Đào tạo</option>
-            <option value="cntt">Khoa Công nghệ Thông tin</option>
-            <option value="dien_tu">Khoa Điện - Điện tử</option>
-            <option value="kinh_te">Khoa Kinh tế & Quản trị</option>
-            <option value="ngoai_ngu">Khoa Ngoại ngữ</option>
-            <option value="giang_vien">Tổ Giảng viên / Giám thị coi thi</option>
-            <option value="sinh_vien">Khối Sinh viên / Thí sinh</option>
+            <option value="" className="dark:bg-slate-900">-- Chọn đơn vị / phòng ban --</option>
+            <option value="khao_thi" className="dark:bg-slate-900">Phòng Khảo thí & ĐBCL</option>
+            <option value="dao_tao" className="dark:bg-slate-900">Phòng Quản lý Đào tạo</option>
+            <option value="cntt" className="dark:bg-slate-900">Khoa Công nghệ Thông tin</option>
+            <option value="dien_tu" className="dark:bg-slate-900">Khoa Điện - Điện tử</option>
+            <option value="kinh_te" className="dark:bg-slate-900">Khoa Kinh tế & Quản trị</option>
+            <option value="ngoai_ngu" className="dark:bg-slate-900">Khoa Ngoại ngữ</option>
+            <option value="giang_vien" className="dark:bg-slate-900">Tổ Giảng viên / Giám thị coi thi</option>
+            <option value="sinh_vien" className="dark:bg-slate-900">Khối Sinh viên / Thí sinh</option>
           </select>
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <label htmlFor="user-status" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <Info className="w-3.5 h-3.5 text-teal-500" /> Trạng thái tài khoản
           </label>
           <select
+            id="user-status"
             className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none font-bold text-sm text-slate-900 dark:text-slate-100"
             value={formData.status}
             onChange={e => setFormData({ ...formData, status: e.target.value })}
           >
-            <option value="active">Đang hoạt động</option>
-            <option value="inactive">Đang tạm khóa</option>
+            <option value="active" className="dark:bg-slate-900">Đang hoạt động</option>
+            <option value="inactive" className="dark:bg-slate-900">Đang tạm khóa</option>
           </select>
         </div>
       </div>
@@ -450,10 +492,10 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
       {/* MULTI-ROLE SELECTION */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+          <span className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
             <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" /> Chọn Các Vai trò (Hỗ trợ 1 người có nhiều vai trò)
-          </label>
-          <span className="text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-0.5 rounded-lg border border-blue-200 dark:border-blue-900/40">
+          </span>
+          <span className="text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-0.5 rounded-lg border border-blue-200 dark:border-blue-900/40 tabular-nums">
             {selectedRoleIds.length} vai trò được chọn
           </span>
         </div>
@@ -462,26 +504,29 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
           {roles.filter(r => ['admin', 'academic', 'teacher', 'student'].includes(String(r.name).toLowerCase().trim())).map((role) => {
             const isSelected = selectedRoleIds.includes(role._id);
             return (
-              <div
+              <button
                 key={role._id}
+                type="button"
+                role="checkbox"
+                aria-checked={isSelected}
                 onClick={() => toggleRole(role._id)}
-                className={`cursor-pointer flex items-center justify-between px-3.5 py-2.5 rounded-xl transition-all border-2 select-none ${
+                className={`cursor-pointer flex items-center justify-between px-3.5 py-2.5 rounded-xl transition-all border-2 text-left ${
                   isSelected
                     ? 'bg-blue-600 border-blue-600 text-white shadow-md'
                     : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
                 <span className="text-[11px] font-black uppercase truncate pr-1">{role.name}</span>
-                <div className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                <span className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
                   isSelected ? 'bg-white text-blue-600 border-white' : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800'
                 }`}>
                   {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
-                </div>
-              </div>
+                </span>
+              </button>
             );
           })}
         </div>
-        {roles.length === 0 && <p className="text-[10px] text-rose-500 italic">Hệ thống chưa có vai trò nào. Hãy cấu hình ở mục Phân quyền.</p>}
+        {roles.length === 0 && <p className="text-[11px] text-rose-500 italic">Hệ thống chưa có vai trò nào. Hãy cấu hình ở mục Phân quyền.</p>}
       </div>
 
       <div className="flex gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
@@ -495,7 +540,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
         <button
           type="submit"
           disabled={isUploading}
-          className="flex-[2] py-3 bg-blue-600 text-white rounded-xl font-black shadow-xl shadow-blue-600/20 hover:bg-blue-700 transition-all uppercase tracking-widest text-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer active:scale-95"
+          className="flex-[2] py-3 bg-blue-600 text-white rounded-xl font-black shadow-xl hover:bg-blue-700 transition-all uppercase tracking-widest text-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer active:scale-95"
         >
           {isUploading ? (
             <>

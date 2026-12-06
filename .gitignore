@@ -11,6 +11,7 @@ __pycache__/
 .env
 .env.local
 .env.*.local
+.env.production
 
 # Build outputs
 dist/
@@ -31,6 +32,8 @@ yarn-error.log*
 Thumbs.db
 .vscode/
 .idea/
+~$*
+*.bak*
 
 # Uploads & Temporary files
 uploads/
@@ -40,3 +43,10 @@ registered_faces/
 scratch/
 skills/
 
+# Thesis docs & local AI/agent tooling (excluded from production server)
+docs_datn/
+.agents/
+.hallmark/
+.impeccable/
+graphify-out/
+data/

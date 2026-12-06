@@ -18,6 +18,7 @@ const QuestionSchema = new mongoose.Schema({
   },
   content: { type: String, required: true },
   image: { type: String, default: null },
+  imageCaption: { type: String, default: '' },
   score: { type: Number, required: true, default: 0.5 },
   
   // Dành riêng cho MULTIPLE_CHOICE
@@ -130,7 +131,7 @@ const ExamPaperSchema = new mongoose.Schema({
   // Cấu hình đề thi dạng File đính kèm (PDF / Word / Image)
   paperType: { 
     type: String, 
-    enum: ['STRUCTURED_QUIZ', 'FILE_ATTACHED'], 
+    enum: ['STRUCTURED_QUIZ', 'FILE_ATTACHED', 'STRUCTURED'], 
     default: 'STRUCTURED_QUIZ' 
   },
   structureType: {
@@ -146,10 +147,12 @@ const ExamPaperSchema = new mongoose.Schema({
   totalQuestions: { type: Number, default: 0 },
   submissionMode: { 
     type: String, 
-    enum: ['OMR_BUBBLE_SHEET', 'ESSAY_TEXT', 'FILE_UPLOAD', 'HYBRID'], 
+    enum: ['OMR_BUBBLE_SHEET', 'ESSAY_TEXT', 'FILE_UPLOAD', 'HYBRID', 'ONLINE_ONLY'], 
     default: 'OMR_BUBBLE_SHEET' 
   },
   answerKeyString: { type: String, default: '' }, // Ví dụ: "1:A, 2:B, 3:C, 4:D..."
+  containsEmbeddedAnswers: { type: Boolean, default: false },
+  hideOriginalFileFromCandidate: { type: Boolean, default: false },
 
   // Chuyên biệt cho Đấu trường Quiz & Gamification
   isQuizArena: { type: Boolean, default: false },

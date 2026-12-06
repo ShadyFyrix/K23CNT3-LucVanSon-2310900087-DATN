@@ -32,7 +32,14 @@ configureApiClient(
   // Force logout handler (bị admin thu hồi)
   () => {
     useAuthStore.getState().clearSession();
-    alert('⚡ Phiên đăng nhập của bạn đã bị thu hồi bởi quản trị viên.\n\nVui lòng đăng nhập lại.');
+    try {
+      window.sessionStorage.setItem(
+        'examguard_auth_notice',
+        'Phiên đăng nhập của bạn đã bị thu hồi bởi quản trị viên. Vui lòng đăng nhập lại.'
+      );
+    } catch {
+      // ignore sessionStorage errors
+    }
     safeRedirect('/login');
   },
   // Refresh failed handler - chỉ redirect nếu chưa ở /login
@@ -121,7 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const responseData = res.data.data || res.data;
     const { user: u, accessToken } = responseData;
 
-    if (!accessToken) throw new Error('Server không trả về mã truy cập (Token)');
+    if (!accessToken) throw new Error('Máy chủ không trả về mã truy cập');
 
     // ✅ Access token → RAM (Zustand) - KHÔNG localStorage
     // ✅ Refresh token → httpOnly cookie (server đã set tự động)

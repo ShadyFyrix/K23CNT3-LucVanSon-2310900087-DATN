@@ -21,6 +21,14 @@ const AiPoseSurveillanceLogSchema = new mongoose.Schema({
     type: String, 
     index: true 
   },
+  cameraId: {
+    type: String,
+    default: ''
+  },
+  seatKey: {
+    type: String,
+    default: ''
+  },
   source: { 
     type: String, 
     enum: ['CANDIDATE_WEBCAM', 'CCTV_SURVEILLANCE'], 
@@ -28,8 +36,34 @@ const AiPoseSurveillanceLogSchema = new mongoose.Schema({
   },
   postureState: { 
     type: String, 
-    enum: ['NORMAL_SITTING', 'STANDING', 'ABSENT', 'COLLAPSE', 'IRREGULAR_POSTURE'],
+    enum: [
+      'NORMAL_SITTING',
+      'STANDING',
+      'ABSENT',
+      'COLLAPSE',
+      'IRREGULAR_POSTURE',
+      'TURN_SIDE',
+      'HAND_RAISE',
+      'HEAD_DOWN',
+      'PHONE_DETECTED',
+      'BOOK_DETECTED',
+      'CROWDING_DETECTED',
+      'PROLONGED_IMMOBILITY',
+      'UNKNOWN'
+    ],
     required: true 
+  },
+  peopleCount: {
+    type: Number,
+    default: 0
+  },
+  detectedObjects: {
+    type: [String],
+    default: []
+  },
+  snapshotUrl: {
+    type: String,
+    default: ''
   },
   isImmobile: { 
     type: Boolean, 

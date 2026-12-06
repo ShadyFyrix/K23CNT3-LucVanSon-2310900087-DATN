@@ -394,4 +394,4 @@ if __name__ == "__main__":
     print(f"[*] MySQL Database:      {MYSQL_USER}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}")
     print(f"[*] MongoDB Database:    {MONGO_URI}")
     print("=" * 70)
-    app.run(host="0.0.0.0", port=FLASK_PORT, debug=True)
+    app.run(host="0.0.0.0", port=FLASK_PORT, debug=True, threaded=True, use_reloader=False)

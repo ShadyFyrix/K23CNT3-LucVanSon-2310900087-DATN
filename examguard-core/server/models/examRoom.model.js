@@ -66,6 +66,25 @@ const ExamRoomSchema = new mongoose.Schema({
     type: String, 
     default: '' // VD: 'rtsp://admin:pass@192.168.30.10:554/stream1'
   },
+  cameras: [{
+    cameraId: { type: String, required: true, trim: true },
+    name: { type: String, default: 'Camera Phòng Thi' },
+    position: {
+      type: String,
+      enum: ['FRONT_LEFT', 'FRONT_RIGHT', 'BACK_LEFT', 'BACK_RIGHT', 'CENTER_CEILING', 'KIOSK_DOOR'],
+      default: 'CENTER_CEILING'
+    },
+    vendorPreset: { type: String, default: 'GENERIC_RTSP' },
+    streamUrl: { type: String, default: '' },
+    resolution: { type: String, default: '1280x720' },
+    targetFps: { type: Number, default: 3 },
+    isActive: { type: Boolean, default: true },
+    seatRois: [{
+      seatKey: { type: String }, // VD: '1-2'
+      label: { type: String },
+      points: { type: [[Number]], default: [] } // Toạ độ chuẩn hóa [0..1]
+    }]
+  }],
   polygonRoi: { 
     type: Array, 
     default: [] // Toạ độ polygon các bàn để CCTV AI nhận diện vị trí

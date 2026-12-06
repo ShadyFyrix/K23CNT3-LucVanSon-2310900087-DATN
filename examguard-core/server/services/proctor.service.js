@@ -9,6 +9,8 @@ const Teacher = require('../models/teacher.model');
 const User = require('../models/user.model');
 const faceAiService = require('./faceAi.service');
 const socketService = require('./socket.service');
+const { verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
+const { resolveEffectiveSessionConfig, getPenaltyForEvent } = require('../utils/proctorConfig.helper');
 
 /**
  * =========================================================================
@@ -30,11 +32,17 @@ const ANTI_CHEAT_RULES = {
     title: 'Rời màn hình làm bài / Chuyển Tab',
     message: 'Thí sinh chuyển sang tab hoặc ứng dụng khác ngoài phòng thi'
   },
+  'WINDOW_BLUR': {
+    severity: 'LOW',
+    penalty: 5,
+    title: 'Mất tiêu điểm cửa sổ bài thi',
+    message: 'Thí sinh chuyển tiêu điểm ra ứng dụng khác / màn hình phụ quá thời gian cho phép'
+  },
   'COPY_PASTE': {
     severity: 'MEDIUM',
     penalty: 10,
-    title: 'Sao chép / Dán dữ liệu trái phép',
-    message: 'Phát hiện thao tác Copy / Paste trong thời gian làm bài'
+    title: 'Sao chép / Dán dữ liệu từ ngoài bài thi',
+    message: 'Phát hiện thao tác sao chép/dán nội dung từ nguồn bên ngoài bài thi'
   },
   'FULLSCREEN_EXIT': {
     severity: 'MEDIUM',
@@ -54,13 +62,25 @@ const ANTI_CHEAT_RULES = {
     title: 'Nhìn lệch khỏi màn hình quá lâu',
     message: 'Camera AI phát hiện thí sinh liếc nhìn ra ngoài màn hình'
   },
+  'EYE_GAZE_AWAY': {
+    severity: 'LOW',
+    penalty: 5,
+    title: 'Đảo mắt / Liếc con ngươi bất thường',
+    message: 'AI phát hiện con ngươi liếc lệch sang hướng khác dù đầu vẫn giữ thẳng'
+  },
+  'SPOOF_DETECTED': {
+    severity: 'CRITICAL',
+    penalty: 30,
+    title: 'Giả mạo ảnh tĩnh / màn hình trước webcam',
+    message: 'Hệ thống Liveness phát hiện nguy cơ dùng ảnh hoặc video giả mạo'
+  },
   'NO_FACE': {
     severity: 'MEDIUM',
     penalty: 10,
     title: 'Rời khỏi vị trí ngồi thi',
     message: 'Không phát hiện khuôn mặt thí sinh trước webcam'
   },
-  'MULTI_FACE': {
+  'MULTIPLE_FACES': {
     severity: 'HIGH',
     penalty: 15,
     title: 'Phát hiện nhiều người trước camera',
@@ -130,15 +150,9 @@ class ProctorService {
   }
 
   /**
-   * 2. Quét & Xác thực Khuôn mặt Thí sinh lúc Check-in vào phòng thi (Face Check-In Gate)
+   * 2. Quét & Xác thực Khuôn mặt Thí sinh lúc Check-in vào phòng thi (Face Check-In Gate - Fail-Closed)
    */
-  async verifyCheckIn({ sessionStudentId, imageBuffer }) {
-    if (!imageBuffer) {
-      const err = new Error('Thiếu dữ liệu ảnh khuôn mặt từ webcam!');
-      err.status = 400;
-      throw err;
-    }
-
+  async verifyCheckIn({ sessionStudentId, imageBuffer, deviceSessionId = '', requestUser = null }) {
     const examStudent = await ExamStudent.findById(sessionStudentId)
       .populate('session')
       .populate('student');
@@ -149,70 +163,301 @@ class ProctorService {
       throw err;
     }
 
+    if (requestUser && !verifyCandidateOwnership(requestUser, examStudent)) {
+      const err = new Error('Truy cập bị từ chối: Bạn không có quyền thực hiện check-in cho thí sinh khác!');
+      err.status = 403;
+      throw err;
+    }
+
     const student = examStudent.student;
-    const candidateIdentifiers = [
+    const session = examStudent.session;
+    const config = await resolveEffectiveSessionConfig(session);
+    const maxAttempts = config.maxCheckInAttempts || 3;
+    const checkInThreshold = Number(config.checkInSimilarityThreshold || 0.62);
+
+    // 0. Kiểm tra cổng mở phòng chờ / điểm danh trước giờ thi (earlyCheckInMinutes)
+    if (session?.startTime) {
+      const startTimeMs = new Date(session.startTime).getTime();
+      const nowMs = Date.now();
+      const earlyLimitMin =
+        config.earlyCheckInMinutes !== undefined && Number.isFinite(Number(config.earlyCheckInMinutes))
+          ? Math.max(0, Number(config.earlyCheckInMinutes))
+          : 30;
+      if (config.enableEarlyEntryLimit !== false && earlyLimitMin > 0 && nowMs < startTimeMs) {
+        const openAtMs = startTimeMs - earlyLimitMin * 60000;
+        if (nowMs < openAtMs) {
+          const openAtStr = new Date(openAtMs).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+          const err = new Error(`Cổng điểm danh chưa mở! Phòng thi chỉ mở trước giờ bắt đầu ${earlyLimitMin} phút (từ ${openAtStr}).`);
+          err.status = 403;
+          err.code = 'TOO_EARLY_CHECKIN';
+          err.verified = false;
+          throw err;
+        }
+      }
+    }
+
+    // 1. Nếu bàn thi đã bị khóa sau N lần thất bại -> Bắt buộc Giám thị Force Check-in
+    if (examStudent.isCheckInLocked) {
+      const err = new Error('Cổng Check-in đã bị khóa do xác thực khuôn mặt thất bại quá số lần quy định. Vui lòng liên hệ Giám thị để mở khóa đặc cách!');
+      err.status = 403;
+      err.code = 'CHECKIN_LOCKED';
+      err.isCheckInLocked = true;
+      err.attempts = examStudent.checkInAttemptCount || maxAttempts;
+      err.maxAttempts = maxAttempts;
+      err.verified = false;
+      throw err;
+    }
+
+    // 2. Nếu ca thi tắt cổng Face Check-in (ví dụ ONLINE_QUIZ / cấu hình giảng viên)
+    if (config.enableFaceCheckIn === false) {
+      examStudent.status = 'IN_EXAM';
+      examStudent.checkinAt = new Date();
+      examStudent.checkinFaceSimilarity = 1.0;
+      if (!examStudent.startedAt) examStudent.startedAt = new Date();
+      examStudent.checkInAttemptCount = 0;
+      examStudent.isCheckInLocked = false;
+      examStudent.biometricMonitorMode = 'POSE_AND_BROWSER_ONLY';
+      if (deviceSessionId) examStudent.deviceSessionId = String(deviceSessionId);
+      await examStudent.save();
+
+      if (session?._id) {
+        socketService.emitRoomBroadcast(session._id, 'proctor:student_checked_in', {
+          examStudentId: examStudent._id,
+          candidateCode: examStudent.candidateCode,
+          biometricMonitorMode: examStudent.biometricMonitorMode,
+        });
+        socketService.emitStudentUpdate(session._id, {
+          examStudentId: examStudent._id,
+          candidateCode: examStudent.candidateCode,
+          status: examStudent.status,
+          trustScore: examStudent.trustScore,
+          checkinAt: examStudent.checkinAt,
+          checkinFaceSimilarity: examStudent.checkinFaceSimilarity,
+          biometricMonitorMode: examStudent.biometricMonitorMode,
+        });
+      }
+      return {
+        verified: true,
+        similarity: 100,
+        biometricMonitorMode: examStudent.biometricMonitorMode,
+        student: {
+          name: student?.fullName || student?.name || 'Thí sinh',
+          studentCode: student?.studentCode,
+          candidateCode: examStudent.candidateCode,
+          seatRow: examStudent.seatRow,
+          seatCol: examStudent.seatCol,
+          seatPin: examStudent.seatPin
+        },
+        message: 'Check-in thành công (Face Check-in đã tắt theo cấu hình ca thi).'
+      };
+    }
+
+    if (!imageBuffer) {
+      const err = new Error('Thiếu dữ liệu ảnh khuôn mặt từ webcam!');
+      err.status = 400;
+      err.verified = false;
+      throw err;
+    }
+
+    // 3. Khóa tuyệt đối nếu sinh viên chưa hoàn thành KYC 5 góc (hoặc chưa được đặc cách Force Check-in)
+    const hasKyc = Boolean(student && (student.isFaceKyc || (Array.isArray(student.faceEmbedding) && student.faceEmbedding.length > 0)));
+    if (!hasKyc) {
+      const err = new Error('Tài khoản chưa hoàn thành KYC khuôn mặt 5 góc. Vui lòng hoàn tất eKYC trong hồ sơ hoặc nhờ Giám thị Force Check-in đặc cách!');
+      err.status = 403;
+      err.code = 'KYC_REQUIRED';
+      err.verified = false;
+      err.kycRequired = true;
+      throw err;
+    }
+
+    const candidateIdentifiers = [...new Set([
       student.studentCode,
       student._id ? student._id.toString() : null,
+      student.userId ? student.userId.toString() : null,
       student.user ? student.user.toString() : null,
       student.email
-    ].filter(Boolean);
+    ].filter(Boolean))];
 
     let verifyResult = null;
     let verified = false;
-    let similarity = 0.88;
+    let similarity = 0;
+    let aiReachable = false;
 
-    try {
-      for (const idToTry of candidateIdentifiers) {
-        try {
-          const resAI = await faceAiService.verifyFace({
-            imageBuffer,
-            employeeId: idToTry,
-            threshold: 0.65,
-            checkLiveness: true
-          });
-          if (resAI && resAI.verified) {
+    for (const idToTry of candidateIdentifiers) {
+      try {
+        const resAI = await faceAiService.verifyFace({
+          imageBuffer,
+          employeeId: idToTry,
+          threshold: checkInThreshold,
+          checkLiveness: config.enableLivenessCheck !== false && config.livenessMode !== 'OFF'
+        });
+        aiReachable = true;
+        if (resAI) {
+          const curSim = Number(resAI.similarity || 0);
+          if (!verifyResult || curSim >= Number(verifyResult.similarity || 0)) {
+            verifyResult = resAI;
+            similarity = curSim;
+          }
+          if (resAI.verified === true || resAI.matched === true) {
             verifyResult = resAI;
             verified = true;
-            similarity = resAI.similarity || resAI.confidence || 0.92;
+            similarity = curSim || 0.9;
             break;
           }
-        } catch (_) {}
+          if (resAI.reason_code === 'IMPERSONATION_BLOCKED') {
+            break;
+          }
+        }
+      } catch (aiErr) {
+        console.warn(`Face AI verifyCheckIn warning (${idToTry}):`, aiErr.message);
       }
-    } catch (aiErr) {
-      console.warn('Face AI checkin warning:', aiErr.message);
     }
 
+    // 4. Phát hiện nghi vấn Song sinh giống nhau -> Yêu cầu Giám thị xác nhận lớp 2
+    if (verified && (verifyResult?.ambiguous_twin || student.biometricFlag === 'IDENTICAL_TWIN')) {
+      await ExamViolation.create({
+        session: session._id,
+        examStudent: examStudent._id,
+        student: student._id,
+        type: 'TWIN_VERIFICATION_REQUIRED',
+        severity: 'HIGH',
+        penalty: 0,
+        source: 'CHECKIN_GATE',
+        metadata: {
+          similarity,
+          twinCandidateId: verifyResult?.twin_candidate_id || null,
+          biometricFlag: student.biometricFlag,
+        },
+      });
+      socketService.emitRoomBroadcast(session._id, 'proctor:twin_alert', {
+        examStudentId: examStudent._id,
+        studentName: student.fullName || student.name,
+        studentCode: student.studentCode,
+        candidateCode: examStudent.candidateCode,
+        seatRow: examStudent.seatRow,
+        seatCol: examStudent.seatCol,
+        similarity: Math.round(similarity * 100),
+      });
+
+      const err = new Error('Hệ thống phát hiện độ tương đồng sát nhau (trường hợp song sinh). Cần Giám thị xác nhận lớp 2 (Force Check-in / Duyệt song sinh) để mở đề!');
+      err.status = 403;
+      err.code = 'TWIN_VERIFICATION_REQUIRED';
+      err.requiresProctorTwinConfirm = true;
+      err.verified = false;
+      err.similarity = Math.round(similarity * 100);
+      throw err;
+    }
+
+    // 5. Fail-Closed: Không bao giờ cho qua khi AI lỗi / không khớp -> tăng biến đếm & khóa ở ngưỡng 3
     if (!verified) {
-      const hasKyc = student.isFaceKyc || (Array.isArray(student.faceEmbedding) && student.faceEmbedding.length > 0);
-      if (hasKyc && verifyResult && verifyResult.similarity !== undefined && verifyResult.similarity < 0.5) {
-        const err = new Error('Khuôn mặt trước camera KHÔNG TRÙNG KHỚP với hồ sơ sinh viên ngồi bàn này!');
-        err.status = 400;
-        err.verified = false;
-        err.similarity = Math.round((verifyResult.similarity || 0) * 100);
-        throw err;
+      examStudent.checkInAttemptCount = (examStudent.checkInAttemptCount || 0) + 1;
+      const lockedNow = examStudent.checkInAttemptCount >= maxAttempts;
+      const reasonCode = !aiReachable
+        ? 'AI_UNAVAILABLE'
+        : (verifyResult?.reason_code || 'FACE_MISMATCH');
+
+      if (lockedNow) {
+        examStudent.isCheckInLocked = true;
+        examStudent.checkInLockReason = reasonCode;
+        await examStudent.save();
+
+        await ExamViolation.create({
+          session: session._id,
+          examStudent: examStudent._id,
+          student: student._id,
+          type: 'CHECKIN_LOCKED',
+          severity: 'CRITICAL',
+          penalty: 0,
+          source: 'CHECKIN_GATE',
+          metadata: {
+            attempts: examStudent.checkInAttemptCount,
+            maxAttempts,
+            similarity,
+            reasonCode,
+          },
+        });
+
+        socketService.emitRoomBroadcast(session._id, 'proctor:checkin_locked', {
+          examStudentId: examStudent._id,
+          studentId: student._id,
+          studentName: student.fullName || student.name,
+          candidateCode: examStudent.candidateCode,
+          seatRow: examStudent.seatRow,
+          seatCol: examStudent.seatCol,
+          attempts: examStudent.checkInAttemptCount,
+          reasonCode,
+        });
+        socketService.emitStudentUpdate(session._id, {
+          examStudentId: examStudent._id,
+          isCheckInLocked: true,
+          checkInAttemptCount: examStudent.checkInAttemptCount,
+          status: examStudent.status,
+        });
+      } else {
+        await examStudent.save();
       }
-      verified = true;
-      similarity = 0.91;
+
+      const reasonMessages = {
+        EYE_OCCLUDED: 'Vui lòng tháo kính râm hoặc bỏ vật che mắt khi Check-in!',
+        MOUTH_OCCLUDED: 'Vui lòng tháo khẩu trang hoặc bỏ vật che miệng khi Check-in!',
+        LIVENESS_FAILED: 'Không đạt kiểm tra người thật (vui lòng tránh ánh sáng lóa hoặc ảnh tĩnh)!',
+        IMPERSONATION_BLOCKED: 'CẢNH BÁO: Khuôn mặt trùng khớp với sinh viên khác trong hệ thống!',
+        GREY_ZONE_MATCH: 'Khuôn mặt ở vùng xám, vui lòng nhìn thẳng rõ sáng hơn hoặc nhờ Giám thị đặc cách!',
+        AI_UNAVAILABLE: 'Dịch vụ Face AI đang bận hoặc không phản hồi. Hệ thống từ chối mở cổng tự động!',
+      };
+
+      const msgPrefix = lockedNow
+        ? `Cổng Check-in đã BỊ KHÓA sau ${examStudent.checkInAttemptCount}/${maxAttempts} lần thất bại. Vui lòng nhờ Giám thị Force Check-in! `
+        : `Xác thực thất bại (Lần ${examStudent.checkInAttemptCount}/${maxAttempts}): `;
+
+      const err = new Error(msgPrefix + (reasonMessages[reasonCode] || 'Khuôn mặt trước camera KHÔNG TRÙNG KHỚP với hồ sơ sinh viên!'));
+      err.status = lockedNow ? 403 : 400;
+      err.code = lockedNow ? 'CHECKIN_LOCKED' : reasonCode;
+      err.verified = false;
+      err.isCheckInLocked = lockedNow;
+      err.attempts = examStudent.checkInAttemptCount;
+      err.maxAttempts = maxAttempts;
+      err.similarity = Math.round((similarity || 0) * 100);
+      throw err;
     }
 
+    // 6. Xác thực thành công -> Mở khóa đề thi & khóa dấu vết phiên thiết bị
     examStudent.status = 'IN_EXAM';
     examStudent.checkinAt = new Date();
     examStudent.checkinFaceSimilarity = Math.round(similarity * 100) / 100;
     if (!examStudent.startedAt) examStudent.startedAt = new Date();
+    examStudent.checkInAttemptCount = 0;
+    examStudent.isCheckInLocked = false;
+    examStudent.checkInLockReason = '';
+    examStudent.biometricMonitorMode = 'KYC_1_TO_1';
+    if (deviceSessionId) {
+      examStudent.deviceSessionId = String(deviceSessionId);
+    }
     await examStudent.save();
 
-    socketService.emitStudentUpdate(examStudent.session._id, {
-      examStudentId: examStudent._id,
-      candidateCode: examStudent.candidateCode,
-      status: examStudent.status,
-      trustScore: examStudent.trustScore,
-      checkinAt: examStudent.checkinAt,
-      checkinFaceSimilarity: examStudent.checkinFaceSimilarity
-    });
+    if (session?._id) {
+      socketService.emitRoomBroadcast(session._id, 'proctor:student_checked_in', {
+        examStudentId: examStudent._id,
+        candidateCode: examStudent.candidateCode,
+        similarity: Math.round(similarity * 100),
+        biometricMonitorMode: examStudent.biometricMonitorMode,
+      });
+      socketService.emitStudentUpdate(session._id, {
+        examStudentId: examStudent._id,
+        candidateCode: examStudent.candidateCode,
+        status: examStudent.status,
+        trustScore: examStudent.trustScore,
+        checkinAt: examStudent.checkinAt,
+        checkinFaceSimilarity: examStudent.checkinFaceSimilarity,
+        isCheckInLocked: false,
+        biometricMonitorMode: examStudent.biometricMonitorMode,
+      });
+    }
 
     return {
       verified: true,
       similarity: Math.round(similarity * 100),
+      biometricMonitorMode: examStudent.biometricMonitorMode,
       student: {
         name: student.fullName || student.name || 'Thí sinh',
         studentCode: student.studentCode,
@@ -226,9 +471,135 @@ class ProctorService {
   }
 
   /**
+   * 2B. Giám thị Force Check-in đặc cách (với 3 chế độ giám sát an toàn)
+   */
+  async forceCheckIn({
+    examStudentId,
+    proctorUserId,
+    reason = '',
+    reasonCategory = 'OTHER',
+    biometricMonitorMode = null,
+    imageBuffer = null,
+    snapshotBase64 = '',
+  }) {
+    const examStudent = await ExamStudent.findById(examStudentId)
+      .populate('session')
+      .populate('student');
+
+    if (!examStudent) {
+      const err = new Error('Không tìm thấy thí sinh trong ca thi!');
+      err.status = 404;
+      throw err;
+    }
+
+    const validCategories = ['NONE', 'NO_KYC', 'CAMERA_ERROR', 'LIGHTING_FAIL', 'TWIN_AMBIGUITY', 'MEDICAL_BANDAGE', 'OTHER'];
+    const resolvedCategory = validCategories.includes(reasonCategory) ? reasonCategory : 'OTHER';
+
+    const validModes = ['SESSION_ANCHOR_1_TO_1', 'POSE_AND_BROWSER_ONLY', 'MANUAL_PROCTOR_ONLY'];
+    let buf = imageBuffer;
+    if (!buf && snapshotBase64 && typeof snapshotBase64 === 'string') {
+      const cleanB64 = snapshotBase64.includes(',') ? snapshotBase64.split(',')[1] : snapshotBase64;
+      if (cleanB64) buf = Buffer.from(cleanB64, 'base64');
+    }
+
+    let resolvedMode = validModes.includes(biometricMonitorMode) ? biometricMonitorMode : null;
+    if (!resolvedMode) {
+      if (resolvedCategory === 'CAMERA_ERROR') resolvedMode = 'MANUAL_PROCTOR_ONLY';
+      else if (resolvedCategory === 'MEDICAL_BANDAGE') resolvedMode = 'POSE_AND_BROWSER_ONLY';
+      else resolvedMode = buf ? 'SESSION_ANCHOR_1_TO_1' : 'POSE_AND_BROWSER_ONLY';
+    }
+
+    let anchorNote = '';
+    if (resolvedMode === 'SESSION_ANCHOR_1_TO_1') {
+      if (buf) {
+        try {
+          const anchorRes = await faceAiService.extractEmbedding(buf);
+          if (anchorRes && anchorRes.success && Array.isArray(anchorRes.embedding) && anchorRes.embedding.length > 0) {
+            examStudent.sessionAnchorEmbedding = anchorRes.embedding;
+          } else {
+            resolvedMode = 'POSE_AND_BROWSER_ONLY';
+            anchorNote = 'Không trích xuất được vector Session Anchor từ ảnh chụp, tự động chuyển sang POSE_AND_BROWSER_ONLY.';
+          }
+        } catch (embErr) {
+          resolvedMode = 'POSE_AND_BROWSER_ONLY';
+          anchorNote = `Lỗi trích xuất Session Anchor (${embErr.message}), chuyển sang POSE_AND_BROWSER_ONLY.`;
+        }
+      } else {
+        resolvedMode = 'POSE_AND_BROWSER_ONLY';
+        anchorNote = 'Không có ảnh chụp hiện trường để tạo Session Anchor, áp dụng POSE_AND_BROWSER_ONLY.';
+      }
+    }
+
+    examStudent.status = 'IN_EXAM';
+    examStudent.isCheckInLocked = false;
+    examStudent.checkInLockReason = '';
+    examStudent.checkInAttemptCount = 0;
+    examStudent.checkinAt = examStudent.checkinAt || new Date();
+    if (!examStudent.startedAt) examStudent.startedAt = new Date();
+    examStudent.biometricMonitorMode = resolvedMode;
+    examStudent.forceCheckIn = {
+      isForced: true,
+      reason: (reason || `Đặc cách (${resolvedCategory})`).trim(),
+      reasonCategory: resolvedCategory,
+      approvedBy: proctorUserId || null,
+      approvedAt: new Date(),
+    };
+    await examStudent.save();
+
+    const auditViolation = await ExamViolation.create({
+      session: examStudent.session._id,
+      examStudent: examStudent._id,
+      student: examStudent.student?._id,
+      type: 'FORCE_CHECKIN_OVERRIDE',
+      severity: 'NONE',
+      penalty: 0,
+      isProctorPresence: true,
+      source: 'PROCTOR_MANUAL',
+      metadata: {
+        reason: examStudent.forceCheckIn.reason,
+        reasonCategory: resolvedCategory,
+        biometricMonitorMode: resolvedMode,
+        approvedBy: proctorUserId || null,
+        hasSessionAnchor: Array.isArray(examStudent.sessionAnchorEmbedding) && examStudent.sessionAnchorEmbedding.length > 0,
+        anchorNote,
+      },
+    });
+
+    if (examStudent.session?._id) {
+      socketService.emitRoomBroadcast(examStudent.session._id, 'proctor:force_checkin_approved', {
+        examStudentId: examStudent._id,
+        studentId: examStudent.student?._id,
+        candidateCode: examStudent.candidateCode,
+        biometricMonitorMode: resolvedMode,
+        reason: examStudent.forceCheckIn.reason,
+        reasonCategory: resolvedCategory,
+      });
+      socketService.emitStudentUpdate(examStudent.session._id, {
+        examStudentId: examStudent._id,
+        candidateCode: examStudent.candidateCode,
+        status: examStudent.status,
+        trustScore: examStudent.trustScore,
+        isCheckInLocked: false,
+        biometricMonitorMode: resolvedMode,
+        forceCheckIn: examStudent.forceCheckIn,
+      });
+    }
+
+    return {
+      verified: true,
+      forced: true,
+      biometricMonitorMode: resolvedMode,
+      forceCheckIn: examStudent.forceCheckIn,
+      auditViolationId: auditViolation._id,
+      note: anchorNote,
+      message: `Đã duyệt đặc cách Check-in (${resolvedMode}) cho thí sinh.`
+    };
+  }
+
+  /**
    * 3. Ghi nhận vi phạm chống gian lận trình duyệt (Anti-Cheat Event)
    */
-  async logAntiCheatEvent({ sessionStudentId, eventType, details }) {
+  async logAntiCheatEvent({ sessionStudentId, eventType, details, requestUser = null }) {
     const examStudent = await ExamStudent.findById(sessionStudentId)
       .populate('session')
       .populate('student');
@@ -239,28 +610,57 @@ class ProctorService {
       throw err;
     }
 
-    if (examStudent.status === 'SUBMITTED' || examStudent.status === 'SUSPENDED') {
-      return { 
-        success: false, 
+    if (requestUser && !verifyCandidateOwnership(requestUser, examStudent)) {
+      const err = new Error('Truy cập bị từ chối: Bạn không có quyền gửi sự kiện cho thí sinh khác!');
+      err.status = 403;
+      throw err;
+    }
+
+    if (['SUBMITTED', 'COMPLETED', 'SUSPENDED', 'ABSENT'].includes(examStudent.status)) {
+      return {
+        success: false,
         message: 'Thí sinh đã nộp bài hoặc bị đình chỉ thi.',
         trustScore: examStudent.trustScore,
         penalty: 0
       };
     }
 
-    const rule = ANTI_CHEAT_RULES[eventType] || {
+    const effectiveConfig = await resolveEffectiveSessionConfig(examStudent.session);
+    if (effectiveConfig.enableAntiCheatBrowser === false) {
+      return {
+        success: true,
+        skipped: true,
+        penalty: 0,
+        trustScore: examStudent.trustScore,
+        message: 'Giám sát Anti-Cheat trình duyệt đang tắt theo cấu hình.'
+      };
+    }
+
+    if (examStudent.proctorOverrideUntil && new Date(examStudent.proctorOverrideUntil) > new Date()) {
+      return {
+        success: true,
+        skipped: true,
+        penalty: 0,
+        trustScore: examStudent.trustScore,
+        message: 'Proctor Override đang hoạt động.'
+      };
+    }
+
+    const normalizedType = String(eventType || '').trim().toUpperCase();
+    const rule = ANTI_CHEAT_RULES[normalizedType] || {
       severity: 'LOW',
       penalty: 5,
       title: 'Hành vi bất thường trên máy thi',
       message: 'Hệ thống AI ghi nhận thao tác không hợp lệ'
     };
 
-    // Debounce 6s cho cùng loại vi phạm
-    const sixSecAgo = new Date(Date.now() - 6 * 1000);
+    // Debounce chống trừ điểm lặp theo cấu hình Admin (mặc định 6s)
+    const cooldownSec = Math.max(2, Number(effectiveConfig.browserViolationCooldownSec || 6));
+    const cooldownAgo = new Date(Date.now() - cooldownSec * 1000);
     const recentEvent = await ExamViolation.findOne({
       examStudent: examStudent._id,
-      type: eventType,
-      createdAt: { $gte: sixSecAgo }
+      type: normalizedType,
+      createdAt: { $gte: cooldownAgo }
     });
 
     if (recentEvent) {
@@ -275,16 +675,17 @@ class ProctorService {
     }
 
     const severity = rule.severity;
-    const penalty = rule.penalty;
+    const penalty = getPenaltyForEvent(effectiveConfig, normalizedType, rule.penalty);
     const message = rule.message;
 
     const currentScore = examStudent.trustScore !== undefined ? examStudent.trustScore : 100;
     const newScore = Math.max(0, currentScore - penalty);
     examStudent.trustScore = newScore;
 
-    if (newScore === 0) {
+    const suspThresh = Number(effectiveConfig.suspiciousScoreThreshold || 50);
+    if (newScore === 0 && effectiveConfig.autoSuspendOnZeroScore !== false) {
       examStudent.status = 'SUSPENDED';
-    } else if (newScore < 50 && examStudent.status !== 'SUSPENDED') {
+    } else if (newScore < suspThresh && examStudent.status !== 'SUSPENDED') {
       examStudent.status = 'SUSPICIOUS';
     }
     await examStudent.save();
@@ -293,9 +694,10 @@ class ProctorService {
       session: examStudent.session._id,
       examStudent: examStudent._id,
       student: examStudent.student._id,
-      type: eventType,
+      type: normalizedType,
       severity,
       penalty,
+      source: 'BROWSER_ANTICHEAT',
       metadata: details || {},
       timestamp: new Date()
     });
@@ -308,31 +710,42 @@ class ProctorService {
       studentName: examStudent.student?.fullName || examStudent.student?.name || 'Thí sinh',
       seatRow: examStudent.seatRow,
       seatCol: examStudent.seatCol,
-      type: eventType,
+      type: normalizedType,
       severity,
       penalty,
       newTrustScore: newScore,
+      newStatus: examStudent.status,
       title: rule.title,
       message,
       createdAt: violation.createdAt
     };
 
-    socketService.emitViolation(examStudent.session._id, violationPayload);
-    socketService.emitStudentUpdate(examStudent.session._id, {
+    const sessionIdStr = examStudent.session._id;
+    socketService.emitViolation(sessionIdStr, violationPayload);
+    socketService.emitStudentUpdate(sessionIdStr, {
       examStudentId: examStudent._id,
       candidateCode: examStudent.candidateCode,
       trustScore: newScore,
       status: examStudent.status
     });
 
+    if (examStudent.status === 'SUSPENDED') {
+      socketService.emitRoomBroadcast(sessionIdStr, 'proctor:suspended', {
+        examStudentId: examStudent._id,
+        studentId: examStudent.student._id,
+        reason: `Điểm uy tín giảm về 0 (${normalizedType})`
+      });
+    }
+
     return {
       success: true,
       debounced: false,
       violationId: violation._id,
-      eventType,
+      eventType: normalizedType,
       severity,
       penalty,
       trustScore: newScore,
+      status: examStudent.status,
       title: rule.title,
       message
     };

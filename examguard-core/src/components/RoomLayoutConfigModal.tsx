@@ -20,7 +20,10 @@ import {
   Layers,
   Sliders,
   Settings2,
-  Video
+  Video,
+  Wifi,
+  Play,
+  Crosshair
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { apiClient } from '../api/apiClient';
@@ -77,8 +80,26 @@ export function RoomLayoutConfigModal({
   );
   const [photoOpacity, setPhotoOpacity] = useState<number>(45);
 
-  // Camera RTSP stream URL
+  // Camera RTSP stream URL (tương thích cũ) & Danh sách Multi-Camera mới
   const [rtspUrl, setRtspUrl] = useState<string>(room?.rtspCameraUrl || '');
+  const [cameras, setCameras] = useState<any[]>([]);
+  const [selectedCamIdx, setSelectedCamIdx] = useState<number>(0);
+
+  // Builder tạo URL nhanh theo hãng camera
+  const [builderIp, setBuilderIp] = useState('192.168.1.64');
+  const [builderPort, setBuilderPort] = useState('554');
+  const [builderUser, setBuilderUser] = useState('admin');
+  const [builderPass, setBuilderPass] = useState('123456');
+  const [builderChannel, setBuilderChannel] = useState('1');
+
+  // Kiểm tra kết nối camera, ONVIF LAN & Vẽ vùng bàn ROI
+  const [testingCam, setTestingCam] = useState(false);
+  const [camPreviewImg, setCamPreviewImg] = useState<string>('');
+  const [camProbeInfo, setCamProbeInfo] = useState<{ resolution?: string; fps?: number; sourceType?: string } | null>(null);
+  const [discoveringOnvif, setDiscoveringOnvif] = useState(false);
+  const [onvifDevices, setOnvifDevices] = useState<Array<{ ip: string; xaddrs?: string; suggested_rtsp: string }>>([]);
+  const [roiTargetSeat, setRoiTargetSeat] = useState<string>('1-1');
+  const [drawingPoints, setDrawingPoints] = useState<number[][]>([]);
 
   // Trạng thái AI Phân tích hình ảnh phòng thi (AI Computer Vision Scan)
   const [analyzing, setAnalyzing] = useState<boolean>(false);
@@ -108,9 +129,50 @@ export function RoomLayoutConfigModal({
       setCustomLabels(room.layoutConfig?.customLabels || {});
       setRoomPhoto(room.roomPhoto || '');
       setRtspUrl(room.rtspCameraUrl || '');
+      if (Array.isArray(room.cameras) && room.cameras.length > 0) {
+        setCameras(room.cameras);
+      } else if (room.rtspCameraUrl) {
+        setCameras([{
+          cameraId: `${room.code || 'ROOM'}_CAM1`,
+          name: `Camera ${room.code || 'Chính'}`,
+          position: 'CENTER_CEILING',
+          vendorPreset: 'CUSTOM',
+          streamUrl: room.rtspCameraUrl,
+          resolution: '1280x720',
+          targetFps: 3,
+          isActive: true,
+          seatRois: Array.isArray(room.polygonRoi) ? room.polygonRoi : []
+        }]);
+      } else {
+        setCameras([]);
+      }
+      setSelectedCamIdx(0);
+      setCamPreviewImg('');
+      setCamProbeInfo(null);
+      setDrawingPoints([]);
       setViewMode(room.roomPhoto ? 'OVERLAY' : 'MATRIX');
     }
   }, [room]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (editingSeatKey) {
+          setEditingSeatKey(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, editingSeatKey, onClose]);
 
   if (!isOpen || !room) return null;
 
@@ -143,7 +205,7 @@ export function RoomLayoutConfigModal({
       }
     }
     setCustomLabels(newLabels);
-    toast.success(`Đã tự động tạo sơ đồ ${pRows} dãy × ${pCols} cột (${pRows * pCols} bàn)!`, { icon: '⚡' });
+    toast.success(`Đã tự động tạo sơ đồ ${pRows} dãy × ${pCols} cột (${pRows * pCols} bàn)!`);
   };
 
   // 2. Bật / Tắt trạng thái ghế (Active vs Disabled)
@@ -197,7 +259,7 @@ export function RoomLayoutConfigModal({
       const base64 = event.target?.result as string;
       setRoomPhoto(base64);
       setViewMode('OVERLAY');
-      toast.success('Đã nạp hình chụp phòng thi thực tế!', { icon: '📸' });
+      toast.success('Đã nạp hình chụp phòng thi thực tế!');
     };
     reader.readAsDataURL(file);
   };
@@ -222,7 +284,7 @@ export function RoomLayoutConfigModal({
           stream.getTracks().forEach(track => track.stop());
           setRoomPhoto(dataUrl);
           setViewMode('OVERLAY');
-          toast.success('Đã chụp ảnh phòng thi từ Camera!', { icon: '📸' });
+          toast.success('Đã chụp ảnh phòng thi từ Camera!');
         }, 800);
       };
     } catch (err: any) {
@@ -251,7 +313,7 @@ export function RoomLayoutConfigModal({
       if (res.data?.success) {
         setAnalysisResult(res.data.data);
         setShowAiBoxes(true);
-        toast.success('AI đã phân tích thành công vị trí bảng, cửa và số bàn ghế!', { icon: '🤖' });
+        toast.success('AI đã phân tích thành công vị trí bảng, cửa và số bàn ghế!');
       } else {
         toast.error('Lỗi khi phân tích ảnh phòng');
       }
@@ -278,7 +340,7 @@ export function RoomLayoutConfigModal({
       setCustomLabels(rec.customLabels);
     }
     setViewMode('OVERLAY');
-    toast.success(`Đã tự động áp dụng sơ đồ AI: ${rec.rows} Dãy × ${rec.cols} Cột, Bảng ở chính diện, Cửa bên trái!`, { icon: '🎯' });
+    toast.success(`Đã tự động áp dụng sơ đồ AI: ${rec.rows} Dãy × ${rec.cols} Cột, Bảng ở chính diện, Cửa bên trái!`);
   };
 
   // 7. Bật / Tắt lối đi (Aisle)
@@ -296,12 +358,25 @@ export function RoomLayoutConfigModal({
   const handleSaveConfig = async () => {
     setSaving(true);
     try {
+      const normalizedCams = cameras.map((c, idx) => ({
+        cameraId: c.cameraId || `${room.code || 'ROOM'}_CAM${idx + 1}`,
+        name: c.name || `Camera ${idx + 1}`,
+        position: c.position || 'CENTER_CEILING',
+        vendorPreset: c.vendorPreset || 'CUSTOM',
+        streamUrl: c.streamUrl || '',
+        resolution: c.resolution || '1280x720',
+        targetFps: Number(c.targetFps) || 3,
+        isActive: c.isActive !== false,
+        seatRois: Array.isArray(c.seatRois) ? c.seatRois : []
+      }));
+
       const payload = {
         rows,
         cols,
         capacity: totalDesks,
         roomPhoto,
-        rtspCameraUrl: rtspUrl,
+        rtspCameraUrl: normalizedCams[0]?.streamUrl || rtspUrl,
+        cameras: normalizedCams,
         layoutConfig: {
           aisles,
           entrancePosition: entrancePos,
@@ -315,7 +390,7 @@ export function RoomLayoutConfigModal({
 
       const res = await apiClient.put(`/api/rooms/${room._id}`, payload);
       if (res.data?.success) {
-        toast.success(`Đã lưu cấu hình sơ đồ phòng "${room.code}" thành công!`, { icon: '💾' });
+        toast.success(`Đã lưu cấu hình sơ đồ & ${normalizedCams.length} camera phòng "${room.code}" thành công!`);
         if (onSave) {
           onSave(res.data.data);
         }
@@ -327,6 +402,135 @@ export function RoomLayoutConfigModal({
       toast.error(err.response?.data?.message || 'Lỗi kết nối máy chủ');
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Helpers quản lý Multi-Camera & Vẽ ROI
+  const activeCam = cameras[selectedCamIdx] || null;
+
+  const updateSelectedCam = (patch: Record<string, any>) => {
+    setCameras((prev) =>
+      prev.map((c, idx) => (idx === selectedCamIdx ? { ...c, ...patch } : c))
+    );
+  };
+
+  const handleAddCamera = () => {
+    const nextIdx = cameras.length + 1;
+    const newCam = {
+      cameraId: `${room?.code || 'ROOM'}_CAM${nextIdx}`,
+      name: `Camera ${nextIdx} (${nextIdx === 1 ? 'Phía Trước' : 'Phía Sau'})`,
+      position: nextIdx === 1 ? 'FRONT_LEFT' : 'BACK_RIGHT',
+      vendorPreset: 'CUSTOM',
+      streamUrl: rtspUrl && nextIdx === 1 ? rtspUrl : '',
+      resolution: '1280x720',
+      targetFps: 3,
+      isActive: true,
+      seatRois: []
+    };
+    setCameras((prev) => [...prev, newCam]);
+    setSelectedCamIdx(cameras.length);
+    setCamPreviewImg('');
+    setDrawingPoints([]);
+  };
+
+  const handleRemoveCamera = (idxToRemove: number) => {
+    setCameras((prev) => prev.filter((_, i) => i !== idxToRemove));
+    setSelectedCamIdx((prevIdx) => Math.max(0, prevIdx >= idxToRemove ? prevIdx - 1 : prevIdx));
+  };
+
+  const buildPresetUrl = (preset: string) => {
+    const u = encodeURIComponent(builderUser || 'admin');
+    const p = encodeURIComponent(builderPass || '');
+    const ip = builderIp.trim() || '192.168.1.64';
+    const port = builderPort.trim() || '554';
+    const ch = builderChannel.trim() || '1';
+    switch (preset) {
+      case 'HIKVISION':
+        return `rtsp://${u}:${p}@${ip}:${port}/Streaming/Channels/${ch}02`;
+      case 'DAHUA':
+        return `rtsp://${u}:${p}@${ip}:${port}/cam/realmonitor?channel=${ch}&subtype=1`;
+      case 'UNIVIEW':
+        return `rtsp://${u}:${p}@${ip}:${port}/unicast/c${ch}/s1/live`;
+      case 'EZVIZ_IMOU':
+        return `rtsp://${u}:${p}@${ip}:${port}/cam/realmonitor?channel=1&subtype=1`;
+      case 'TAPO':
+        return `rtsp://${u}:${p}@${ip}:${port}/stream2`;
+      case 'IP_WEBCAM_PHONE':
+        return `http://${ip}:${port === '554' ? '8080' : port}/video`;
+      case 'USB_WEBCAM':
+        return 'usb://0';
+      default:
+        return activeCam?.streamUrl || '';
+    }
+  };
+
+  const handleTestCameraConnection = async () => {
+    const urlToTest = activeCam?.streamUrl || rtspUrl;
+    if (!urlToTest) {
+      toast.error('Vui lòng nhập hoặc tạo Stream URL trước khi kiểm tra');
+      return;
+    }
+    setTestingCam(true);
+    try {
+      const res = await apiClient.post('/api/proctor/cctv/test', { streamUrl: urlToTest });
+      if (res.data?.success) {
+        setCamPreviewImg(res.data.preview_base64 || '');
+        setCamProbeInfo({
+          resolution: res.data.resolution,
+          fps: res.data.fps,
+          sourceType: res.data.source_type
+        });
+        if (activeCam && res.data.resolution) {
+          updateSelectedCam({ resolution: res.data.resolution });
+        }
+        toast.success(`Kết nối thành công (${res.data.resolution} @ ${res.data.fps} FPS)!`);
+      } else {
+        toast.error(res.data?.error || 'Không thể kết nối camera');
+      }
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || err.response?.data?.error || 'Lỗi kiểm tra kết nối camera');
+    } finally {
+      setTestingCam(false);
+    }
+  };
+
+  const handleDiscoverOnvif = async () => {
+    setDiscoveringOnvif(true);
+    try {
+      const res = await apiClient.get('/api/proctor/cctv/discover');
+      const list = res.data?.cameras || [];
+      setOnvifDevices(list);
+      if (list.length === 0) {
+        toast('Không tìm thấy camera ONVIF trên mạng LAN hiện tại');
+      } else {
+        toast.success(`Tìm thấy ${list.length} camera ONVIF trên LAN!`);
+      }
+    } catch {
+      toast.error('Không quét được ONVIF (kiểm tra Flask Service Port 5000)');
+    } finally {
+      setDiscoveringOnvif(false);
+    }
+  };
+
+  const handleRoiCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!activeCam) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, Number(((e.clientX - rect.left) / rect.width).toFixed(4))));
+    const ny = Math.max(0, Math.min(1, Number(((e.clientY - rect.top) / rect.height).toFixed(4))));
+    const nextPts = [...drawingPoints, [nx, ny]];
+    if (nextPts.length >= 4) {
+      const existingRois = Array.isArray(activeCam.seatRois) ? activeCam.seatRois : [];
+      const filtered = existingRois.filter((r: any) => r.seatKey !== roiTargetSeat);
+      updateSelectedCam({
+        seatRois: [
+          ...filtered,
+          { seatKey: roiTargetSeat, label: customLabels[roiTargetSeat] || `Bàn ${roiTargetSeat}`, points: nextPts }
+        ]
+      });
+      setDrawingPoints([]);
+      toast.success(`Đã gắn vùng bàn ${roiTargetSeat} cho ${activeCam.name}!`);
+    } else {
+      setDrawingPoints(nextPts);
     }
   };
 
@@ -344,28 +548,31 @@ export function RoomLayoutConfigModal({
 
         {/* Modal Dialog */}
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="room-layout-config-title"
           initial={{ opacity: 0, scale: 0.95, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 16 }}
-          className="relative w-full max-w-6xl max-h-[92vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden z-10"
+          className="relative w-full max-w-6xl max-h-[92vh] bg-[var(--color-paper)] rounded-2xl shadow-2xl border border-[var(--color-rule)] flex flex-col overflow-hidden z-10"
         >
           {/* HEADER */}
-          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/80 flex items-center justify-between">
+          <div className="px-6 py-4 border-b border-[var(--color-rule)] bg-[var(--color-paper-2)] flex items-center justify-between">
             <div className="flex items-center space-x-3">
-              <div className="p-2.5 rounded-2xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">
-                <Settings2 className="w-6 h-6" />
+              <div className="p-2.5 rounded-2xl bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border border-cyan-500/20">
+                <Settings2 className="w-6 h-6" aria-hidden="true" />
               </div>
               <div>
                 <div className="flex items-center space-x-2">
-                  <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                  <h2 id="room-layout-config-title" className="text-lg font-black text-[var(--color-ink)]">
                     Cấu Hình Sơ Đồ Phòng Thi & Chỗ Ngồi Trực Quan
                   </h2>
-                  <span className="px-2 py-0.5 rounded-lg bg-cyan-100 dark:bg-cyan-950/80 text-cyan-700 dark:text-cyan-300 font-mono font-bold text-xs border border-cyan-300 dark:border-cyan-800">
+                  <span className="px-2 py-0.5 rounded-lg bg-cyan-100 dark:bg-cyan-950/80 text-cyan-800 dark:text-cyan-300 font-mono font-bold text-xs border border-cyan-300 dark:border-cyan-800">
                     {room.code}
                   </span>
-                  <span className="text-xs text-slate-400">({room.name})</span>
+                  <span className="text-xs text-[var(--color-ink-2)]">({room.name})</span>
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                <p className="text-xs text-[var(--color-ink-2)] mt-0.5">
                   Tự động sinh sơ đồ, tải ảnh chụp phòng thực tế hoặc thêm/tắt chỗ ngồi thủ công.
                 </p>
               </div>
@@ -373,67 +580,75 @@ export function RoomLayoutConfigModal({
 
             <div className="flex items-center space-x-3">
               {/* Thống kê nhanh */}
-              <div className="hidden sm:flex items-center space-x-2 text-xs font-mono px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                <span className="text-slate-500 dark:text-slate-400">Tổng:</span>
-                <b className="text-slate-900 dark:text-white">{totalDesks} bàn</b>
-                <span className="text-slate-300 dark:text-slate-600">|</span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold">{activeDesks} khả dụng</span>
+              <div className="hidden sm:flex items-center space-x-2 text-xs font-mono px-3 py-1.5 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)]">
+                <span className="text-[var(--color-ink-2)]">Tổng:</span>
+                <b className="text-[var(--color-ink)]">{totalDesks} bàn</b>
+                <span className="text-[var(--color-rule)]">|</span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-bold">{activeDesks} khả dụng</span>
                 {disabledSeats.length > 0 && (
                   <>
-                    <span className="text-slate-300 dark:text-slate-600">|</span>
-                    <span className="text-rose-500 font-bold">{disabledSeats.length} tạm khóa</span>
+                    <span className="text-[var(--color-rule)]">|</span>
+                    <span className="text-rose-700 dark:text-rose-400 font-bold">{disabledSeats.length} tạm khóa</span>
                   </>
                 )}
               </div>
 
               <button
+                type="button"
                 onClick={onClose}
-                className="p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer"
+                aria-label="Đóng cấu hình phòng thi"
+                className="p-2 text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper)] rounded-xl transition cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
           </div>
 
           {/* TAB NAVIGATION */}
-          <div className="px-6 pt-3 pb-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between">
-            <div className="flex items-center space-x-2">
+          <div className="px-6 pt-3 pb-2 border-b border-[var(--color-rule)] bg-[var(--color-paper)] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
+                type="button"
+                aria-pressed={activeTab === 'AUTO'}
                 onClick={() => setActiveTab('AUTO')}
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer ${
                   activeTab === 'AUTO'
-                    ? 'bg-cyan-600 text-white shadow-md shadow-cyan-600/20'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-cyan-700 text-white shadow-md'
+                    : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)]'
                 }`}
               >
-                <Sparkles className="w-4 h-4" />
+                <Grid className="w-4 h-4" aria-hidden="true" />
                 <span>1. Tự Động Sinh Sơ Đồ</span>
               </button>
 
               <button
+                type="button"
+                aria-pressed={activeTab === 'PHOTO'}
                 onClick={() => setActiveTab('PHOTO')}
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer ${
                   activeTab === 'PHOTO'
-                    ? 'bg-cyan-600 text-white shadow-md shadow-cyan-600/20'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-cyan-700 text-white shadow-md'
+                    : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)]'
                 }`}
               >
-                <Camera className="w-4 h-4" />
+                <Camera className="w-4 h-4" aria-hidden="true" />
                 <span>2. Ảnh Chụp Phòng Thi & CCTV</span>
                 {roomPhoto && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true"></span>
                 )}
               </button>
 
               <button
+                type="button"
+                aria-pressed={activeTab === 'MANUAL'}
                 onClick={() => setActiveTab('MANUAL')}
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer ${
                   activeTab === 'MANUAL'
-                    ? 'bg-cyan-600 text-white shadow-md shadow-cyan-600/20'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-cyan-700 text-white shadow-md'
+                    : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)]'
                 }`}
               >
-                <Sliders className="w-4 h-4" />
+                <Sliders className="w-4 h-4" aria-hidden="true" />
                 <span>3. Chỉnh Sửa & Tùy Biến Thủ Công</span>
               </button>
             </div>
@@ -441,23 +656,27 @@ export function RoomLayoutConfigModal({
             {/* Toggle hiển thị sơ đồ: Lưới số vs Phủ ảnh */}
             {roomPhoto && (
               <div className="flex items-center space-x-2 text-xs">
-                <span className="text-slate-400">Chế độ xem:</span>
+                <span className="text-[var(--color-ink-2)]">Chế độ xem:</span>
                 <button
+                  type="button"
+                  aria-pressed={viewMode === 'MATRIX'}
                   onClick={() => setViewMode('MATRIX')}
                   className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer ${
                     viewMode === 'MATRIX'
-                      ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-white'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[var(--color-ink)]'
+                      : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
                   }`}
                 >
                   Ma Trận Lưới
                 </button>
                 <button
+                  type="button"
+                  aria-pressed={viewMode === 'OVERLAY'}
                   onClick={() => setViewMode('OVERLAY')}
                   className={`px-2.5 py-1 rounded-lg font-bold transition cursor-pointer ${
                     viewMode === 'OVERLAY'
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-emerald-700 text-white shadow-xs'
+                      : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
                   }`}
                 >
                   Phủ Ảnh Phòng Thi
@@ -470,149 +689,160 @@ export function RoomLayoutConfigModal({
           <div className="flex-1 overflow-y-auto p-6 space-y-6">
             {/* TAB 1: TỰ ĐỘNG SINH SƠ ĐỒ (AUTO GENERATOR) */}
             {activeTab === 'AUTO' && (
-              <div className="space-y-5 animate-in fade-in">
-                <div className="bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-indigo-500/10 border border-cyan-500/20 rounded-2xl p-4">
+              <div className="space-y-5">
+                <div className="bg-blue-500/10 border border-blue-500/20 rounded-2xl p-4">
                   <h3 className="text-sm font-bold text-cyan-900 dark:text-cyan-200 flex items-center space-x-2">
-                    <Sparkles className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
-                    <span>Bộ Tạo Sơ Đồ Phòng Thi Nhanh (Smart Room Presets)</span>
+                    <Grid className="w-4 h-4 text-cyan-700 dark:text-cyan-400" aria-hidden="true" />
+                    <span>Mẫu sơ đồ phòng thi</span>
                   </h3>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                    Chọn nhanh mẫu phòng chuẩn dưới đây để hệ thống tự động sinh số dãy, số cột, lối đi và đánh số nhãn máy thông minh.
+                  <p className="text-xs text-[var(--color-ink-2)] mt-1">
+                    Chọn mẫu phòng chuẩn để tạo nhanh số dãy, cột, lối đi và nhãn máy.
                   </p>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
                     {/* Preset 1: Phòng Lab Máy tính 24 máy (4x6) */}
-                    <div
+                    <button
+                      type="button"
                       onClick={() => handleApplyPreset(4, 6, [3], 'BÀN')}
-                      className="p-3.5 rounded-xl border border-cyan-500/30 bg-white/70 dark:bg-slate-900/70 hover:border-cyan-500 hover:shadow-md transition cursor-pointer group"
+                      className="w-full text-left p-3.5 rounded-xl border border-cyan-500/30 bg-[var(--color-paper)] hover:border-cyan-500 hover:shadow-md transition cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     >
                       <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-xs font-black text-cyan-600 dark:text-cyan-400">PHÒNG LAB 24 MÁY</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-cyan-500/10 text-cyan-600 font-bold">Chuẩn LAB-01</span>
+                        <span className="text-xs font-black text-cyan-700 dark:text-cyan-400">Phòng LAB 24 máy</span>
+                        <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-800 dark:text-cyan-300 font-bold">LAB-01</span>
                       </div>
-                      <p className="text-base font-bold text-slate-900 dark:text-white">4 Dãy × 6 Cột</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      <p className="text-base font-bold text-[var(--color-ink)]">4 dãy × 6 cột</p>
+                      <p className="text-[11px] text-[var(--color-ink-2)] mt-1">
                         Lối đi giữa cột 3 & 4. Nhãn: BÀN 1-1 .. BÀN 4-6
                       </p>
-                    </div>
+                    </button>
 
                     {/* Preset 2: Phòng Thi Tiêu Chuẩn 40 máy (5x8) */}
-                    <div
+                    <button
+                      type="button"
                       onClick={() => handleApplyPreset(5, 8, [4], 'PC')}
-                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/70 hover:border-cyan-500 hover:shadow-md transition cursor-pointer group"
+                      className="w-full text-left p-3.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-cyan-500 hover:shadow-md transition cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     >
                       <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-xs font-black text-indigo-600 dark:text-indigo-400">PHÒNG THI 40 MÁY</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 font-bold">Chuẩn P302</span>
+                        <span className="text-xs font-black text-indigo-700 dark:text-indigo-400">Phòng thi 40 máy</span>
+                        <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-bold">P302</span>
                       </div>
-                      <p className="text-base font-bold text-slate-900 dark:text-white">5 Dãy × 8 Cột</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      <p className="text-base font-bold text-[var(--color-ink)]">5 dãy × 8 cột</p>
+                      <p className="text-[11px] text-[var(--color-ink-2)] mt-1">
                         Lối đi giữa cột 4 & 5. Nhãn: PC-01 .. PC-40
                       </p>
-                    </div>
+                    </button>
 
                     {/* Preset 3: Hội Trường Lớn 60 máy (6x10) */}
-                    <div
+                    <button
+                      type="button"
                       onClick={() => handleApplyPreset(6, 10, [3, 7], 'PC')}
-                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/70 hover:border-cyan-500 hover:shadow-md transition cursor-pointer group"
+                      className="w-full text-left p-3.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-cyan-500 hover:shadow-md transition cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     >
                       <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-xs font-black text-purple-600 dark:text-purple-400">HỘI TRƯỜNG 60 MÁY</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-purple-500/10 text-purple-600 font-bold">3 Dãy Lớn</span>
+                        <span className="text-xs font-black text-purple-700 dark:text-purple-400">Hội trường 60 máy</span>
+                        <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 font-bold">3 dãy</span>
                       </div>
-                      <p className="text-base font-bold text-slate-900 dark:text-white">6 Dãy × 10 Cột</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                        2 Lối đi riêng biệt (cột 3 và cột 7).
+                      <p className="text-base font-bold text-[var(--color-ink)]">6 dãy × 10 cột</p>
+                      <p className="text-[11px] text-[var(--color-ink-2)] mt-1">
+                        2 lối đi ở cột 3 và cột 7.
                       </p>
-                    </div>
+                    </button>
 
                     {/* Preset 4: Phòng Lab Mini 16 máy (4x4) */}
-                    <div
+                    <button
+                      type="button"
                       onClick={() => handleApplyPreset(4, 4, [2], 'LAB')}
-                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/70 hover:border-cyan-500 hover:shadow-md transition cursor-pointer group"
+                      className="w-full text-left p-3.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-cyan-500 hover:shadow-md transition cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     >
                       <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">LAB MINI 16 MÁY</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-600 font-bold">Thực hành nhỏ</span>
+                        <span className="text-xs font-black text-emerald-700 dark:text-emerald-400">Phòng LAB 16 máy</span>
+                        <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold">Nhóm nhỏ</span>
                       </div>
-                      <p className="text-base font-bold text-slate-900 dark:text-white">4 Dãy × 4 Cột</p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                      <p className="text-base font-bold text-[var(--color-ink)]">4 dãy × 4 cột</p>
+                      <p className="text-[11px] text-[var(--color-ink-2)] mt-1">
                         Lối đi giữa cột 2 & 3. Nhãn: LAB-01 .. LAB-16
                       </p>
-                    </div>
+                    </button>
                   </div>
                 </div>
 
                 {/* Tùy chỉnh tham số tự động */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-950/60 p-5 rounded-2xl border border-slate-200 dark:border-slate-800">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-[var(--color-paper-2)] p-5 rounded-2xl border border-[var(--color-rule)]">
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="room-rows-input" className="text-xs font-bold text-[var(--color-ink)]">
                       Số dãy bàn (Rows / Hàng dọc)
                     </label>
                     <div className="flex items-center space-x-2">
                       <button
                         type="button"
+                        aria-label="Giảm số dãy bàn"
                         onClick={() => setRows(Math.max(2, rows - 1))}
-                        className="p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="p-2 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl hover:bg-[var(--color-paper-2)] text-[var(--color-ink)] cursor-pointer"
                       >
-                        <Minus className="w-4 h-4" />
+                        <Minus className="w-4 h-4" aria-hidden="true" />
                       </button>
                       <input
+                        id="room-rows-input"
                         type="number"
                         min="2"
                         max="12"
                         value={rows}
                         onChange={(e) => setRows(Math.max(2, Math.min(12, Number(e.target.value) || 2)))}
-                        className="w-full text-center py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-bold font-mono text-sm text-slate-900 dark:text-white outline-none"
+                        className="w-full text-center py-2 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl font-bold font-mono text-base sm:text-sm text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                       />
                       <button
                         type="button"
+                        aria-label="Tăng số dãy bàn"
                         onClick={() => setRows(Math.min(12, rows + 1))}
-                        className="p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="p-2 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl hover:bg-[var(--color-paper-2)] text-[var(--color-ink)] cursor-pointer"
                       >
-                        <Plus className="w-4 h-4" />
+                        <Plus className="w-4 h-4" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="room-cols-input" className="text-xs font-bold text-[var(--color-ink)]">
                       Số cột bàn (Cols / Hàng ngang)
                     </label>
                     <div className="flex items-center space-x-2">
                       <button
                         type="button"
+                        aria-label="Giảm số cột bàn"
                         onClick={() => setCols(Math.max(2, cols - 1))}
-                        className="p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="p-2 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl hover:bg-[var(--color-paper-2)] text-[var(--color-ink)] cursor-pointer"
                       >
-                        <Minus className="w-4 h-4" />
+                        <Minus className="w-4 h-4" aria-hidden="true" />
                       </button>
                       <input
+                        id="room-cols-input"
                         type="number"
                         min="2"
                         max="16"
                         value={cols}
                         onChange={(e) => setCols(Math.max(2, Math.min(16, Number(e.target.value) || 2)))}
-                        className="w-full text-center py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl font-bold font-mono text-sm text-slate-900 dark:text-white outline-none"
+                        className="w-full text-center py-2 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl font-bold font-mono text-base sm:text-sm text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                       />
                       <button
                         type="button"
+                        aria-label="Tăng số cột bàn"
                         onClick={() => setCols(Math.min(16, cols + 1))}
-                        className="p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        className="p-2 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl hover:bg-[var(--color-paper-2)] text-[var(--color-ink)] cursor-pointer"
                       >
-                        <Plus className="w-4 h-4" />
+                        <Plus className="w-4 h-4" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    <label htmlFor="room-aisle-select" className="text-xs font-bold text-[var(--color-ink)]">
                       Vị trí lối đi chính giữa phòng
                     </label>
                     <select
+                      id="room-aisle-select"
                       value={aisles[0] || Math.ceil(cols / 2)}
                       onChange={(e) => setAisles([Number(e.target.value)])}
-                      className="w-full py-2.5 px-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-900 dark:text-white outline-none"
+                      className="w-full py-2.5 px-3 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl text-base sm:text-xs font-bold text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     >
                       {Array.from({ length: cols - 1 }).map((_, i) => (
                         <option key={i + 1} value={i + 1}>
@@ -627,15 +857,15 @@ export function RoomLayoutConfigModal({
 
             {/* TAB 2: HÌNH CHỤP PHÒNG THI & CCTV (ROOM PHOTO & BLUEPRINT) */}
             {activeTab === 'PHOTO' && (
-              <div className="space-y-5 animate-in fade-in">
-                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="space-y-5">
+                <div className="p-5 rounded-2xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-                        <Camera className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                      <h3 className="text-sm font-bold text-[var(--color-ink)] flex items-center space-x-2">
+                        <Camera className="w-4 h-4 text-cyan-700 dark:text-cyan-400" aria-hidden="true" />
                         <span>Hình Chụp Thực Tế Phòng Thi / Mặt Bằng Bàn Máy</span>
                       </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      <p className="text-xs text-[var(--color-ink-2)] mt-0.5">
                         Tải lên ảnh chụp thực tế phòng thi từ điện thoại, webcam hoặc sơ đồ CAD để phủ lưới bàn thi trực tiếp lên ảnh.
                       </p>
                     </div>
@@ -651,7 +881,7 @@ export function RoomLayoutConfigModal({
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-md shadow-cyan-600/20 cursor-pointer"
+                        className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center space-x-1.5 shadow-md cursor-pointer"
                       >
                         <Upload className="w-4 h-4" />
                         <span>Tải Lên Ảnh Phòng</span>
@@ -671,10 +901,10 @@ export function RoomLayoutConfigModal({
                           type="button"
                           onClick={handleScanPhotoWithAI}
                           disabled={analyzing}
-                          className="px-4 py-2 rounded-xl bg-gradient-to-r from-teal-500 via-cyan-500 to-blue-600 hover:from-teal-400 hover:to-cyan-400 text-white text-xs font-black flex items-center space-x-1.5 shadow-lg shadow-cyan-500/25 cursor-pointer disabled:opacity-50"
+                          className="px-4 py-2 rounded-xl bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold flex items-center space-x-1.5 shadow-md cursor-pointer disabled:opacity-50"
                         >
-                          <Sparkles className={`w-4 h-4 ${analyzing ? 'animate-spin' : ''}`} />
-                          <span>{analyzing ? 'AI Đang Quét Bố Cục...' : '✨ AI Quét & Nhận Diện Bố Cục'}</span>
+                          <Sparkles className={`w-4 h-4 ${analyzing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                          <span>{analyzing ? 'AI Đang Quét Bố Cục...' : 'AI Quét & Nhận Diện Bố Cục'}</span>
                         </button>
                       )}
 
@@ -682,10 +912,11 @@ export function RoomLayoutConfigModal({
                         <button
                           type="button"
                           onClick={handleRemovePhoto}
-                          className="p-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900 cursor-pointer"
+                          aria-label="Xóa ảnh chụp phòng thi"
+                          className="p-2 rounded-xl text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900 cursor-pointer"
                           title="Xóa ảnh chụp phòng thi"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
                         </button>
                       )}
                     </div>
@@ -693,29 +924,29 @@ export function RoomLayoutConfigModal({
 
                   {/* THẺ KẾT QUẢ AI PHÂN TÍCH THỊ GIÁC PHÒNG THI (AI VISION INSIGHTS) */}
                   {analysisResult && (
-                    <div className="p-4 rounded-xl bg-gradient-to-br from-cyan-950/60 via-slate-900 to-indigo-950/50 border border-cyan-500/40 shadow-xl space-y-3 animate-in fade-in">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-cyan-500/20 pb-2.5">
+                    <div className="p-4 rounded-xl bg-[var(--color-paper)] border border-cyan-500/30 shadow-md space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--color-rule)] pb-2.5">
                         <div className="flex items-center space-x-2">
-                          <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping"></span>
-                          <h4 className="text-xs font-black uppercase text-cyan-300 tracking-wider">
-                            KẾT QUẢ AI NHẬN DIỆN THỊ GIÁC PHÒNG THI (COMPUTER VISION & SPATIAL REASONING)
+                          <span className="w-2.5 h-2.5 rounded-full bg-cyan-600 dark:bg-cyan-400" aria-hidden="true"></span>
+                          <h4 className="text-xs font-bold text-cyan-800 dark:text-cyan-300">
+                            Kết quả phân tích không gian phòng thi
                           </h4>
                         </div>
                         <div className="flex items-center space-x-2">
                           <button
                             type="button"
                             onClick={() => setShowAiBoxes(!showAiBoxes)}
-                            className="text-[11px] font-bold text-slate-300 hover:text-white px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 cursor-pointer"
+                            className="text-[11px] font-bold text-[var(--color-ink)] hover:text-cyan-700 dark:hover:text-cyan-300 px-2.5 py-1 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] cursor-pointer"
                           >
-                            {showAiBoxes ? 'Ẩn Khung Bounding Box' : 'Hiện Khung Bounding Box'}
+                            {showAiBoxes ? 'Ẩn khung nhận diện' : 'Hiện khung nhận diện'}
                           </button>
                           <button
                             type="button"
                             onClick={handleApplyAiSuggestion}
-                            className="text-xs font-black text-white px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-95 shadow-md shadow-emerald-600/30 flex items-center space-x-1.5 cursor-pointer"
+                            className="text-xs font-black text-white px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 active:scale-95 shadow-md flex items-center space-x-1.5 cursor-pointer"
                           >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>ÁP DỤNG SƠ ĐỒ AI NÀY</span>
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Áp dụng sơ đồ</span>
                           </button>
                         </div>
                       </div>
@@ -723,36 +954,36 @@ export function RoomLayoutConfigModal({
                       {/* Tóm tắt các thực thể nhận diện được */}
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
                         <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/20">
-                          <span className="text-[10px] text-cyan-400 block font-semibold">BẢNG TRẮNG</span>
-                          <b className="text-white text-sm">{analysisResult.counts?.whiteboards || 1} cái</b>
-                          <span className="text-[9px] text-cyan-300/80 block">Chính diện tường trước</span>
+                          <span className="text-[11px] text-cyan-800 dark:text-cyan-300 block font-semibold">Bảng trắng</span>
+                          <b className="text-[var(--color-ink)] text-sm">{analysisResult.counts?.whiteboards || 1} cái</b>
+                          <span className="text-[11px] text-[var(--color-ink-2)] block">Tường phía trước</span>
                         </div>
                         <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
-                          <span className="text-[10px] text-emerald-400 block font-semibold">CỬA RA VÀO</span>
-                          <b className="text-white text-sm">{analysisResult.counts?.doors || 1} cửa</b>
-                          <span className="text-[9px] text-emerald-300/80 block">Góc trước bên trái</span>
+                          <span className="text-[11px] text-emerald-800 dark:text-emerald-300 block font-semibold">Cửa ra vào</span>
+                          <b className="text-[var(--color-ink)] text-sm">{analysisResult.counts?.doors || 1} cửa</b>
+                          <span className="text-[11px] text-[var(--color-ink-2)] block">Góc trước bên trái</span>
                         </div>
                         <div className="p-2 rounded-lg bg-blue-500/10 border border-blue-500/20">
-                          <span className="text-[10px] text-blue-400 block font-semibold">HỆ THỐNG BÀN</span>
-                          <b className="text-white text-sm">{analysisResult.counts?.tables || 2} bàn dài</b>
-                          <span className="text-[9px] text-blue-300/80 block">Gỗ có khe sạc Laptop</span>
+                          <span className="text-[11px] text-blue-800 dark:text-blue-300 block font-semibold">Hệ thống bàn</span>
+                          <b className="text-[var(--color-ink)] text-sm">{analysisResult.counts?.tables || 2} bàn dài</b>
+                          <span className="text-[11px] text-[var(--color-ink-2)] block">Bàn có ổ cắm điện</span>
                         </div>
                         <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20">
-                          <span className="text-[10px] text-amber-400 block font-semibold">GHẾ NGỒI</span>
-                          <b className="text-white text-sm">{analysisResult.counts?.chairs || 6} ghế</b>
-                          <span className="text-[9px] text-amber-300/80 block">Ghế lưới xoay đen</span>
+                          <span className="text-[11px] text-amber-800 dark:text-amber-300 block font-semibold">Ghế ngồi</span>
+                          <b className="text-[var(--color-ink)] text-sm">{analysisResult.counts?.chairs || 6} ghế</b>
+                          <span className="text-[11px] text-[var(--color-ink-2)] block">Ghế xoay đen</span>
                         </div>
                         <div className="p-2 rounded-lg bg-purple-500/10 border border-purple-500/20">
-                          <span className="text-[10px] text-purple-400 block font-semibold">MÀN HÌNH / PC</span>
-                          <b className="text-white text-sm">{analysisResult.counts?.monitors || 1} màn</b>
-                          <span className="text-[9px] text-purple-300/80 block">Thiết bị giám sát / lab</span>
+                          <span className="text-[11px] text-purple-800 dark:text-purple-300 block font-semibold">Màn hình / PC</span>
+                          <b className="text-[var(--color-ink)] text-sm">{analysisResult.counts?.monitors || 1} màn</b>
+                          <span className="text-[11px] text-[var(--color-ink-2)] block">Thiết bị giám sát</span>
                         </div>
                       </div>
 
-                      <div className="p-2.5 rounded-lg bg-slate-900/80 border border-slate-800 text-xs text-slate-300 flex items-start space-x-2">
-                        <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                      <div className="p-2.5 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-xs text-[var(--color-ink-2)] flex items-start space-x-2">
+                        <Eye className="w-4 h-4 text-cyan-700 dark:text-cyan-400 shrink-0 mt-0.5" aria-hidden="true" />
                         <div>
-                          <b className="text-cyan-300">Đề xuất sơ đồ tự động từ ảnh: </b>
+                          <b className="text-cyan-800 dark:text-cyan-300">Đề xuất sơ đồ tự động từ ảnh: </b>
                           <span>
                             Đặt Cửa chính ở <b>Góc Trước Trái (TOP_LEFT)</b>, Bảng trắng làm Bục giảng ở <b>Chính Diện (TOP_CENTER)</b>.
                             Thiết lập ma trận <b>2 Dãy × 3 Cột = 6 Chỗ ngồi</b> (Phòng thi BYOD Laptop / Thực hành lập trình).
@@ -778,21 +1009,378 @@ export function RoomLayoutConfigModal({
                     </div>
                   )}
 
-                  {/* Ô nhập link RTSP CCTV */}
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center space-x-3">
-                    <Video className="w-4 h-4 text-emerald-500 shrink-0" />
-                    <div className="flex-1">
-                      <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block mb-1">
-                        Luồng Camera CCTV RTSP Phòng Thi (AI Surveillance Realtime Stream)
-                      </label>
-                      <input
-                        type="text"
-                        value={rtspUrl}
-                        onChange={(e) => setRtspUrl(e.target.value)}
-                        placeholder="VD: rtsp://admin:pass@192.168.30.10:554/stream1 hoặc http://127.0.0.1:5000/feed"
-                        className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 outline-none"
-                      />
+                  {/* QUẢN LÝ NHIỀU CAMERA PHÒNG THI (MULTI-CAMERA RTSP / IP / USB + ROI) */}
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center space-x-1.5">
+                          <Video className="w-4 h-4" />
+                          <span>Hệ Thống Multi-Camera CCTV Phòng Thi ({cameras.length} camera)</span>
+                        </h4>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Hỗ trợ nhiều camera mỗi phòng (Hikvision, Dahua, Uniview, Tapo, IP Webcam, Webcam USB) và vẽ vùng ROI ánh xạ bàn thi.
+                        </p>
+                      </div>
+                      <div className="flex items-center space-x-2">
+                        <button
+                          type="button"
+                          onClick={handleDiscoverOnvif}
+                          disabled={discoveringOnvif}
+                          className="px-3 py-1.5 rounded-xl bg-[var(--color-paper)] hover:bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[var(--color-ink)] text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+                        >
+                          <Wifi className={`w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400 ${discoveringOnvif ? 'opacity-60' : ''}`} aria-hidden="true" />
+                          <span>{discoveringOnvif ? 'Đang quét LAN...' : 'Quét ONVIF LAN'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAddCamera}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center space-x-1 cursor-pointer shadow-sm"
+                        >
+                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Thêm Camera</span>
+                        </button>
+                      </div>
                     </div>
+
+                    {onvifDevices.length > 0 && (
+                      <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-2 text-xs">
+                        <span className="font-bold text-cyan-800 dark:text-cyan-300 block">Thiết bị ONVIF tìm thấy trên mạng LAN:</span>
+                        <div className="flex flex-wrap gap-2">
+                          {onvifDevices.map((dev) => (
+                            <button
+                              key={dev.ip}
+                              type="button"
+                              onClick={() => {
+                                setBuilderIp(dev.ip);
+                                if (activeCam) {
+                                  updateSelectedCam({ streamUrl: dev.suggested_rtsp });
+                                } else {
+                                  setRtspUrl(dev.suggested_rtsp);
+                                }
+                                toast.success(`Đã điền IP ${dev.ip}`);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[var(--color-paper)] text-cyan-800 dark:text-cyan-300 border border-[var(--color-rule)] font-mono text-[11px] cursor-pointer hover:border-cyan-500"
+                            >
+                              + {dev.ip}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tabs danh sách camera trong phòng */}
+                    {cameras.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {cameras.map((cam, idx) => (
+                          <div
+                            key={cam.cameraId || idx}
+                            className={`inline-flex items-center rounded-xl border text-xs font-bold transition overflow-hidden ${
+                              idx === selectedCamIdx
+                                ? 'bg-emerald-500/15 border-emerald-500 text-emerald-800 dark:text-emerald-300'
+                                : 'bg-[var(--color-paper)] border-[var(--color-rule)] text-[var(--color-ink-2)]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={idx === selectedCamIdx}
+                              onClick={() => {
+                                setSelectedCamIdx(idx);
+                                setDrawingPoints([]);
+                              }}
+                              className="px-3 py-1.5 flex items-center space-x-2 cursor-pointer hover:text-[var(--color-ink)]"
+                            >
+                              <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{cam.name || cam.cameraId}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveCamera(idx)}
+                              aria-label={`Xóa camera ${cam.name || cam.cameraId}`}
+                              className="pr-2.5 pl-1 py-1.5 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                              title="Xóa camera này"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {activeCam ? (
+                      <div className="p-4 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] space-y-3">
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                          <div>
+                            <label htmlFor="cam-name-input" className="text-[11px] font-bold text-[var(--color-ink-2)] block mb-1">Tên Camera</label>
+                            <input
+                              id="cam-name-input"
+                              type="text"
+                              value={activeCam.name}
+                              onChange={(e) => updateSelectedCam({ name: e.target.value })}
+                              className="w-full px-3 py-2 rounded-xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-base sm:text-xs text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="cam-position-select" className="text-[11px] font-bold text-[var(--color-ink-2)] block mb-1">Vị trí lắp đặt</label>
+                            <select
+                              id="cam-position-select"
+                              value={activeCam.position}
+                              onChange={(e) => updateSelectedCam({ position: e.target.value })}
+                              className="w-full px-3 py-2 rounded-xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-base sm:text-xs text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
+                            >
+                              <option value="FRONT_LEFT">Góc trước trái</option>
+                              <option value="FRONT_RIGHT">Góc trước phải</option>
+                              <option value="BACK_LEFT">Góc sau trái</option>
+                              <option value="BACK_RIGHT">Góc sau phải</option>
+                              <option value="CENTER_CEILING">Trần giữa phòng</option>
+                              <option value="KIOSK_DOOR">Cửa ra vào</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label htmlFor="cam-vendor-select" className="text-[11px] font-bold text-[var(--color-ink-2)] block mb-1">Hãng / Mẫu URL nhanh</label>
+                            <select
+                              id="cam-vendor-select"
+                              value={activeCam.vendorPreset || 'CUSTOM'}
+                              onChange={(e) => {
+                                const preset = e.target.value;
+                                const built = buildPresetUrl(preset);
+                                updateSelectedCam({
+                                  vendorPreset: preset,
+                                  streamUrl: preset === 'CUSTOM' ? activeCam.streamUrl : built
+                                });
+                              }}
+                              className="w-full px-3 py-2 rounded-xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-base sm:text-xs text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
+                            >
+                              <option value="CUSTOM">Tự nhập URL / MediaMTX RTSP</option>
+                              <option value="HIKVISION">Hikvision IP Cam / NVR</option>
+                              <option value="DAHUA">Dahua / KBVision</option>
+                              <option value="UNIVIEW">Uniview (UNV)</option>
+                              <option value="EZVIZ_IMOU">Imou / EZVIZ</option>
+                              <option value="TAPO">TP-Link Tapo</option>
+                              <option value="IP_WEBCAM_PHONE">Điện thoại Android IP Webcam</option>
+                              <option value="USB_WEBCAM">Webcam USB máy chủ (usb://0)</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Form hỗ trợ tạo link RTSP theo hãng */}
+                        {activeCam.vendorPreset && activeCam.vendorPreset !== 'CUSTOM' && activeCam.vendorPreset !== 'USB_WEBCAM' && (
+                          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 p-2.5 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[11px]">
+                            <input
+                              type="text"
+                              aria-label="Địa chỉ IP Camera"
+                              value={builderIp}
+                              onChange={(e) => setBuilderIp(e.target.value)}
+                              placeholder="IP Camera"
+                              className="px-2 py-1.5 rounded bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono text-base sm:text-[11px] text-[var(--color-ink)] outline-none"
+                            />
+                            <input
+                              type="text"
+                              aria-label="Cổng RTSP"
+                              value={builderPort}
+                              onChange={(e) => setBuilderPort(e.target.value)}
+                              placeholder="Port (554)"
+                              className="px-2 py-1.5 rounded bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono text-base sm:text-[11px] text-[var(--color-ink)] outline-none"
+                            />
+                            <input
+                              type="text"
+                              aria-label="Tên đăng nhập Camera"
+                              value={builderUser}
+                              onChange={(e) => setBuilderUser(e.target.value)}
+                              placeholder="User (admin)"
+                              className="px-2 py-1.5 rounded bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono text-base sm:text-[11px] text-[var(--color-ink)] outline-none"
+                            />
+                            <input
+                              type="password"
+                              aria-label="Mật khẩu Camera"
+                              value={builderPass}
+                              onChange={(e) => setBuilderPass(e.target.value)}
+                              placeholder="Mật khẩu"
+                              className="px-2 py-1.5 rounded bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono text-base sm:text-[11px] text-[var(--color-ink)] outline-none"
+                            />
+                            <input
+                              type="text"
+                              aria-label="Số kênh Camera"
+                              value={builderChannel}
+                              onChange={(e) => setBuilderChannel(e.target.value)}
+                              placeholder="Kênh (1)"
+                              className="px-2 py-1.5 rounded bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono text-base sm:text-[11px] text-[var(--color-ink)] outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => updateSelectedCam({ streamUrl: buildPresetUrl(activeCam.vendorPreset) })}
+                              className="px-2.5 py-1.5 rounded bg-cyan-700 hover:bg-cyan-600 text-white font-bold cursor-pointer min-h-[32px]"
+                            >
+                              Tạo Link
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            aria-label="Đường dẫn RTSP hoặc stream camera"
+                            value={activeCam.streamUrl}
+                            onChange={(e) => updateSelectedCam({ streamUrl: e.target.value })}
+                            placeholder="VD: rtsp://admin:pass@192.168.1.64:554/stream1 hoặc http://192.168.1.50:8080/video hoặc usb://0"
+                            className="flex-1 px-3 py-2 bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl text-base sm:text-xs font-mono text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleTestCameraConnection}
+                            disabled={testingCam}
+                            className="px-4 py-2 rounded-xl bg-cyan-700 hover:bg-cyan-600 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center space-x-1.5 cursor-pointer shrink-0 min-h-[36px]"
+                          >
+                            <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{testingCam ? 'Đang thử...' : 'Kiểm Tra Kết Nối'}</span>
+                          </button>
+                        </div>
+
+                        {/* Preview camera thật + Vẽ vùng bàn ROI (Polygon 4 đỉnh) */}
+                        {(camPreviewImg || roomPhoto) && (
+                          <div className="pt-2 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center space-x-2">
+                                <Crosshair className="w-4 h-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                                <label htmlFor="roi-target-seat-select" className="font-bold text-[var(--color-ink)]">
+                                  Vẽ Vùng Bàn Thi (ROI) Cho Camera:
+                                </label>
+                                <select
+                                  id="roi-target-seat-select"
+                                  value={roiTargetSeat}
+                                  onChange={(e) => {
+                                    setRoiTargetSeat(e.target.value);
+                                    setDrawingPoints([]);
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] font-mono text-base sm:text-xs text-[var(--color-ink)]"
+                                >
+                                  {Array.from({ length: rows }).flatMap((_, r) =>
+                                    Array.from({ length: cols }).map((__, c) => {
+                                      const sk = `${r + 1}-${c + 1}`;
+                                      return (
+                                        <option key={sk} value={sk}>
+                                          {customLabels[sk] || `Bàn ${sk}`} ({sk})
+                                        </option>
+                                      );
+                                    })
+                                  )}
+                                </select>
+                                <span className="text-[11px] text-amber-700 dark:text-amber-400 font-mono">
+                                  Click 4 góc bàn trên ảnh ({drawingPoints.length}/4)
+                                </span>
+                              </div>
+
+                              <div className="flex items-center space-x-2">
+                                {camProbeInfo?.resolution && (
+                                  <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                                    {camProbeInfo.resolution} • {camProbeInfo.fps} FPS
+                                  </span>
+                                )}
+                                {camPreviewImg && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRoomPhoto(camPreviewImg);
+                                      setViewMode('OVERLAY');
+                                      toast.success('Đã đặt ảnh camera làm nền sơ đồ phòng!');
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[var(--color-ink)] text-[11px] font-bold cursor-pointer min-h-[28px]"
+                                  >
+                                    Dùng Làm Ảnh Phòng
+                                  </button>
+                                )}
+                                {drawingPoints.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDrawingPoints((p) => p.slice(0, -1))}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold cursor-pointer min-h-[28px]"
+                                  >
+                                    Hoàn tác
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const filtered = (activeCam.seatRois || []).filter((r: any) => r.seatKey !== roiTargetSeat);
+                                    updateSelectedCam({ seatRois: filtered });
+                                    setDrawingPoints([]);
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-400 text-[11px] font-bold cursor-pointer min-h-[28px]"
+                                >
+                                  Xóa ROI {roiTargetSeat}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div
+                              onClick={handleRoiCanvasClick}
+                              className="relative w-full max-w-2xl aspect-video rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 cursor-crosshair select-none bg-black"
+                            >
+                              <img
+                                src={camPreviewImg || roomPhoto}
+                                alt="Camera ROI Preview"
+                                className="w-full h-full object-fill pointer-events-none"
+                              />
+                              <svg
+                                viewBox="0 0 100 100"
+                                preserveAspectRatio="none"
+                                className="absolute inset-0 w-full h-full pointer-events-none"
+                              >
+                                {(activeCam.seatRois || []).map((roi: any) => {
+                                  const ptsStr = (roi.points || [])
+                                    .map((p: number[]) => `${(p[0] * 100).toFixed(2)},${(p[1] * 100).toFixed(2)}`)
+                                    .join(' ');
+                                  return (
+                                    <g key={roi.seatKey}>
+                                      <polygon
+                                        points={ptsStr}
+                                        fill="rgba(245, 158, 11, 0.22)"
+                                        stroke="#fbbf24"
+                                        strokeWidth="0.6"
+                                      />
+                                      {roi.points?.[0] && (
+                                        <text
+                                          x={roi.points[0][0] * 100 + 1}
+                                          y={roi.points[0][1] * 100 + 4}
+                                          fill="#fef08a"
+                                          fontSize="3.5"
+                                          fontWeight="bold"
+                                        >
+                                          {roi.seatKey}
+                                        </text>
+                                      )}
+                                    </g>
+                                  );
+                                })}
+                                {drawingPoints.length > 0 && (
+                                  <>
+                                    <polyline
+                                      points={drawingPoints.map((p) => `${p[0] * 100},${p[1] * 100}`).join(' ')}
+                                      fill="none"
+                                      stroke="#22d3ee"
+                                      strokeWidth="0.7"
+                                    />
+                                    {drawingPoints.map((p, idx) => (
+                                      <circle key={idx} cx={p[0] * 100} cy={p[1] * 100} r="1.2" fill="#22d3ee" />
+                                    ))}
+                                  </>
+                                )}
+                              </svg>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center space-x-3">
+                        <Video className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <input
+                          type="text"
+                          value={rtspUrl}
+                          onChange={(e) => setRtspUrl(e.target.value)}
+                          placeholder="Hoặc bấm 'Thêm Camera' ở trên để cấu hình nhiều camera + ROI từng bàn..."
+                          className="flex-1 px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 outline-none"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -800,14 +1388,15 @@ export function RoomLayoutConfigModal({
 
             {/* TAB 3: CHỈNH SỬA THỦ CÔNG (MANUAL SEAT EDITOR) */}
             {activeTab === 'MANUAL' && (
-              <div className="space-y-4 animate-in fade-in">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50 dark:bg-slate-950/60 p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-[var(--color-paper-2)] p-4 rounded-2xl border border-[var(--color-rule)]">
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Vị trí Cửa Ra Vào Chính</label>
+                    <label htmlFor="manual-entrance-select" className="text-xs font-bold text-[var(--color-ink)]">Vị trí Cửa Ra Vào Chính</label>
                     <select
+                      id="manual-entrance-select"
                       value={entrancePos}
                       onChange={(e) => setEntrancePos(e.target.value)}
-                      className="w-full py-2 px-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-900 dark:text-white outline-none"
+                      className="w-full py-2 px-3 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl text-base sm:text-xs font-semibold text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     >
                       <option value="TOP_LEFT">Phía trước bên trái (TOP_LEFT)</option>
                       <option value="TOP_RIGHT">Phía trước bên phải (TOP_RIGHT)</option>
@@ -817,11 +1406,12 @@ export function RoomLayoutConfigModal({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Vị trí Bục Giảng Giám Thị</label>
+                    <label htmlFor="manual-podium-select" className="text-xs font-bold text-[var(--color-ink)]">Vị trí Bục Giảng Giám Thị</label>
                     <select
+                      id="manual-podium-select"
                       value={podiumPos}
                       onChange={(e) => setPodiumPos(e.target.value)}
-                      className="w-full py-2 px-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-900 dark:text-white outline-none"
+                      className="w-full py-2 px-3 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl text-base sm:text-xs font-semibold text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     >
                       <option value="TOP_CENTER">Chính giữa phía trước (TOP_CENTER)</option>
                       <option value="TOP_LEFT">Lệch trái phía trước (TOP_LEFT)</option>
@@ -830,11 +1420,12 @@ export function RoomLayoutConfigModal({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Cửa Thoát Hiểm / Cửa Phụ</label>
+                    <label htmlFor="manual-exit-select" className="text-xs font-bold text-[var(--color-ink)]">Cửa Thoát Hiểm / Cửa Phụ</label>
                     <select
+                      id="manual-exit-select"
                       value={exitDoorPos}
                       onChange={(e) => setExitDoorPos(e.target.value)}
-                      className="w-full py-2 px-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-900 dark:text-white outline-none"
+                      className="w-full py-2 px-3 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl text-base sm:text-xs font-semibold text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     >
                       <option value="TOP_RIGHT">Phía trước bên phải (TOP_RIGHT)</option>
                       <option value="BOTTOM_RIGHT">Phía sau bên phải (BOTTOM_RIGHT)</option>
@@ -843,9 +1434,9 @@ export function RoomLayoutConfigModal({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-ink-2)] px-1">
                   <span>
-                    💡 <b>Hướng dẫn thủ công:</b> Click vào từng bàn để <b>Bật / Tắt ghế</b> (ghế hỏng/tạm khóa). Bấm vào icon <b>Cây bút</b> để đổi tên bàn/số máy.
+                    <b>Hướng dẫn thủ công:</b> Click vào từng bàn để <b>Bật / Tắt ghế</b> (ghế hỏng/tạm khóa). Bấm vào nút <b>Đổi tên</b> để đổi tên bàn/số máy.
                   </span>
                   <button
                     type="button"
@@ -853,7 +1444,7 @@ export function RoomLayoutConfigModal({
                       setDisabledSeats([]);
                       toast.success('Đã kích hoạt lại toàn bộ các bàn trong phòng!');
                     }}
-                    className="text-cyan-600 dark:text-cyan-400 font-bold hover:underline cursor-pointer"
+                    className="text-cyan-700 dark:text-cyan-400 font-bold hover:underline cursor-pointer"
                   >
                     Kích hoạt lại tất cả bàn
                   </button>
@@ -862,7 +1453,7 @@ export function RoomLayoutConfigModal({
             )}
 
             {/* ── KHUNG XEM TRƯỚC SƠ ĐỒ THỰC TẾ (LIVE VISUAL PREVIEW & SEAT MATRIX) ── */}
-            <div className="relative rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-5 shadow-inner overflow-hidden">
+            <div className="relative rounded-2xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] p-5 shadow-inner overflow-hidden">
               {/* Lớp nền ảnh chụp phòng thi (nếu có) */}
               {roomPhoto && viewMode === 'OVERLAY' && (
                 <div
@@ -902,7 +1493,7 @@ export function RoomLayoutConfigModal({
                           height: `${obj.box.height}%`
                         }}
                       >
-                        <span className="text-[9px] font-black font-mono px-1.5 py-0.5 rounded bg-slate-950/90 text-white border border-current shadow-md whitespace-nowrap">
+                        <span className="text-[11px] font-black font-mono px-1.5 py-0.5 rounded bg-slate-950/90 text-white border border-current shadow-md whitespace-nowrap">
                           {obj.label} ({Math.round(obj.confidence * 100)}%)
                         </span>
                       </div>
@@ -913,29 +1504,29 @@ export function RoomLayoutConfigModal({
 
               <div className="relative z-10 space-y-4">
                 {/* THANH KIẾN TRÚC PHÒNG: CỬA & BỤC GIẢNG */}
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pb-3 border-b border-[var(--color-rule)]">
                   {/* CỬA CHÍNH (RA VÀO) */}
-                  <div className="flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 text-xs font-bold shadow-xs">
-                    <DoorOpen className="w-4 h-4 text-emerald-500 animate-pulse" />
+                  <div className="flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 text-xs font-bold shadow-xs">
+                    <DoorOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                     <span>CỬA CHÍNH (RA VÀO)</span>
                   </div>
 
                   {/* BỤC GIẢNG & TRẠM ĐIỀU KHIỂN GIÁM THỊ */}
-                  <div className="flex-1 max-w-md bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-4 flex items-center justify-between text-xs font-semibold text-slate-800 dark:text-slate-200 shadow-sm backdrop-blur-xs">
+                  <div className="flex-1 max-w-md bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl py-2 px-4 flex items-center justify-between text-xs font-semibold text-[var(--color-ink)] shadow-sm">
                     <div className="flex items-center space-x-2">
-                      <span className="w-2 h-2 rounded-full bg-cyan-500 animate-ping"></span>
-                      <span>BỤC GIẢNG & TRẠM ĐIỀU KHIỂN GIÁM THỊ</span>
+                      <span className="w-2 h-2 rounded-full bg-cyan-600 dark:bg-cyan-400" aria-hidden="true"></span>
+                      <span>Bục giảng & bàn giám thị</span>
                     </div>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 font-bold">
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-800 dark:text-cyan-300 font-bold">
                       {room.code}
                     </span>
                   </div>
 
                   {/* CỬA THOÁT HIỂM */}
                   {exitDoorPos !== 'NONE' && (
-                    <div className="flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 text-xs font-bold">
-                      <DoorOpen className="w-4 h-4 text-slate-400" />
-                      <span>CỬA THOÁT HIỂM</span>
+                    <div className="flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink-2)] text-xs font-bold">
+                      <DoorOpen className="w-4 h-4 text-[var(--color-ink-2)]" aria-hidden="true" />
+                      <span>Cửa thoát hiểm</span>
                     </div>
                   )}
                 </div>
@@ -954,44 +1545,49 @@ export function RoomLayoutConfigModal({
                       return (
                         <div
                           key={cNum}
-                          onClick={() => handleToggleSeatStatus(seatKey)}
-                          className={`relative p-3 rounded-xl border text-center transition-all cursor-pointer group select-none flex flex-col justify-between min-h-[72px] backdrop-blur-xs ${
+                          className={`relative rounded-xl border transition-all group flex flex-col justify-between min-h-[76px] backdrop-blur-xs ${
                             isDisabled
-                              ? 'bg-rose-950/20 border-rose-500/40 text-rose-400 line-through opacity-60 hover:opacity-100 hover:border-rose-500'
-                              : 'bg-white/90 dark:bg-slate-900/90 border-slate-200/90 dark:border-slate-800 hover:border-cyan-500 hover:shadow-lg dark:hover:border-cyan-500 text-slate-800 dark:text-slate-100 shadow-xs'
+                              ? 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-400 opacity-75 hover:opacity-100 hover:border-rose-500'
+                              : 'bg-[var(--color-paper)] border-[var(--color-rule)] hover:border-cyan-500 hover:shadow-md text-[var(--color-ink)] shadow-xs'
                           }`}
                         >
-                          <div className="flex items-center justify-between w-full">
-                            <span className="text-[10px] font-mono text-slate-400">
+                          <div className="flex items-center justify-between w-full px-2.5 pt-2">
+                            <span className="text-[11px] font-mono text-[var(--color-ink-2)]">
                               {rNum}-{cNum}
                             </span>
                             <button
                               type="button"
                               onClick={(e) => handleOpenEditLabel(seatKey, e)}
-                              className="p-1 text-slate-400 hover:text-cyan-400 rounded transition opacity-0 group-hover:opacity-100"
+                              aria-label={`Đổi tên bàn ${label}`}
+                              className="p-1 text-[var(--color-ink-2)] hover:text-cyan-700 dark:hover:text-cyan-400 rounded transition opacity-70 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
                               title="Đổi tên bàn thi / số máy"
                             >
-                              <Edit3 className="w-3 h-3" />
+                              <Edit3 className="w-3 h-3" aria-hidden="true" />
                             </button>
                           </div>
 
-                          <div className="my-1">
-                            <span className="text-xs font-bold font-mono tracking-tight block truncate">
+                          <button
+                            type="button"
+                            aria-pressed={!isDisabled}
+                            aria-label={`${isDisabled ? 'Bật lại' : 'Tạm khóa'} bàn ${label}`}
+                            onClick={() => handleToggleSeatStatus(seatKey)}
+                            className="w-full px-2.5 pb-2.5 pt-1 text-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)] rounded-b-xl"
+                          >
+                            <span className={`text-xs font-bold font-mono tracking-tight block truncate ${isDisabled ? 'line-through' : ''}`}>
                               {label}
                             </span>
-                          </div>
-
-                          <div className="flex items-center justify-center">
-                            {isDisabled ? (
-                              <span className="text-[9px] font-bold text-rose-500 uppercase tracking-widest">
-                                Khóa / Hỏng
-                              </span>
-                            ) : (
-                              <span className="text-[9px] font-medium text-emerald-600 dark:text-emerald-400">
-                                Sẵn sàng
-                              </span>
-                            )}
-                          </div>
+                            <span className="mt-1 inline-flex items-center justify-center">
+                              {isDisabled ? (
+                                <span className="text-[11px] font-bold text-rose-700 dark:text-rose-400 uppercase tracking-widest">
+                                  Khóa / Hỏng
+                                </span>
+                              ) : (
+                                <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                  Sẵn sàng
+                                </span>
+                              )}
+                            </span>
+                          </button>
                         </div>
                       );
                     };
@@ -1008,7 +1604,7 @@ export function RoomLayoutConfigModal({
                         </div>
 
                         {/* LỐI ĐI CHÍNH GIỮA */}
-                        <div className="w-8 shrink-0 flex flex-col items-center justify-center text-[10px] font-mono text-slate-400 dark:text-slate-500 tracking-widest border-x border-dashed border-slate-300 dark:border-slate-800 py-1">
+                        <div className="w-8 shrink-0 flex flex-col items-center justify-center text-[11px] font-mono text-slate-400 dark:text-slate-500 tracking-widest border-x border-dashed border-slate-300 dark:border-slate-800 py-1">
                           <span>L</span>
                           <span>Ố</span>
                           <span>I</span>
@@ -1029,9 +1625,9 @@ export function RoomLayoutConfigModal({
           </div>
 
           {/* FOOTER */}
-          <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/80 flex items-center justify-between">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Sức chứa tự động: <b className="text-slate-900 dark:text-white">{activeDesks} thí sinh</b> ({disabledSeats.length} bàn bị khóa)
+          <div className="px-6 py-4 border-t border-[var(--color-rule)] bg-[var(--color-paper-2)] flex items-center justify-between">
+            <div className="text-xs text-[var(--color-ink-2)]">
+              Sức chứa tự động: <b className="text-[var(--color-ink)]">{activeDesks} thí sinh</b> ({disabledSeats.length} bàn bị khóa)
             </div>
 
             <div className="flex items-center space-x-3">
@@ -1039,7 +1635,7 @@ export function RoomLayoutConfigModal({
                 type="button"
                 onClick={onClose}
                 disabled={saving}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold transition cursor-pointer"
+                className="px-4 py-2.5 rounded-xl border border-[var(--color-rule)] text-[var(--color-ink)] hover:bg-[var(--color-paper)] text-xs font-bold transition cursor-pointer"
               >
                 Hủy bỏ
               </button>
@@ -1048,12 +1644,12 @@ export function RoomLayoutConfigModal({
                 type="button"
                 onClick={handleSaveConfig}
                 disabled={saving}
-                className="px-6 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 active:scale-95 text-white text-xs font-bold shadow-lg shadow-cyan-600/25 transition flex items-center space-x-2 cursor-pointer disabled:opacity-50"
+                className="px-6 py-2.5 rounded-xl bg-cyan-700 hover:bg-cyan-600 active:scale-95 text-white text-xs font-bold shadow-md transition flex items-center space-x-2 cursor-pointer disabled:opacity-50"
               >
                 {saving ? (
-                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
                 ) : (
-                  <Save className="w-4 h-4" />
+                  <Save className="w-4 h-4" aria-hidden="true" />
                 )}
                 <span>Lưu Cấu Hình Phòng Thi</span>
               </button>
@@ -1063,20 +1659,26 @@ export function RoomLayoutConfigModal({
           {/* DIALOG NHỎ ĐỔI TÊN BÀN THI */}
           {editingSeatKey && (
             <div className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-              <div className="w-full max-w-sm bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-                  <Edit3 className="w-4 h-4 text-cyan-500" />
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="rename-seat-title"
+                className="w-full max-w-sm bg-[var(--color-paper)] p-5 rounded-2xl border border-[var(--color-rule)] shadow-2xl space-y-4"
+              >
+                <h4 id="rename-seat-title" className="text-sm font-bold text-[var(--color-ink)] flex items-center space-x-2">
+                  <Edit3 className="w-4 h-4 text-cyan-700 dark:text-cyan-400" aria-hidden="true" />
                   <span>Đổi Tên Bàn Thi (Tọa độ {editingSeatKey})</span>
                 </h4>
                 <div>
-                  <label className="text-[11px] font-bold text-slate-500 block mb-1">Tên hiển thị / Số hiệu máy:</label>
+                  <label htmlFor="rename-seat-input" className="text-[11px] font-bold text-[var(--color-ink-2)] block mb-1">Tên hiển thị / Số hiệu máy:</label>
                   <input
+                    id="rename-seat-input"
                     type="text"
                     value={editLabelValue}
                     onChange={(e) => setEditLabelValue(e.target.value)}
                     placeholder="VD: PC-01, LAB-02, BÀN 1-1..."
                     autoFocus
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white outline-none"
+                    className="w-full px-3 py-2 bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl text-base sm:text-xs font-mono font-bold text-[var(--color-ink)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') handleSaveSeatLabel();
                       if (e.key === 'Escape') setEditingSeatKey(null);
@@ -1087,14 +1689,14 @@ export function RoomLayoutConfigModal({
                   <button
                     type="button"
                     onClick={() => setEditingSeatKey(null)}
-                    className="px-3 py-1.5 text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer font-bold"
+                    className="px-3 py-1.5 text-xs text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)] rounded-lg cursor-pointer font-bold"
                   >
                     Hủy
                   </button>
                   <button
                     type="button"
                     onClick={handleSaveSeatLabel}
-                    className="px-4 py-1.5 text-xs bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg cursor-pointer font-bold"
+                    className="px-4 py-1.5 text-xs bg-cyan-700 hover:bg-cyan-600 text-white rounded-lg cursor-pointer font-bold"
                   >
                     Xác nhận
                   </button>

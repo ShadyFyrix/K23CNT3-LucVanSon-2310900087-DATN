@@ -23,6 +23,8 @@ class QualityCheck(BaseModel):
     brightness: float
     blur_score: float
     face_ratio: float
+    lighting_asymmetry: float = 0.0
+    glare_ratio: float = 0.0
     reasons: List[str] = []
 
 class LivenessCheck(BaseModel):
@@ -49,6 +51,9 @@ class FaceEnrollResponse(BaseModel):
     message: str
     face_detected: bool
     quality_passed: bool
+    reason_code: Optional[str] = None
+    duplicate_of: Optional[Dict[str, Any]] = None
+    rejected_angles: Dict[str, List[str]] = Field(default_factory=dict)
     image_saved_path: Optional[str] = None
     registered_angles: List[str] = []
     embeddings: Optional[Dict[str, List[float]]] = None
@@ -56,6 +61,7 @@ class FaceEnrollResponse(BaseModel):
 
 class FaceVerifyResponse(BaseModel):
     matched: bool
+    verified: bool = False
     employee_id: Optional[str] = None
     full_name: Optional[str] = None
     similarity: float
@@ -63,6 +69,10 @@ class FaceVerifyResponse(BaseModel):
     matched_angle: Optional[str] = None
     liveness_passed: bool
     liveness_score: float
+    reason_code: Optional[str] = None
+    ambiguous_twin: bool = False
+    twin_candidate_id: Optional[str] = None
+    occlusion: Optional[dict] = None
     reasons: List[str] = []
     face_box: Optional[BoundingBox] = None
 
@@ -122,6 +132,7 @@ class FaceActionDetectionResult(BaseModel):
     pose: Optional[HeadPoseInfo] = None
     quality: Optional[QualityCheck] = None
     liveness_score: float = 1.0
+    occlusion: Optional[Dict[str, Any]] = None
     identity: Optional[FaceIdentityInfo] = None
     all_poses: Optional[List[Dict[str, Any]]] = None
 

@@ -1,4 +1,4 @@
-import { ReactNode, useMemo, useState, useEffect } from 'react';
+import { ReactNode, useMemo, useState, useEffect, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -23,31 +23,18 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronDown,
-  Sparkles,
-  Shield,
   ShieldCheck,
   Settings,
   Layers,
   Menu,
   X,
-  ExternalLink,
-  Command,
-  CheckCircle2,
-  Radio,
-  Activity,
   ArrowRight,
-  CheckCheck,
-  Sliders,
-  Zap,
-  Globe,
-  Palette,
-  Check
+  CheckCircle2,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
-import { useTheme, ACCENT_THEMES } from '../context/ThemeContext';
-import { Modal } from './Modal';
-import { EXAMGUARD_COLORS } from '../constants/theme.constants';
+import { useTheme } from '../context/ThemeContext';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface NavItem {
   name: string;
@@ -65,40 +52,40 @@ interface NavGroup {
 
 const defaultNavGroups: NavGroup[] = [
   {
-    title: 'Tổng quan Khảo thí',
+    title: 'Tổng quan',
     items: [
-      { name: 'Dashboard Khảo thí', path: '/', icon: LayoutDashboard, category: 'Tổng quan' },
-      { name: 'Bản tin & Quy chế', path: '/newsfeed', icon: Newspaper, category: 'Tổng quan' },
+      { name: 'Tổng quan', path: '/', icon: LayoutDashboard, category: 'Tổng quan' },
+      { name: 'Bản tin', path: '/newsfeed', icon: Newspaper, category: 'Tổng quan' },
     ]
   },
   {
-    title: 'Khảo thí & Giám sát AI',
+    title: 'Khảo thí',
     items: [
-      { name: 'Lịch thi & Ca thi', path: '/exam-sessions', icon: Calendar, badge: 'GANTT', category: 'Khảo thí' },
-      { name: 'Ngân hàng Đề thi', path: '/exam-papers', icon: BookOpen, category: 'Khảo thí' },
-      { name: 'Giám thị Phòng 3D', path: '/live-proctor', icon: Eye, badge: 'LIVE', category: 'Giám sát 3D' },
-      { name: 'Rà soát & Duyệt điểm', path: '/grading-review', icon: FileCheck2, category: 'Khảo thí' },
-      { name: 'Phòng thi Thí sinh', path: '/exam/take', icon: Monitor, badge: 'WORKSPACE', category: 'Thí sinh' },
-      { name: 'Bảng điểm & Phổ điểm Ca thi', path: '/exam/result?view=lecturer', icon: Award, category: 'Kết quả' },
-      { name: 'Thanh tra & Bài thi Thí sinh', path: '/exam/result?view=student', icon: ClipboardCheck, category: 'Kết quả' },
+      { name: 'Lịch & Ca thi', path: '/exam-sessions', icon: Calendar, category: 'Khảo thí' },
+      { name: 'Đề thi', path: '/exam-papers', icon: BookOpen, category: 'Khảo thí' },
+      { name: 'Giám thị 3D', path: '/live-proctor', icon: Eye, badge: 'Trực tiếp', category: 'Giám sát 3D' },
+      { name: 'Duyệt điểm', path: '/grading-review', icon: FileCheck2, category: 'Khảo thí' },
+      { name: 'Phòng thi', path: '/exam/take', icon: Monitor, category: 'Thí sinh' },
+      { name: 'Bảng điểm ca thi', path: '/exam/result?view=lecturer', icon: Award, category: 'Kết quả' },
+      { name: 'Bài thi thí sinh', path: '/exam/result?view=student', icon: ClipboardCheck, category: 'Kết quả' },
     ]
   },
   {
-    title: 'Quản lý Đào tạo',
+    title: 'Đào tạo',
     items: [
-      { name: 'Sinh viên & Hồ sơ', path: '/students', icon: GraduationCap, category: 'Đào tạo' },
-      { name: 'Giảng viên & Giám thị', path: '/teachers', icon: UserSquare2, category: 'Đào tạo' },
+      { name: 'Sinh viên', path: '/students', icon: GraduationCap, category: 'Đào tạo' },
+      { name: 'Giảng viên', path: '/teachers', icon: UserSquare2, category: 'Đào tạo' },
       { name: 'Lớp học phần', path: '/classes', icon: Presentation, category: 'Đào tạo' },
-      { name: 'Học phần & Môn học', path: '/courses', icon: Layers, category: 'Đào tạo' },
-      { name: 'Phòng thi & Cơ sở', path: '/campuses', icon: Building2, category: 'Cơ sở' },
+      { name: 'Học phần', path: '/courses', icon: Layers, category: 'Đào tạo' },
+      { name: 'Cơ sở & Phòng thi', path: '/campuses', icon: Building2, category: 'Cơ sở' },
     ]
   },
   {
-    title: 'Hệ thống & An ninh',
+    title: 'Hệ thống',
     items: [
-      { name: 'Đăng ký Face ID (KYC)', path: '/face-kyc', icon: ScanFace, badge: 'KYC', category: 'Sinh trắc học' },
-      { name: 'Phân quyền & Vai trò', path: '/permissions', icon: ShieldCheck, category: 'Bảo mật' },
-      { name: 'Cấu hình Hệ thống', path: '/settings', icon: Settings, category: 'Hệ thống' },
+      { name: 'Xác thực khuôn mặt', path: '/face-kyc', icon: ScanFace, category: 'Sinh trắc học' },
+      { name: 'Phân quyền', path: '/permissions', icon: ShieldCheck, category: 'Bảo mật' },
+      { name: 'Cài đặt', path: '/settings', icon: Settings, category: 'Hệ thống' },
     ]
   }
 ];
@@ -147,9 +134,8 @@ const getRoleDisplayName = (user: any): string => {
 };
 
 export function Layout({ children }: { children: ReactNode }) {
-  const { user, logout, can, hasRole, loading } = useAuth();
-  const { isDark, toggleTheme, accentTheme, setAccentTheme } = useTheme();
-  const [isPaletteOpen, setIsPaletteOpen] = useState(false);
+  const { user, logout, hasRole, loading } = useAuth();
+  const { isDark, toggleTheme } = useTheme();
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -161,36 +147,66 @@ export function Layout({ children }: { children: ReactNode }) {
   });
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
-  const [searchQuery, setSearchQuery] = useState('');
   const [hoveredItem, setHoveredItem] = useState<string | null>(null);
 
-  // ── Bento Command Palette (Ctrl+K) & Notifications ──
+  // Command Palette (Ctrl+K / Cmd+K) & Notifications
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [paletteSearch, setPaletteSearch] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+
+  const notificationsRef = useRef<HTMLDivElement | null>(null);
+  const paletteListRef = useRef<HTMLDivElement | null>(null);
+
+  const isNavItemActive = (itemPath: string): boolean => {
+    if (itemPath.includes('?')) {
+      return `${location.pathname}${location.search}` === itemPath;
+    }
+    if (itemPath === '/') {
+      return location.pathname === '/';
+    }
+    return location.pathname === itemPath || location.pathname.startsWith(`${itemPath}/`);
+  };
 
   // Lưu trạng thái thu gọn sidebar
   useEffect(() => {
     localStorage.setItem('examguard_sidebar_collapsed', String(isCollapsed));
   }, [isCollapsed]);
 
-  // Phím tắt Ctrl+K / Cmd+K để mở Command Palette
+  // Đóng popover thông báo khi click ra ngoài
+  useEffect(() => {
+    if (!isNotificationsOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (notificationsRef.current && !notificationsRef.current.contains(event.target as Node)) {
+        setIsNotificationsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isNotificationsOpen]);
+
+  // Phím tắt Ctrl+K / Cmd+K & Escape toàn cục
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setIsCommandPaletteOpen(prev => !prev);
+        setIsCommandPaletteOpen((prev) => {
+          const next = !prev;
+          if (next) setActiveIndex(0);
+          return next;
+        });
       }
       if (e.key === 'Escape') {
         setIsCommandPaletteOpen(false);
         setIsNotificationsOpen(false);
+        setIsMobileMenuOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Xác định danh sách menu theo vai trò người dùng (Student, Teacher, Admin/Academic)
+  // Xác định danh sách menu theo vai trò người dùng
   const roleNavGroups = useMemo<NavGroup[]>(() => {
     if (loading || !user) return [];
 
@@ -202,16 +218,16 @@ export function Layout({ children }: { children: ReactNode }) {
         {
           title: 'Cổng Thí Sinh',
           items: [
-            { name: 'Sảnh Sinh viên', path: '/', icon: LayoutDashboard, category: 'Thí sinh' },
-            { name: 'Hồ sơ & Lịch thi cá nhân', path: '/student', icon: GraduationCap, category: 'Thí sinh' },
-            { name: 'Vào Buồng thi AI', path: '/exam/take', icon: Monitor, badge: 'WORKSPACE', category: 'Làm bài' },
-            { name: 'Kết quả & Bảng điểm', path: '/exam/result?view=student', icon: ClipboardCheck, category: 'Kết quả' },
+            { name: 'Trang chủ', path: '/', icon: LayoutDashboard, category: 'Thí sinh' },
+            { name: 'Hồ sơ & Lịch thi', path: '/student', icon: GraduationCap, category: 'Thí sinh' },
+            { name: 'Vào phòng thi', path: '/exam/take', icon: Monitor, category: 'Làm bài' },
+            { name: 'Kết quả thi', path: '/exam/result?view=student', icon: ClipboardCheck, category: 'Kết quả' },
           ]
         },
         {
-          title: 'Thông Tin & Quy Chế',
+          title: 'Thông tin',
           items: [
-            { name: 'Bản tin & Quy chế thi', path: '/newsfeed', icon: Newspaper, category: 'Thông tin' },
+            { name: 'Bản tin', path: '/newsfeed', icon: Newspaper, category: 'Thông tin' },
           ]
         }
       ];
@@ -220,64 +236,47 @@ export function Layout({ children }: { children: ReactNode }) {
     if (isTeacher) {
       return [
         {
-          title: 'Bàn làm việc Giảng viên',
+          title: 'Giảng viên',
           items: [
-            { name: 'Trạm làm việc GV', path: '/', icon: LayoutDashboard, category: 'Giảng viên' },
-            { name: 'Hồ sơ & Nhiệm vụ Coi thi', path: '/teacher', icon: UserSquare2, category: 'Giảng viên' },
-            { name: 'Bản tin & Quy chế', path: '/newsfeed', icon: Newspaper, category: 'Thông tin' },
+            { name: 'Tổng quan', path: '/', icon: LayoutDashboard, category: 'Giảng viên' },
+            { name: 'Hồ sơ giảng viên', path: '/teacher', icon: UserSquare2, category: 'Giảng viên' },
+            { name: 'Bản tin', path: '/newsfeed', icon: Newspaper, category: 'Thông tin' },
           ]
         },
         {
-          title: 'Coi thi & Khảo thí',
+          title: 'Khảo thí',
           items: [
-            { name: 'Giám thị Phòng 3D', path: '/live-proctor', icon: Eye, badge: 'LIVE', category: 'Giám sát 3D' },
-            { name: 'Rà soát & Duyệt điểm', path: '/grading-review', icon: FileCheck2, category: 'Khảo thí' },
-            { name: 'Ngân hàng Đề thi', path: '/exam-papers', icon: BookOpen, category: 'Khảo thí' },
-            { name: 'Lịch thi & Ca thi', path: '/exam-sessions', icon: Calendar, badge: 'GANTT', category: 'Khảo thí' },
-            { name: 'Bảng điểm & Phổ điểm GV', path: '/exam/result?view=lecturer', icon: Award, category: 'Kết quả' },
-            { name: 'Thanh tra Bài thi Thí sinh', path: '/exam/result?view=student', icon: ClipboardCheck, category: 'Kết quả' },
+            { name: 'Giám thị 3D', path: '/live-proctor', icon: Eye, badge: 'Trực tiếp', category: 'Giám sát 3D' },
+            { name: 'Duyệt điểm', path: '/grading-review', icon: FileCheck2, category: 'Khảo thí' },
+            { name: 'Đề thi', path: '/exam-papers', icon: BookOpen, category: 'Khảo thí' },
+            { name: 'Lịch & Ca thi', path: '/exam-sessions', icon: Calendar, category: 'Khảo thí' },
+            { name: 'Bảng điểm', path: '/exam/result?view=lecturer', icon: Award, category: 'Kết quả' },
+            { name: 'Bài thi thí sinh', path: '/exam/result?view=student', icon: ClipboardCheck, category: 'Kết quả' },
           ]
         },
         {
-          title: 'Học thuật & Đào tạo',
+          title: 'Đào tạo',
           items: [
             { name: 'Lớp học phần', path: '/classes', icon: Presentation, category: 'Đào tạo' },
-            { name: 'Danh sách Sinh viên', path: '/students', icon: GraduationCap, category: 'Đào tạo' },
+            { name: 'Sinh viên', path: '/students', icon: GraduationCap, category: 'Đào tạo' },
           ]
         }
       ];
     }
 
-    // Admin / Academic / Khảo thí toàn trường
     return defaultNavGroups;
   }, [user, loading, hasRole]);
 
-  // Khởi tạo mở rộng tất cả các group khi roleNavGroups thay đổi
   useEffect(() => {
     if (roleNavGroups.length > 0) {
-      setExpandedGroups(roleNavGroups.map(g => g.title));
+      setExpandedGroups(roleNavGroups.map((g) => g.title));
     }
   }, [roleNavGroups]);
 
-  const filteredNavGroups = useMemo(() => {
-    if (!searchQuery.trim()) return roleNavGroups;
-
-    const q = searchQuery.toLowerCase().trim();
-    return roleNavGroups
-      .map(group => ({
-        ...group,
-        items: group.items.filter(
-          item => item.name.toLowerCase().includes(q) || item.path.toLowerCase().includes(q)
-        )
-      }))
-      .filter(group => group.items.length > 0);
-  }, [roleNavGroups, searchQuery]);
-
-  // Tất cả các action cho Command Palette
   const allPaletteActions = useMemo(() => {
     const actions: Array<{ name: string; path: string; icon: any; category: string; badge?: string }> = [];
-    roleNavGroups.forEach(g => {
-      g.items.forEach(it => {
+    roleNavGroups.forEach((g) => {
+      g.items.forEach((it) => {
         actions.push({
           name: it.name,
           path: it.path,
@@ -288,24 +287,35 @@ export function Layout({ children }: { children: ReactNode }) {
       });
     });
 
-    // Thêm các lệnh nhanh
     actions.push(
-      { name: 'Chuyển Chế độ Giao diện (Sáng / Tối)', path: '#toggle-theme', icon: isDark ? Sun : Moon, category: 'Tùy chỉnh' },
-      { name: 'Đăng xuất khỏi ExamGuard AI', path: '#logout', icon: LogOut, category: 'Tài khoản' }
+      { name: 'Đổi giao diện Sáng / Tối', path: '#toggle-theme', icon: isDark ? Sun : Moon, category: 'Tùy chỉnh' },
+      { name: 'Đăng xuất', path: '#logout', icon: LogOut, category: 'Tài khoản' }
     );
 
     if (!paletteSearch.trim()) return actions;
     const q = paletteSearch.toLowerCase().trim();
-    return actions.filter(a => a.name.toLowerCase().includes(q) || a.category.toLowerCase().includes(q));
+    return actions.filter((a) => a.name.toLowerCase().includes(q) || a.category.toLowerCase().includes(q));
   }, [roleNavGroups, paletteSearch, isDark]);
 
+  // Giữ activeIndex hợp lệ và cuộn theo bàn phím
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [paletteSearch, isCommandPaletteOpen]);
+
+  useEffect(() => {
+    if (!isCommandPaletteOpen || !paletteListRef.current) return;
+    const activeEl = paletteListRef.current.querySelector<HTMLButtonElement>(`[data-palette-idx="${activeIndex}"]`);
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, isCommandPaletteOpen]);
+
   const toggleGroup = (title: string) => {
-    setExpandedGroups(prev =>
-      prev.includes(title) ? prev.filter(t => t !== title) : [...prev, title]
+    setExpandedGroups((prev) =>
+      prev.includes(title) ? prev.filter((t) => t !== title) : [...prev, title]
     );
   };
 
   const confirmLogout = () => {
+    setIsLogoutModalOpen(false);
     logout();
     navigate('/login');
   };
@@ -313,6 +323,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const handlePaletteSelect = (path: string) => {
     setIsCommandPaletteOpen(false);
     setPaletteSearch('');
+    setActiveIndex(0);
     if (path === '#toggle-theme') {
       toggleTheme();
     } else if (path === '#logout') {
@@ -322,50 +333,37 @@ export function Layout({ children }: { children: ReactNode }) {
     }
   };
 
-  return (
-    <div className={`flex h-screen overflow-hidden font-sans select-none transition-colors duration-300 relative ${
-      isDark ? 'bg-[#070814] text-slate-100' : 'bg-slate-50 text-slate-800'
-    }`}>
-      {/* ── ATMOSPHERIC AMBIENT GLOWS (CYBER ELECTRIC LUXURY TỪ ẢNH 2 & ẢNH 1) ── */}
-      {isDark && (
-        <div className="fixed inset-0 pointer-events-none overflow-hidden z-0">
-          {/* Top-Right Dynamic Accent Ambient Aura */}
-          <div className="absolute -top-32 -right-32 w-[600px] h-[600px] rounded-full bg-gradient-to-br from-[var(--color-electric)]/15 via-[var(--color-royal)]/10 to-transparent blur-[120px] eg-aurora-glow" />
-          {/* Bottom-Left Dynamic Accent Ambient Aura */}
-          <div className="absolute -bottom-40 -left-40 w-[650px] h-[650px] rounded-full bg-gradient-to-tr from-[var(--color-azure)]/15 via-[var(--color-electric)]/10 to-transparent blur-[130px] eg-aurora-glow" style={{ animationDelay: '4s' }} />
-          {/* Center Subtle Specular Highlight */}
-          <div className="absolute top-1/3 left-1/2 -translate-x-1/2 w-[800px] h-[400px] rounded-full bg-[var(--color-electric)]/5 blur-[160px]" />
-        </div>
-      )}
+  const handlePaletteInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (allPaletteActions.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % allPaletteActions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + allPaletteActions.length) % allPaletteActions.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = allPaletteActions[activeIndex] || allPaletteActions[0];
+      if (target) handlePaletteSelect(target.path);
+    }
+  };
 
-      {/* ── LOGOUT MODAL ── */}
-      <Modal
+  return (
+    <div className="flex h-screen overflow-hidden font-sans relative bg-[var(--color-paper)] text-[var(--color-ink)]">
+
+      {/* ── LOGOUT DIALOG ── */}
+      <ConfirmDialog
         isOpen={isLogoutModalOpen}
         onClose={() => setIsLogoutModalOpen(false)}
-        title="Xác nhận Đăng xuất"
-      >
-        <div className="space-y-5">
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Bạn có chắc chắn muốn đăng xuất khỏi phiên làm việc ExamGuard AI không?
-          </p>
-          <div className="flex gap-3">
-            <button
-              onClick={() => setIsLogoutModalOpen(false)}
-              className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-            >
-              Hủy
-            </button>
-            <button
-              onClick={confirmLogout}
-              className="flex-1 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-md shadow-rose-600/20 transition cursor-pointer"
-            >
-              Đăng xuất ngay
-            </button>
-          </div>
-        </div>
-      </Modal>
+        onConfirm={confirmLogout}
+        title="Đăng xuất"
+        description="Bạn muốn đăng xuất khỏi phiên làm việc hiện tại?"
+        confirmLabel="Đăng xuất"
+        cancelLabel="Ở lại"
+        variant="danger"
+      />
 
-      {/* ── BENTO COMMAND PALETTE MODAL (Ctrl + K) ── */}
+      {/* ── COMMAND PALETTE MODAL (Ctrl + K) ── */}
       <AnimatePresence>
         {isCommandPaletteOpen && (
           <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4">
@@ -374,140 +372,159 @@ export function Layout({ children }: { children: ReactNode }) {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsCommandPaletteOpen(false)}
-              className="fixed inset-0 bg-slate-950/60 backdrop-blur-md"
+              aria-hidden="true"
+              className="fixed inset-0 bg-[#18181B]/60 backdrop-blur-xs"
             />
             <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: -10 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Tìm kiếm nhanh điều hướng"
+              initial={{ opacity: 0, scale: 0.98, y: -6 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: -10 }}
-              transition={{ duration: 0.15 }}
-              className="relative w-full max-w-xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden z-10"
+              exit={{ opacity: 0, scale: 0.98, y: -6 }}
+              transition={{ duration: 0.12 }}
+              className="relative w-full max-w-xl rounded-xl eg-folio-accent bg-[var(--color-paper-2)] border border-[var(--color-rule)] shadow-xl overflow-hidden z-10"
             >
-              {/* Search Bar Input */}
-              <div className="flex items-center px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-                <Search className="w-5 h-5 text-slate-400 mr-3 shrink-0" />
+              <div className="flex items-center px-4 py-3 border-b border-[var(--color-rule)]">
+                <Search className="w-5 h-5 text-[var(--color-muted)] mr-3 shrink-0" />
                 <input
                   type="text"
                   autoFocus
                   value={paletteSearch}
                   onChange={(e) => setPaletteSearch(e.target.value)}
-                  placeholder="Gõ lệnh tìm kiếm nhanh ca thi, phòng 3D, báo cáo... (Esc để đóng)"
-                  className="w-full bg-transparent text-sm font-medium text-slate-900 dark:text-white placeholder:text-slate-400 outline-none"
+                  onKeyDown={handlePaletteInputKeyDown}
+                  placeholder="Tìm trang, ca thi, chức năng…"
+                  aria-label="Từ khóa tìm kiếm nhanh"
+                  className="w-full bg-transparent text-sm font-medium text-[var(--color-ink)] placeholder:text-[var(--color-muted)] outline-none"
                 />
-                <kbd className="px-2 py-0.5 text-[11px] font-mono font-bold rounded bg-slate-100 dark:bg-slate-800 text-slate-500 border border-slate-300 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setIsCommandPaletteOpen(false)}
+                  aria-label="Đóng bảng tìm kiếm"
+                  className="px-2 py-1 text-[11px] font-mono font-bold rounded bg-[var(--color-paper-3)] text-[var(--color-muted)] border border-[var(--color-rule)] hover:text-[var(--color-ink)] cursor-pointer"
+                >
                   ESC
-                </kbd>
+                </button>
               </div>
 
-              {/* Action List */}
-              <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+              <div ref={paletteListRef} className="max-h-80 overflow-y-auto p-2 space-y-1">
                 {allPaletteActions.length > 0 ? (
-                  allPaletteActions.map((act) => {
+                  allPaletteActions.map((act, idx) => {
                     const Icon = act.icon;
+                    const isActive = idx === activeIndex;
                     return (
                       <button
+                        type="button"
                         key={act.name}
+                        data-palette-idx={idx}
+                        onMouseEnter={() => setActiveIndex(idx)}
                         onClick={() => handlePaletteSelect(act.path)}
-                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-[var(--color-electric)]/10 hover:text-[var(--color-azure)] transition-colors group cursor-pointer"
+                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left text-xs font-semibold transition-colors group cursor-pointer ${
+                          isActive
+                            ? 'bg-[var(--color-electric)]/12 text-[var(--color-electric)] dark:text-[var(--color-azure)]'
+                            : 'text-[var(--color-ink-2)] hover:bg-[var(--color-paper-3)]'
+                        }`}
                       >
-                        <div className="flex items-center space-x-3 truncate">
-                          <div className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 group-hover:bg-[var(--color-electric)]/20 group-hover:text-[var(--color-azure)] transition-colors">
+                        <div className="flex items-center space-x-3 truncate min-w-0">
+                          <div
+                            className={`p-1.5 rounded-lg transition-colors ${
+                              isActive
+                                ? 'bg-[var(--color-electric)]/20 text-[var(--color-electric)] dark:text-[var(--color-azure)]'
+                                : 'bg-[var(--color-paper-3)] text-[var(--color-muted)]'
+                            }`}
+                          >
                             <Icon className="w-4 h-4" />
                           </div>
                           <span className="truncate">{act.name}</span>
                         </div>
                         <div className="flex items-center space-x-2 shrink-0">
                           {act.badge && (
-                            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30 font-bold">
+                            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[var(--color-electric)]/15 text-[var(--color-electric)] dark:text-[var(--color-azure)] border border-[var(--color-electric)]/30 font-bold">
                               {act.badge}
                             </span>
                           )}
-                          <span className="text-[10px] text-slate-400 dark:text-slate-500 font-normal">
+                          <span className="text-[11px] text-[var(--color-muted)] font-normal">
                             {act.category}
                           </span>
-                          <ArrowRight className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 -translate-x-1 group-hover:translate-x-0 transition-all text-[var(--color-azure)]" />
+                          <ArrowRight
+                            className={`w-3.5 h-3.5 transition-all text-[var(--color-electric)] dark:text-[var(--color-azure)] ${
+                              isActive ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-1'
+                            }`}
+                          />
                         </div>
                       </button>
                     );
                   })
                 ) : (
-                  <div className="py-8 text-center text-xs text-slate-400">
-                    Không tìm thấy mục nào khớp với "{paletteSearch}"
+                  <div className="py-8 text-center text-xs text-[var(--color-muted)]">
+                    Không tìm thấy mục nào khớp với &ldquo;{paletteSearch}&rdquo;
                   </div>
                 )}
               </div>
 
-              {/* Footer Quick Tip */}
-              <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-between text-[11px] text-slate-400">
-                <span>Nhấn <strong>Enter</strong> để chọn, <strong>Esc</strong> để thoát</span>
-                <span className="font-mono text-cyan-600 dark:text-cyan-400 font-bold">ExamGuard Pro Max</span>
+              <div className="px-4 py-2 border-t border-[var(--color-rule)] bg-[var(--color-paper-3)] flex items-center justify-between text-[11px] text-[var(--color-muted)]">
+                <span>↑ ↓ chọn · Enter mở · Esc đóng</span>
+                <span className="font-mono font-semibold text-[var(--color-electric)] dark:text-[var(--color-azure)]">
+                  ExamGuard AI
+                </span>
               </div>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
 
-      {/* ── DESKTOP SIDEBAR (Bento Box + Modern Glassmorphism) ── */}
+      {/* ── DESKTOP SIDEBAR (Committed Academic Claret Rail) ── */}
       <aside
-        className={`hidden md:flex flex-col relative shrink-0 transition-all duration-300 ease-in-out border-r z-30 ${
-          isCollapsed ? 'w-[72px]' : 'w-[264px]'
-        } ${
-          isDark
-            ? 'bg-[#0B0C1E]/85 backdrop-blur-2xl border-white/[0.08] text-slate-200 shadow-[4px_0_30px_rgba(0,0,0,0.5)]'
-            : 'bg-white/95 backdrop-blur-xl border-slate-200/90 text-slate-800'
+        className={`hidden md:flex flex-col relative shrink-0 transition-[width] duration-200 ease-out border-r z-30 bg-[var(--color-rail)] border-[var(--color-rail-border)] text-[var(--color-rail-ink)] ${
+          isCollapsed ? 'w-[64px]' : 'w-[240px]'
         }`}
       >
-        {/* Sidebar Header: Logo & Collapse Button */}
-        <div className={`h-16 flex items-center justify-between border-b px-4 transition-all ${
-          isDark ? 'border-white/[0.08]' : 'border-slate-200/80'
-        }`}>
-          <div className="flex items-center space-x-3 overflow-hidden">
-            <div className="w-8 h-8 rounded-xl eg-btn-gradient flex items-center justify-center shrink-0 p-0.5 border border-white/20">
-              <ShieldCheck className="w-4 h-4 text-white" strokeWidth={2.5} />
-            </div>
+        <div className="h-13 flex items-center justify-between border-b border-[var(--color-rail-border)] px-3.5">
+          <div className="flex items-center space-x-2.5 overflow-hidden">
+            <img
+              src="/logo.png"
+              alt="ExamGuard AI"
+              className="w-8 h-8 object-contain shrink-0 rounded-lg p-0.5 bg-white/95 border border-white/20"
+            />
             {!isCollapsed && (
               <div className="min-w-0">
-                <span className="text-sm font-black tracking-tight text-slate-900 dark:text-white block truncate">
-                  ExamGuard <span className="eg-text-gradient">AI</span>
+                <span className="text-sm font-bold tracking-tight text-white block leading-none">
+                  ExamGuard AI
                 </span>
-                <span className="text-[10px] uppercase font-mono font-bold tracking-wider text-[var(--color-azure)] block truncate">
-                  {hasRole('student') && !hasRole('admin')
-                    ? 'Cổng Thí Sinh AI'
-                    : hasRole('teacher') && !hasRole('admin')
-                    ? 'Bàn Giám Thị AI'
-                    : 'Trung Tâm Khảo Thí'}
+                <span className="text-[11px] font-medium text-[var(--color-rail-muted)] block mt-0.5">
+                  ĐH Nguyễn Trãi
                 </span>
               </div>
             )}
           </div>
 
-          {/* Nút thu gọn / mở rộng Sidebar */}
           <button
+            type="button"
             onClick={() => setIsCollapsed(!isCollapsed)}
             title={isCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
-            className={`p-1.5 rounded-xl border transition cursor-pointer ${
-              isDark
-                ? 'border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800/80'
-                : 'border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100'
-            }`}
+            aria-label={isCollapsed ? 'Mở rộng menu điều hướng' : 'Thu gọn menu điều hướng'}
+            className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-md border border-white/15 text-[var(--color-rail-muted)] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
           </button>
         </div>
 
-        {/* Navigation Menu Links */}
-        <nav className="flex-1 px-2.5 py-3 space-y-4 overflow-y-auto overflow-x-hidden sidebar-scrollbar">
-          {filteredNavGroups.map((group) => (
+        <nav
+          aria-label="Điều hướng chính"
+          className="flex-1 px-2.5 py-3 space-y-4 overflow-y-auto overflow-x-hidden sidebar-scrollbar"
+        >
+          {roleNavGroups.map((group) => (
             <div key={group.title} className="space-y-0.5">
               {!isCollapsed && (
                 <button
                   type="button"
                   onClick={() => toggleGroup(group.title)}
-                  className="flex items-center justify-between w-full px-2.5 py-1 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider hover:text-slate-600 dark:hover:text-slate-300 transition"
+                  aria-expanded={expandedGroups.includes(group.title)}
+                  className="flex items-center justify-between w-full px-2 py-1 text-[11px] font-semibold text-[var(--color-rail-muted)] uppercase tracking-wider hover:text-white transition-colors cursor-pointer"
                 >
                   <span className="truncate">{group.title}</span>
                   <ChevronDown
-                    className={`w-3 h-3 transition-transform ${
+                    className={`w-3.5 h-3.5 transition-transform ${
                       expandedGroups.includes(group.title) ? '' : '-rotate-90'
                     }`}
                   />
@@ -518,9 +535,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 <div className="space-y-0.5">
                   {group.items.map((item) => {
                     const Icon = item.icon;
-                    const isActive =
-                      location.pathname === item.path ||
-                      (item.path !== '/' && location.pathname.startsWith(item.path.split('?')[0]));
+                    const isActive = isNavItemActive(item.path);
 
                     return (
                       <div
@@ -531,28 +546,27 @@ export function Layout({ children }: { children: ReactNode }) {
                       >
                         <Link
                           to={item.path}
-                          className={`flex items-center text-xs font-semibold rounded-2xl transition-all duration-300 group relative ${
-                            isCollapsed ? 'px-0 justify-center h-10' : 'px-3 py-2.5'
+                          aria-label={isCollapsed ? item.name : undefined}
+                          title={isCollapsed ? item.name : undefined}
+                          aria-current={isActive ? 'page' : undefined}
+                          className={`flex items-center text-[13px] font-medium rounded-lg transition-colors duration-150 group relative ${
+                            isCollapsed ? 'px-0 justify-center h-10' : 'px-2.5 py-2'
                           } ${
                             isActive
-                              ? 'eg-nav-active'
-                              : isDark
-                              ? 'text-slate-400 hover:bg-white/[0.06] hover:text-white hover:translate-x-0.5'
-                              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                              ? 'eg-nav-active text-white'
+                              : 'text-[var(--color-rail-muted)] hover:bg-white/[0.07] hover:text-white'
                           }`}
                         >
-                          <div className={`p-1.5 rounded-xl transition-all duration-300 ${
-                            isActive
-                              ? 'bg-[var(--color-electric)]/20 text-white shadow-xs'
-                              : 'text-slate-400 group-hover:scale-105 group-hover:text-white'
-                          } ${isCollapsed ? '' : 'mr-2.5'}`}>
-                            <Icon className="w-4 h-4" />
-                          </div>
+                          <Icon
+                            className={`w-4 h-4 shrink-0 transition-colors ${
+                              isActive ? 'text-white' : 'text-[var(--color-rail-muted)] group-hover:text-white'
+                            } ${isCollapsed ? '' : 'mr-2.5'}`}
+                          />
                           {!isCollapsed && (
                             <>
                               <span className="truncate flex-1 tracking-tight">{item.name}</span>
                               {item.badge && (
-                                <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full shrink-0 uppercase tracking-wider bg-[var(--color-electric)]/15 text-[var(--color-azure)] border border-[var(--color-azure)]/30">
+                                <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 uppercase tracking-wider bg-white/15 text-white border border-white/15">
                                   {item.badge}
                                 </span>
                               )}
@@ -560,13 +574,12 @@ export function Layout({ children }: { children: ReactNode }) {
                           )}
                         </Link>
 
-                        {/* Floating Tooltip khi Sidebar bị thu gọn */}
                         {isCollapsed && hoveredItem === item.name && (
-                          <div className="absolute left-full ml-3 top-1/2 -translate-y-1/2 z-50 pointer-events-none">
-                            <div className="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shadow-xl border bg-slate-900 text-white border-slate-700 flex items-center space-x-2">
+                          <div className="absolute left-full ml-2.5 top-1/2 -translate-y-1/2 z-50 pointer-events-none">
+                            <div className="px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap border bg-[var(--color-rail)] text-white border-white/20 flex items-center space-x-2">
                               <span>{item.name}</span>
                               {item.badge && (
-                                <span className="text-[9px] font-mono px-2 py-0.5 rounded-full bg-[var(--color-electric)]/20 text-[var(--color-azure)] font-bold">
+                                <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white/15 text-white font-semibold">
                                   {item.badge}
                                 </span>
                               )}
@@ -582,21 +595,18 @@ export function Layout({ children }: { children: ReactNode }) {
           ))}
         </nav>
 
-        {/* Sidebar Footer: User Profile Card & Theme Toggle */}
-        <div className={`p-3 border-t flex items-center justify-between ${
-          isDark ? 'border-white/10 bg-[#070814]/40' : 'border-slate-200/80 bg-slate-50/60'
-        }`}>
-          <div className="flex items-center space-x-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-full eg-btn-gradient text-white font-bold text-xs flex items-center justify-center shadow-md shrink-0 border border-white/20">
+        <div className="px-2.5 py-2.5 border-t border-[var(--color-rail-border)] bg-black/15 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-white text-[var(--color-rail)] font-bold text-xs flex items-center justify-center shrink-0">
               {user?.fullName?.charAt(0)?.toUpperCase() || 'A'}
             </div>
             {!isCollapsed && (
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-slate-800 dark:text-white truncate">
-                  {user?.fullName || 'Quản trị viên'}
+              <div className="min-w-0 leading-tight">
+                <p className="text-[11px] font-bold text-white truncate">
+                  {user?.fullName || 'Quản trị'}
                 </p>
-                <p className="text-[10px] text-slate-400 truncate">
-                  {getRoleDisplayName(user)}
+                <p className="text-[10.5px] text-[var(--color-rail-muted)] truncate">
+                  {user?.role === 'admin' || hasRole('admin') ? 'Ban Khảo thí' : getRoleDisplayName(user)}
                 </p>
               </div>
             )}
@@ -608,268 +618,235 @@ export function Layout({ children }: { children: ReactNode }) {
                 type="button"
                 onClick={toggleTheme}
                 title={isDark ? 'Chuyển sang chế độ Sáng' : 'Chuyển sang chế độ Tối'}
-                className={`p-1.5 rounded-lg border transition cursor-pointer ${
-                  isDark
-                    ? 'border-slate-800 text-amber-400 hover:bg-slate-800'
-                    : 'border-slate-200 text-blue-600 hover:bg-slate-100'
-                }`}
+                aria-label={isDark ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+                className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-md border border-white/15 text-[var(--color-rail-muted)] hover:text-white hover:bg-white/10 transition cursor-pointer"
               >
-                {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
               <button
                 type="button"
                 onClick={() => setIsLogoutModalOpen(true)}
                 title="Đăng xuất"
-                className="p-1.5 rounded-lg border border-transparent text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition cursor-pointer"
+                aria-label="Đăng xuất khỏi hệ thống"
+                className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-md border border-transparent text-[var(--color-rail-muted)] hover:text-white hover:bg-white/10 transition cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-4 h-4" />
               </button>
             </div>
           )}
         </div>
       </aside>
 
-      {/* ── MOBILE HEADER BAR ── */}
-      <div className={`md:hidden fixed top-0 left-0 right-0 h-14 border-b z-40 flex items-center justify-between px-4 ${
-        isDark ? 'bg-slate-950/95 backdrop-blur-md border-slate-800 text-white' : 'bg-white/95 backdrop-blur-md border-slate-200 text-slate-900'
-      }`}>
+      {/* ── MOBILE HEADER BAR (Committed Claret Header) ── */}
+      <header className="md:hidden fixed top-0 left-0 right-0 h-14 border-b border-[var(--color-rail-border)] bg-[var(--color-rail)] text-[var(--color-rail-ink)] z-40 flex items-center justify-between px-4">
         <div className="flex items-center space-x-2">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center text-white">
-            <ShieldCheck className="w-4 h-4" />
-          </div>
-          <span className="font-extrabold text-sm">ExamGuard AI</span>
+          <img
+            src="/logo.png"
+            alt="ExamGuard AI"
+            className="w-7 h-7 object-contain rounded-md bg-white/95 p-0.5"
+          />
+          <span className="font-bold text-sm tracking-tight text-white">ExamGuard AI</span>
         </div>
         <div className="flex items-center space-x-2">
           <button
+            type="button"
             onClick={() => setIsCommandPaletteOpen(true)}
-            className="p-1.5 rounded-lg border border-slate-700/40 text-slate-300"
+            aria-label="Mở tìm kiếm nhanh"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-white/15 text-[var(--color-rail-ink)] hover:bg-white/10 cursor-pointer"
           >
             <Search className="w-4 h-4" />
           </button>
           <button
+            type="button"
             onClick={toggleTheme}
-            className="p-1.5 rounded-lg border border-slate-700/40 text-slate-300"
+            aria-label={isDark ? 'Đổi sang giao diện Sáng' : 'Đổi sang giao diện Tối'}
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-white/15 text-[var(--color-rail-ink)] hover:bg-white/10 cursor-pointer"
           >
-            {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-blue-600" />}
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
           <button
+            type="button"
             onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-            className="p-1.5 rounded-lg hover:bg-slate-800/40"
+            aria-label={isMobileMenuOpen ? 'Đóng menu điều hướng' : 'Mở menu điều hướng'}
+            aria-expanded={isMobileMenuOpen}
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-white/15 text-[var(--color-rail-ink)] hover:bg-white/10 cursor-pointer"
           >
             {isMobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Mobile Drawer */}
+      {/* Mobile Drawer + Backdrop */}
       <AnimatePresence>
         {isMobileMenuOpen && (
-          <motion.div
-            initial={{ opacity: 0, x: -260 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -260 }}
-            className={`md:hidden fixed inset-y-0 left-0 w-72 z-50 p-4 overflow-y-auto ${
-              isDark ? 'bg-slate-950 text-white' : 'bg-white text-slate-900 shadow-2xl'
-            }`}
-          >
-            <div className="flex items-center justify-between border-b pb-3 mb-4 border-slate-800">
-              <span className="font-bold text-sm">Danh Mục Khảo Thí</span>
-              <button onClick={() => setIsMobileMenuOpen(false)}>
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <nav className="space-y-4">
-              {filteredNavGroups.map((group) => (
-                <div key={group.title} className="space-y-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block px-2">
-                    {group.title}
-                  </span>
-                  {group.items.map((item) => (
-                    <Link
-                      key={item.path}
-                      to={item.path}
-                      onClick={() => setIsMobileMenuOpen(false)}
-                      className={`flex items-center px-3 py-2 text-xs font-semibold rounded-xl ${
-                        location.pathname === item.path
-                          ? 'eg-nav-active'
-                          : 'hover:bg-slate-100 dark:hover:bg-white/10'
-                      }`}
-                    >
-                      <item.icon className="w-4 h-4 mr-2.5" />
-                      <span>{item.name}</span>
-                    </Link>
-                  ))}
+          <div className="md:hidden fixed inset-0 z-50">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsMobileMenuOpen(false)}
+              aria-hidden="true"
+              className="fixed inset-0 bg-[#18181B]/65 backdrop-blur-xs"
+            />
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Menu điều hướng"
+              initial={{ opacity: 0, x: -280 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -280 }}
+              transition={{ duration: 0.18 }}
+              className="fixed inset-y-0 left-0 w-72 z-10 flex flex-col border-r border-[var(--color-rail-border)] bg-[var(--color-rail)] text-[var(--color-rail-ink)]"
+            >
+              <div className="flex items-center justify-between border-b border-[var(--color-rail-border)] px-4 py-3">
+                <span className="font-bold text-sm text-white">Danh Mục Khảo Thí</span>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  aria-label="Đóng menu điều hướng"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[var(--color-rail-muted)] hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <nav aria-label="Menu di động" className="flex-1 p-4 space-y-4 overflow-y-auto">
+                {roleNavGroups.map((group) => (
+                  <div key={group.title} className="space-y-1">
+                    <span className="text-[11px] font-bold text-[var(--color-rail-muted)] uppercase tracking-wider block px-2">
+                      {group.title}
+                    </span>
+                    {group.items.map((item) => {
+                      const active = isNavItemActive(item.path);
+                      return (
+                        <Link
+                          key={item.path}
+                          to={item.path}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => setIsMobileMenuOpen(false)}
+                          className={`flex items-center min-h-[40px] px-3 py-2 text-xs font-semibold rounded-lg ${
+                            active
+                              ? 'eg-nav-active text-white'
+                              : 'text-[var(--color-rail-muted)] hover:bg-white/10 hover:text-white'
+                          }`}
+                        >
+                          <item.icon className="w-4 h-4 mr-2.5 shrink-0" />
+                          <span className="truncate">{item.name}</span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                ))}
+              </nav>
+              <div className="p-4 border-t border-[var(--color-rail-border)] bg-black/15 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white truncate">{user?.fullName || 'Quản trị viên'}</p>
+                  <p className="text-[11px] text-[var(--color-rail-muted)] truncate">
+                    {getRoleDisplayName(user)}
+                  </p>
                 </div>
-              ))}
-            </nav>
-          </motion.div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsLogoutModalOpen(true);
+                  }}
+                  aria-label="Đăng xuất"
+                  className="min-h-[40px] px-3 py-2 rounded-lg bg-white/10 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white/20 cursor-pointer shrink-0"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Đăng xuất</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
       {/* ── MAIN CONTENT AREA ── */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden relative z-10">
-        {/* Top Header Bar for Desktop (Bento Glassmorphism) */}
-        <header className={`h-16 border-b hidden md:flex items-center justify-between px-6 lg:px-8 shrink-0 transition-colors z-20 sticky top-0 ${
-          isDark
-            ? 'bg-[#070814]/80 backdrop-blur-2xl border-white/[0.08] text-white'
-            : 'bg-white/90 backdrop-blur-xl border-slate-200/90 text-slate-900'
-        }`}>
-          {/* Left: Quick Command Search Trigger */}
-          <div className="flex items-center space-x-3 w-96">
+      <div className="flex-1 flex flex-col h-screen overflow-hidden relative">
+        {/* Top Command Bar (Archival Monograph Paper) */}
+        <header className="h-13 border-b border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] hidden md:flex items-center justify-between px-6 shrink-0 z-20 sticky top-0">
+          <div className="flex items-center space-x-3 w-80 lg:w-96">
             <button
+              type="button"
               onClick={() => setIsCommandPaletteOpen(true)}
-              className={`flex items-center w-full px-3.5 py-2 rounded-full border text-xs transition cursor-pointer ${
-                isDark
-                  ? 'bg-[#0B0C1E]/80 border-white/10 text-slate-400 hover:border-[#1951fc]/50 hover:text-white shadow-inner'
-                  : 'bg-slate-100 border-slate-200 text-slate-500 hover:border-cyan-400 hover:text-slate-800 shadow-inner'
-              }`}
+              className="flex items-center w-full px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-[var(--color-muted)] hover:border-[var(--color-rule-strong)] hover:text-[var(--color-ink)] text-xs transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Search className="w-4 h-4 text-[#3781fc] mr-2.5 shrink-0" />
-              <span className="text-xs truncate flex-1 text-left font-medium">Tìm ca thi, đề thi, sinh viên...</span>
-              <kbd className="px-2 py-0.5 text-[10px] font-mono font-bold rounded bg-white/10 text-slate-300 border border-white/10">
+              <Search className="w-3.5 h-3.5 mr-2 shrink-0 text-[var(--color-electric)]" />
+              <span className="text-xs truncate flex-1 text-left">Tìm nhanh ca thi, phòng, thí sinh…</span>
+              <kbd className="px-1.5 py-0.5 text-[11px] font-mono font-semibold rounded border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink-2)]">
                 ⌘K
               </kbd>
             </button>
           </div>
 
-          {/* Right: Cluster Status, Theme Switcher, Notifications & Profile */}
-          <div className="flex items-center space-x-3.5">
-            {/* Status indicator capsule pill */}
-            <div className="hidden lg:flex items-center space-x-2.5 px-4 py-1.5 rounded-full text-xs font-mono font-bold eg-glass-pill text-[#0b2cb1] dark:text-[#cbe9fd] shadow-sm">
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400 shadow-[0_0_8px_#34d399]" />
-              </span>
-              <span className="tracking-wide">
+          <div className="flex items-center space-x-2.5">
+            <div className="hidden lg:inline-flex eg-state-cell eg-state-cell--safe font-mono">
+              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+              <span>
                 {hasRole('student') && !hasRole('admin')
-                  ? 'CỔNG THÍ SINH: SẴN SÀNG'
+                  ? 'Thí sinh · Sẵn sàng'
                   : hasRole('teacher') && !hasRole('admin')
-                  ? 'BUỒNG GIÁM THỊ 3D: ONLINE'
-                  : 'CỤM KHẢO THÍ: ONLINE'}
+                  ? 'Giám thị 3D · Kết nối'
+                  : 'Cụm khảo thí · Kết nối'}
               </span>
             </div>
 
-            {/* 🎨 Bộ chọn màu toàn hệ thống (Dynamic Accent Palette Switcher) */}
-            <div className="relative">
-              <button
-                onClick={() => setIsPaletteOpen(!isPaletteOpen)}
-                title="Đổi màu chủ đạo toàn hệ thống"
-                className={`p-2 rounded-full border transition cursor-pointer flex items-center gap-1.5 ${
-                  isDark
-                    ? 'border-white/10 text-[#cbe9fd] hover:bg-white/5 hover:border-white/20'
-                    : 'border-slate-200 text-[#0b2cb1] hover:bg-slate-100 hover:border-slate-300'
-                }`}
-              >
-                <Palette className="w-4 h-4" />
-                <span
-                  className="w-2.5 h-2.5 rounded-full shadow-sm"
-                  style={{ backgroundColor: ACCENT_THEMES.find(t => t.id === accentTheme)?.primary || '#1951fc' }}
-                />
-              </button>
-
-              <AnimatePresence>
-                {isPaletteOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                    transition={{ duration: 0.15 }}
-                    className="absolute right-0 mt-2 w-64 rounded-2xl bg-white/95 dark:bg-[#0B0C1E]/95 backdrop-blur-2xl border border-slate-200 dark:border-white/10 shadow-2xl p-3 z-50 text-slate-900 dark:text-white"
-                  >
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-white/10 mb-2">
-                      <span className="text-xs font-bold">Màu Chủ Đạo Hệ Thống</span>
-                      <span className="text-[10px] font-mono text-slate-400">5 chủ đề</span>
-                    </div>
-                    <div className="space-y-1">
-                      {ACCENT_THEMES.map((themeOpt) => {
-                        const isSelected = accentTheme === themeOpt.id;
-                        return (
-                          <button
-                            key={themeOpt.id}
-                            onClick={() => {
-                              setAccentTheme(themeOpt.id);
-                              setIsPaletteOpen(false);
-                            }}
-                            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                              isSelected
-                                ? 'bg-slate-100 dark:bg-white/10 text-slate-900 dark:text-white border border-slate-300 dark:border-white/20 shadow-sm'
-                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-white/5'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2.5">
-                              <span
-                                className="w-3.5 h-3.5 rounded-full shadow-md shrink-0"
-                                style={{ backgroundColor: themeOpt.primary }}
-                              />
-                              <span className="text-xs">{themeOpt.name}</span>
-                            </div>
-                            {isSelected && <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {/* Chuyển đổi Sáng / Tối */}
             <button
+              type="button"
               onClick={toggleTheme}
               title={isDark ? 'Chuyển sang chế độ Sáng' : 'Chuyển sang chế độ Tối'}
-              className={`p-2 rounded-full border transition cursor-pointer ${
-                isDark
-                  ? 'border-white/10 text-amber-400 hover:bg-white/5 hover:border-white/20'
-                  : 'border-slate-200 text-blue-600 hover:bg-slate-100 hover:border-slate-300'
-              }`}
+              aria-label={isDark ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối'}
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:border-[var(--color-rule-strong)] transition cursor-pointer"
             >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-[var(--color-electric)]" />}
             </button>
 
-            {/* Chuông thông báo Dropdown */}
-            <div className="relative">
+            <div ref={notificationsRef} className="relative">
               <button
+                type="button"
                 onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
-                title="Thông báo hệ thống"
-                className={`p-2 rounded-full border transition relative cursor-pointer ${
-                  isDark
-                    ? 'border-white/10 text-slate-300 hover:text-white hover:bg-white/5 hover:border-white/20'
-                    : 'border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-100 hover:border-slate-300'
-                }`}
+                title="Thông báo"
+                aria-label="Thông báo"
+                aria-expanded={isNotificationsOpen}
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:border-[var(--color-rule-strong)] transition relative cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 animate-ping" />
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500" />
               </button>
 
               <AnimatePresence>
                 {isNotificationsOpen && (
                   <motion.div
-                    initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                    initial={{ opacity: 0, y: 8, scale: 0.97 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                    transition={{ duration: 0.15 }}
-                    className="absolute right-0 mt-2 w-80 rounded-2xl bg-white/95 dark:bg-[#0B0C1E]/95 backdrop-blur-2xl border border-slate-200 dark:border-white/10 shadow-2xl p-3 z-50 text-slate-900 dark:text-white"
+                    exit={{ opacity: 0, y: 8, scale: 0.97 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute right-0 mt-2 w-80 rounded-xl eg-folio-accent bg-[var(--color-paper-2)] border border-[var(--color-rule)] p-3.5 z-50 text-[var(--color-ink)] shadow-lg"
                   >
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-white/10">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white">Thông báo Khảo thí</span>
-                      <span className="text-[10px] font-mono text-[var(--color-azure)] font-bold">3 mới</span>
+                    <div className="flex items-center justify-between pb-2.5 border-b border-[var(--color-rule)]">
+                      <span className="text-xs font-bold">Thông báo hệ thống</span>
+                      <span className="text-[11px] font-mono text-[var(--color-muted)]">
+                        Phiên hiện tại
+                      </span>
                     </div>
-                    <div className="py-2 space-y-2 text-xs">
-                      <div className="p-2.5 rounded-xl bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/20 text-[var(--color-azure)]">
-                        <p className="font-bold flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Cụm AI Khảo thí Sẵn sàng</span>
+                    <div className="py-3 space-y-2.5 text-xs">
+                      <div className="p-2.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)]">
+                        <p className="font-semibold flex items-center gap-1.5 text-[var(--color-ink)]">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>Cổng khảo thí đã kết nối</span>
                         </p>
-                        <p className="text-[11px] opacity-80 mt-0.5">ArcFace 3D + Microservice CCTV hoạt động bình thường.</p>
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/30 text-[var(--color-azure)]">
-                        <p className="font-bold flex items-center gap-1.5">
-                          <Activity className="w-3.5 h-3.5 shrink-0" />
-                          <span>Ca thi LAB-01 đang diễn ra</span>
+                        <p className="text-[11px] text-[var(--color-muted)] mt-1 leading-relaxed">
+                          Xem lịch thi, quy chế và thông báo mới tại Bản tin.
                         </p>
-                        <p className="text-[11px] opacity-80 mt-0.5">24 bàn thi đã sẵn sàng giám sát trực tiếp.</p>
                       </div>
+                      <Link
+                        to="/newsfeed"
+                        onClick={() => setIsNotificationsOpen(false)}
+                        className="w-full min-h-[36px] px-3 py-2 rounded-lg bg-[var(--color-electric)]/10 border border-[var(--color-electric)]/25 text-[var(--color-electric)] font-semibold flex items-center justify-between hover:bg-[var(--color-electric)]/15 transition-colors"
+                      >
+                        <span>Mở Bản tin</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </Link>
                     </div>
                   </motion.div>
                 )}
@@ -878,11 +855,9 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        {/* Scrollable Page Body (Layout Chuẩn Rộng Thoáng Theo Skill UI/UX Pro Max) */}
-        <main className={`flex-1 overflow-y-auto transition-colors duration-200 ${
-          isDark ? 'bg-transparent' : 'bg-slate-50'
-        }`}>
-          <div className="w-full max-w-[1600px] mx-auto p-4 sm:p-6 lg:p-8 animate-in fade-in duration-200 space-y-6">
+        {/* Scrollable Page Body */}
+        <main className="flex-1 overflow-y-auto pt-14 md:pt-0 bg-[var(--color-paper)] transition-colors duration-200">
+          <div className="w-full max-w-[1600px] mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
             {children}
           </div>
         </main>

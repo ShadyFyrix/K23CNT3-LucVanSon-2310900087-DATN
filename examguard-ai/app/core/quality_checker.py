@@ -73,6 +73,34 @@ class FaceQualityChecker:
             )
             return float(np.var(conv))
 
+    @staticmethod
+    def analyze_lighting_balance(image_bgr: np.ndarray, bbox: BoundingBox) -> Tuple[float, float]:
+        """Returns (left_right_brightness_diff, glare_ratio) inside central face crop."""
+        h, w = image_bgr.shape[:2]
+        x1 = max(0, int(bbox.x))
+        y1 = max(0, int(bbox.y))
+        x2 = min(w, int(bbox.x + bbox.width))
+        y2 = min(h, int(bbox.y + bbox.height))
+
+        crop = image_bgr[y1:y2, x1:x2]
+        if crop.size == 0 or crop.shape[0] < 10 or crop.shape[1] < 10:
+            return 0.0, 0.0
+
+        if cv2 is not None:
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = crop[:, :, 0] * 0.114 + crop[:, :, 1] * 0.587 + crop[:, :, 2] * 0.299
+
+        ch, cw = gray.shape[:2]
+        mid_x = cw // 2
+        left_half = gray[int(ch * 0.15):int(ch * 0.85), int(cw * 0.10):mid_x]
+        right_half = gray[int(ch * 0.15):int(ch * 0.85), mid_x:int(cw * 0.90)]
+        left_mean = float(np.mean(left_half)) if left_half.size > 0 else 0.0
+        right_mean = float(np.mean(right_half)) if right_half.size > 0 else 0.0
+        asym = abs(left_mean - right_mean)
+        glare_ratio = float(np.mean(gray > 250))
+        return asym, glare_ratio
+
     @classmethod
     def check_quality(cls, image_bgr: np.ndarray, bbox: BoundingBox) -> QualityCheck:
         img_h, img_w = image_bgr.shape[:2]
@@ -83,24 +111,40 @@ class FaceQualityChecker:
         face_area = float(bbox.width * bbox.height)
         face_ratio = face_area / max(img_area, 1.0)
 
-        # A face is valid if it meets the minimum pixel dimensions (e.g. 60px)
-        # and doesn't occupy an absurdly minuscule part of the whole frame
         if bbox.width < settings.MIN_FACE_SIZE or bbox.height < settings.MIN_FACE_SIZE:
-            reasons.append(f"Face size too small ({bbox.width}x{bbox.height}px, min {settings.MIN_FACE_SIZE}px). Please move closer.")
+            reasons.append(
+                f"FACE_TOO_SMALL: Khuôn mặt quá nhỏ ({bbox.width}x{bbox.height}px, tối thiểu {settings.MIN_FACE_SIZE}px). Vui lòng tiến lại gần camera."
+            )
         elif face_ratio < settings.MIN_FACE_RATIO and (bbox.width < 120 or bbox.height < 120):
-            reasons.append(f"Face occupies only {face_ratio*100:.1f}% of frame (min {settings.MIN_FACE_RATIO*100:.1f}%). Move closer.")
+            reasons.append(
+                f"FACE_TOO_FAR: Khuôn mặt chỉ chiếm {face_ratio*100:.1f}% khung hình (tối thiểu {settings.MIN_FACE_RATIO*100:.1f}%). Vui lòng ngồi gần hơn."
+            )
 
-        # 2. Check Brightness
+        # 2. Check Brightness & Backlight/Uneven Lighting Asymmetry
         brightness = cls.calculate_brightness(image_bgr, bbox)
+        lighting_asym, glare_ratio = cls.analyze_lighting_balance(image_bgr, bbox)
+        max_asym = float(getattr(settings, "MAX_LIGHTING_ASYMMETRY", 75.0))
+
         if brightness < settings.MIN_BRIGHTNESS:
-            reasons.append(f"Lighting too dark (brightness: {brightness:.1f}/{settings.MIN_BRIGHTNESS}). Move to a brighter area.")
+            reasons.append(
+                f"LIGHTING_TOO_DARK: Ảnh quá tối (độ sáng {brightness:.1f}/{settings.MIN_BRIGHTNESS}). Vui lòng bật thêm đèn."
+            )
         elif brightness > settings.MAX_BRIGHTNESS:
-            reasons.append(f"Lighting overexposed (brightness: {brightness:.1f}/{settings.MAX_BRIGHTNESS}). Avoid direct glare.")
+            reasons.append(
+                f"LIGHTING_OVEREXPOSED: Ảnh bị chói/lóa sáng ({brightness:.1f}/{settings.MAX_BRIGHTNESS}). Tránh nguồn sáng chiếu thẳng."
+            )
+
+        if lighting_asym > max_asym or glare_ratio > 0.35:
+            reasons.append(
+                f"LIGHTING_UNEVEN: Ánh sáng ngược hoặc chênh lệch sáng tối hai bên mặt quá gắt (lệch {lighting_asym:.1f}/{max_asym:.0f})."
+            )
 
         # 3. Scale-Invariant Blur / Sharpness Check
         blur_score = cls.calculate_blur_score(image_bgr, bbox)
         if blur_score < settings.MIN_BLUR_SCORE:
-            reasons.append(f"Image too blurry (sharpness score: {blur_score:.1f}, min {settings.MIN_BLUR_SCORE}). Hold camera steady.")
+            reasons.append(
+                f"IMAGE_BLURRY: Ảnh bị mờ/nhòe (độ nét {blur_score:.1f}, tối thiểu {settings.MIN_BLUR_SCORE}). Vui lòng giữ yên camera."
+            )
 
         is_valid = len(reasons) == 0
         return QualityCheck(
@@ -108,6 +152,8 @@ class FaceQualityChecker:
             brightness=round(brightness, 2),
             blur_score=round(blur_score, 2),
             face_ratio=round(face_ratio, 4),
+            lighting_asymmetry=round(lighting_asym, 2),
+            glare_ratio=round(glare_ratio, 3),
             reasons=reasons
         )
 

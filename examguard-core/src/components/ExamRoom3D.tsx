@@ -14,7 +14,8 @@ import {
   RefreshCw,
   Compass,
   Monitor,
-  Volume2
+  Volume2,
+  Lock
 } from 'lucide-react';
 
 export interface StudentSeat {
@@ -35,6 +36,9 @@ export interface StudentSeat {
   };
   proctorOverrideUntil?: string | null;
   isLateUnlocked?: boolean;
+  isCheckInLocked?: boolean;
+  biometricMonitorMode?: string;
+  forceCheckIn?: { isForced?: boolean; reasonCategory?: string };
   [key: string]: any;
 }
 
@@ -425,18 +429,26 @@ export function ExamRoom3D({
         if (isDisabled) {
           screenColor = 0x1e293b;
         } else if (st) {
-          if (activePosture || st.trustScore < 60 || st.status === 'SUSPENDED') {
-            screenColor = 0xef4444; // Đỏ vi phạm
+          if (st.isCheckInLocked) {
+            screenColor = 0xe11d48; // Đỏ thẫm nhấp nháy: Khóa Check-in 1:1 (cần Force Check-in)
+            emissiveColor = 0xf43f5e;
+            emissiveIntensity = 1.6;
+          } else if (activePosture || st.trustScore < 50 || st.status === 'SUSPENDED') {
+            screenColor = 0xef4444; // Đỏ vi phạm / Đình chỉ
             emissiveColor = 0xef4444;
             emissiveIntensity = 1.2;
-          } else if (st.trustScore < 85) {
-            screenColor = 0xf59e0b; // Vàng cảnh báo
+          } else if (st.status === 'SUSPICIOUS' || st.trustScore < 85) {
+            screenColor = 0xf59e0b; // Vàng/Cam cảnh báo nghi vấn
             emissiveColor = 0xf59e0b;
-            emissiveIntensity = 0.9;
+            emissiveIntensity = 0.95;
           } else if (st.proctorOverrideUntil && new Date(st.proctorOverrideUntil) > new Date()) {
             screenColor = 0xa855f7; // Tím override
             emissiveColor = 0xa855f7;
             emissiveIntensity = 1.0;
+          } else if (st.forceCheckIn?.isForced) {
+            screenColor = 0x3b82f6; // Xanh dương đặc cách Force Check-in
+            emissiveColor = 0x3b82f6;
+            emissiveIntensity = 0.85;
           } else if (st.status === 'IN_EXAM') {
             screenColor = 0x06b6d4; // Xanh ngọc làm bài
             emissiveColor = 0x06b6d4;
@@ -595,12 +607,14 @@ export function ExamRoom3D({
   };
 
   return (
-    <div className="relative w-full rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-950 shadow-2xl select-none group">
+    <div className="relative w-full rounded-2xl overflow-hidden border border-[var(--color-rule)] bg-slate-950 shadow-md group">
       {/* ── 3D CANVAS MOUNT ── */}
       <div
         ref={mountRef}
         style={{ height }}
-        className="w-full cursor-grab active:cursor-grabbing"
+        role="region"
+        aria-label="Sơ đồ phòng thi 3D tương tác"
+        className="w-full cursor-grab active:cursor-grabbing select-none"
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
@@ -610,20 +624,21 @@ export function ExamRoom3D({
 
       {/* ── WATERMARK CCTV OVERLAY (KHI BẬT GÓC CAMERA CCTV) ── */}
       {cameraMode === 'CCTV' && (
-        <div className="absolute top-4 left-4 pointer-events-none flex items-center space-x-2 bg-slate-950/80 border border-slate-700/60 px-3 py-1.5 rounded-xl text-xs font-mono text-emerald-400 backdrop-blur-xs">
-          <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping"></span>
-          <span>REC ● CCTV CAM-01 (ROOM 3D STREAM)</span>
-          <span className="text-slate-400 ml-2">FPS: 30.0</span>
+        <div className="absolute top-4 left-4 pointer-events-none flex items-center space-x-2 bg-slate-950/90 border border-slate-700/70 px-3 py-1.5 rounded-xl text-xs font-mono text-emerald-400 backdrop-blur-xs">
+          <span className="w-2.5 h-2.5 rounded-full bg-rose-500"></span>
+          <span>REC • CCTV CAM-01 (ROOM 3D STREAM)</span>
         </div>
       )}
 
       {/* ── TOOLBAR ĐIỀU KHIỂN GÓC NHÌN CAMERA 3D ── */}
-      <div className="absolute top-4 right-4 flex items-center space-x-1.5 bg-slate-900/90 border border-slate-700/80 p-1.5 rounded-2xl shadow-xl backdrop-blur-md">
+      <div className="absolute top-4 right-4 flex items-center space-x-1.5 bg-slate-900/95 border border-slate-700/80 p-1.5 rounded-2xl shadow-lg backdrop-blur-md">
         <button
           type="button"
+          aria-pressed={cameraMode === 'OVERVIEW'}
+          aria-label="Góc nhìn toàn cảnh 45 độ"
           onClick={() => setCameraPreset('OVERVIEW')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1 cursor-pointer ${
-            cameraMode === 'OVERVIEW' ? 'bg-cyan-600 text-white shadow-xs' : 'text-slate-300 hover:text-white hover:bg-slate-800'
+          className={`px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-bold transition flex items-center space-x-1 cursor-pointer ${
+            cameraMode === 'OVERVIEW' ? 'bg-cyan-700 text-white shadow-xs' : 'text-slate-200 hover:text-white hover:bg-slate-800'
           }`}
           title="Góc nhìn toàn cảnh 45 độ"
         >
@@ -633,9 +648,11 @@ export function ExamRoom3D({
 
         <button
           type="button"
+          aria-pressed={cameraMode === 'PROCTOR'}
+          aria-label="Góc nhìn từ bục giảng giám thị"
           onClick={() => setCameraPreset('PROCTOR')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1 cursor-pointer ${
-            cameraMode === 'PROCTOR' ? 'bg-cyan-600 text-white shadow-xs' : 'text-slate-300 hover:text-white hover:bg-slate-800'
+          className={`px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-bold transition flex items-center space-x-1 cursor-pointer ${
+            cameraMode === 'PROCTOR' ? 'bg-cyan-700 text-white shadow-xs' : 'text-slate-200 hover:text-white hover:bg-slate-800'
           }`}
           title="Góc nhìn từ bục giảng giám thị phía trước"
         >
@@ -645,9 +662,11 @@ export function ExamRoom3D({
 
         <button
           type="button"
+          aria-pressed={cameraMode === 'CCTV'}
+          aria-label="Góc nhìn camera CCTV góc phòng"
           onClick={() => setCameraPreset('CCTV')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1 cursor-pointer ${
-            cameraMode === 'CCTV' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-300 hover:text-white hover:bg-slate-800'
+          className={`px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-bold transition flex items-center space-x-1 cursor-pointer ${
+            cameraMode === 'CCTV' ? 'bg-emerald-700 text-white shadow-xs' : 'text-slate-200 hover:text-white hover:bg-slate-800'
           }`}
           title="Góc nhìn camera CCTV an ninh từ góc tường"
         >
@@ -657,9 +676,11 @@ export function ExamRoom3D({
 
         <button
           type="button"
+          aria-pressed={autoRotate}
+          aria-label={autoRotate ? 'Dừng xoay phòng 3D tự động' : 'Bật xoay phòng 3D tự động'}
           onClick={() => setAutoRotate(!autoRotate)}
-          className={`p-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-            autoRotate ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-400 hover:text-white'
+          className={`min-w-[34px] min-h-[34px] p-1.5 flex items-center justify-center rounded-xl text-xs font-bold transition cursor-pointer ${
+            autoRotate ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-300 hover:text-white hover:bg-slate-800'
           }`}
           title={autoRotate ? 'Dừng xoay tự động' : 'Bật xoay phòng tự động'}
         >
@@ -670,15 +691,15 @@ export function ExamRoom3D({
       {/* ── TOOLTIP HOVER THÔNG TIN BÀN THI 3D ── */}
       {hoveredDesk && (
         <div
-          className="absolute pointer-events-none z-30 bg-slate-900/95 border border-cyan-500/40 rounded-xl p-3 shadow-2xl backdrop-blur-md text-xs text-white max-w-xs transition-opacity duration-150 animate-in fade-in"
+          className="absolute pointer-events-none z-30 bg-slate-900/95 border border-cyan-500/40 rounded-xl p-3 shadow-2xl backdrop-blur-md text-xs text-white max-w-xs transition-opacity duration-150"
           style={{
             left: Math.min(window.innerWidth - 240, mousePos.x + 15),
             top: Math.max(10, mousePos.y - 70)
           }}
         >
           <div className="flex items-center justify-between gap-3 border-b border-slate-700/60 pb-1.5 mb-1.5">
-            <span className="font-mono font-bold text-cyan-400">{hoveredDesk.label}</span>
-            <span className="text-[10px] font-mono text-slate-400">Tọa độ: {hoveredDesk.seatKey}</span>
+            <span className="font-mono font-bold text-cyan-300">{hoveredDesk.label}</span>
+            <span className="text-[11px] font-mono text-slate-300">Tọa độ: {hoveredDesk.seatKey}</span>
           </div>
 
           {hoveredDesk.isDisabled ? (
@@ -686,23 +707,35 @@ export function ExamRoom3D({
           ) : hoveredDesk.student ? (
             <div className="space-y-1">
               <p className="font-bold text-slate-100">{hoveredDesk.student.student?.fullName || 'Thí sinh'}</p>
+              {hoveredDesk.student.isCheckInLocked && (
+                <p className="text-[11px] font-bold text-rose-400 flex items-center space-x-1">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>Tạm khóa điểm danh (chờ mở khóa)</span>
+                </p>
+              )}
+              {hoveredDesk.student.forceCheckIn?.isForced && (
+                <p className="text-[11px] font-bold text-blue-300 flex items-center space-x-1">
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <span>Đặc cách</span>
+                </p>
+              )}
               <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-400">SBD: {hoveredDesk.student.candidateCode}</span>
+                <span className="text-slate-300">SBD: {hoveredDesk.student.candidateCode}</span>
                 <span className={`font-mono font-bold ${hoveredDesk.student.trustScore >= 80 ? 'text-emerald-400' : 'text-rose-400'}`}>
                   Uy tín: {hoveredDesk.student.trustScore}đ
                 </span>
               </div>
-              <p className="text-[10px] text-cyan-300 font-medium pt-0.5">Nhấp để mở bảng điều khiển thí sinh này ➔</p>
+              <p className="text-[11px] text-cyan-300 font-medium pt-0.5">Nhấp để mở bảng điều khiển thí sinh này</p>
             </div>
           ) : (
-            <p className="text-slate-400 italic text-[11px]">Bàn thi trống (Chưa có thí sinh gán chỗ)</p>
+            <p className="text-slate-300 italic text-[11px]">Bàn thi trống (Chưa có thí sinh gán chỗ)</p>
           )}
         </div>
       )}
 
       {/* ── FOOTER CHÚ GIẢI TRẠNG THÁI 3D ── */}
       <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        <div className="flex items-center space-x-3 bg-slate-900/85 border border-slate-800 px-3 py-1.5 rounded-xl text-[11px] font-semibold text-slate-300 backdrop-blur-md pointer-events-auto">
+        <div className="flex items-center space-x-3 bg-slate-900/90 border border-slate-800 px-3 py-1.5 rounded-xl text-[11px] font-semibold text-slate-200 backdrop-blur-md pointer-events-auto">
           <span className="flex items-center space-x-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-xs"></span>
             <span>Đang thi</span>
@@ -712,8 +745,8 @@ export function ExamRoom3D({
             <span>Cảnh báo</span>
           </span>
           <span className="flex items-center space-x-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shadow-xs"></span>
-            <span>Vi phạm (Beacon)</span>
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-xs"></span>
+            <span>Vi phạm</span>
           </span>
           <span className="flex items-center space-x-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-purple-400 shadow-xs"></span>
@@ -721,8 +754,8 @@ export function ExamRoom3D({
           </span>
         </div>
 
-        <div className="bg-slate-900/85 border border-slate-800 px-3 py-1.5 rounded-xl text-[10px] font-mono text-slate-400 backdrop-blur-md pointer-events-auto flex items-center space-x-2">
-          <span>💡 Kéo chuột trái để xoay 360° • Lăn chuột để Zoom</span>
+        <div className="bg-slate-900/85 border border-slate-800 px-3 py-1.5 rounded-xl text-[11px] font-mono text-slate-400 backdrop-blur-md pointer-events-auto flex items-center space-x-2">
+          <span>Kéo chuột trái để xoay 360° • Lăn chuột để Zoom</span>
         </div>
       </div>
     </div>

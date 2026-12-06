@@ -3,23 +3,34 @@ import { motion } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import {
-  Save,
-  AlertTriangle, RefreshCcw
+  AlertTriangle,
+  RefreshCcw,
+  Plus,
+  Search,
+  Calendar,
+  Users,
+  User,
+  Clock,
+  MapPin,
+  ChevronRight,
+  Trash2,
+  Edit2,
+  Loader2,
+  Building2,
+  DoorOpen,
+  ListChecks,
+  Info,
+  GraduationCap
 } from 'lucide-react';
-// Thêm hàm này vào để fix lỗi ts(2304)
+import { Modal } from '../components/Modal';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { apiClient } from '../api/apiClient';
+import { toast } from 'react-hot-toast';
+import { AceternityPageBanner } from '../components/ui/aceternity-examguard';
+
 function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
-import {
-  Plus, Search, Calendar, Users, User, BookOpen,
-  Clock, MapPin, ChevronRight, Trash2, Edit2, Loader2,
-  CheckCircle2, Timer, Sparkles, Building2, DoorOpen, ListChecks, Info,
-  Phone, GraduationCap
-} from 'lucide-react';
-import { Modal } from '../components/Modal';
-import { apiClient } from '../api/apiClient';
-import { toast } from 'react-hot-toast';
-import { useAuth } from '../context/AuthContext';
 
 const dayNames = [
   { value: 1, label: 'Thứ Hai' },
@@ -32,10 +43,6 @@ const dayNames = [
 ];
 
 export default function Classes() {
-  const { user, hasRole } = useAuth();
-  const isAdmin = hasRole('admin');
-
-  // Thêm state này vào component chính
   const [shouldRegenerate, setShouldRegenerate] = useState(false);
   const [allStudents, setAllStudents] = useState<any[]>([]);
   const [searchStudent, setSearchStudent] = useState('');
@@ -52,19 +59,16 @@ export default function Classes() {
   const [currentClassSchedules, setCurrentClassSchedules] = useState<any[]>([]);
 
   const [editingClass, setEditingClass] = useState<any>(null);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
 
   // Builder Lịch học (Giữ nguyên dạng mảng để khớp với Model mới)
   const [weeklySchedule, setWeeklySchedule] = useState<any[]>([]);
   const [selectedCourse, setSelectedCourse] = useState<any>(null);
   const [selectedCampusId, setSelectedCampusId] = useState('');
 
-
-  // Thêm state vào component Classes
   const [isMembersModalOpen, setIsMembersModalOpen] = useState(false);
   const [classMembers, setClassMembers] = useState<any[]>([]);
   const [selectedClassForMembers, setSelectedClassForMembers] = useState<any>(null);
-
 
   const [formData, setFormData] = useState({
     name: '',
@@ -89,10 +93,7 @@ export default function Classes() {
       ]);
 
       if (resClasses.data.success) {
-        const rawClasses = resClasses.data.data || [];
-        console.log("🔍 [Classes] Current User:", user?.email);
-        console.log("✅ [Classes] Total Classes loaded:", rawClasses.length);
-        setClasses(rawClasses);
+        setClasses(resClasses.data.data || []);
       }
       if (resCourses.data.success) setCourses(resCourses.data.data);
       if (resTeachers.data.success) setTeachers(resTeachers.data.data);
@@ -103,7 +104,7 @@ export default function Classes() {
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, user]);
+  }, []);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
@@ -194,7 +195,7 @@ export default function Classes() {
     }
   }, [isMembersModalOpen]);
 
-  const [saving, setSaving] = useState<Boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
 
   const handleSaveClass = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -221,9 +222,7 @@ export default function Classes() {
 
       if (res.data.success) {
         // 2. CHỈ GỌI KHI CẦN THIẾT
-        // Kiểm tra xem đã có lịch chưa trước khi tự động sinh lịch (nếu cần)
         if (!isEdit || shouldRegenerate) {
-          // Đảm bảo chỉ gọi 1 lần bằng cách truyền thẳng classId vừa tạo/update
           await autoGenerateSchedules(res.data.data._id, payload, selectedCourse);
         }
 
@@ -237,7 +236,6 @@ export default function Classes() {
       setSaving(false); // Mở khóa
     }
   };
-
 
   const handleEditClick = (cls: any) => {
     setEditingClass(cls);
@@ -258,14 +256,13 @@ export default function Classes() {
       status: cls.status
     });
 
-    // LẤY TRỰC TIẾP MẢNG TỪ DATABASE, KHÔNG CẦN PARSE
     setWeeklySchedule(cls.schedule || []);
     setIsModalOpen(true);
   };
 
   const handleOpenCreate = () => {
     setEditingClass(null);
-    setShouldRegenerate(true); // Khi tạo mới thì hiển thị mặc định
+    setShouldRegenerate(true);
 
     setSelectedCourse(null);
     setSelectedCampusId('');
@@ -274,24 +271,21 @@ export default function Classes() {
     setIsModalOpen(true);
   };
 
-
-  const handleDeleteClass = async (id: string, className: string) => {
-    if (!window.confirm(`Bạn có chắc chắn muốn xóa lớp [${className}]? \nLưu ý: Toàn bộ lịch dạy chi tiết của lớp này cũng sẽ bị xóa vĩnh viễn và không thể khôi phục.`)) {
-      return;
-    }
-
+  const handleConfirmDeleteClass = async () => {
+    if (!deleteTarget) return;
     const toastId = toast.loading("Đang xóa dữ liệu lớp học...");
     try {
-      // Gọi API xóa lớp học (Backend sẽ xử lý xóa schedule trong service)
-      const res = await apiClient.delete(`/classes/${id}`);
+      const res = await apiClient.delete(`/classes/${deleteTarget.id}`);
 
       if (res.data.success) {
         toast.success("Đã xóa lớp học và lịch dạy liên quan!", { id: toastId });
-        fetchData(); // Tải lại danh sách lớp
+        fetchData();
       }
     } catch (error: any) {
       console.error("Delete Error:", error);
       toast.error(error.response?.data?.message || "Lỗi khi xóa lớp học", { id: toastId });
+    } finally {
+      setDeleteTarget(null);
     }
   };
 
@@ -305,7 +299,7 @@ export default function Classes() {
 
   const itemVariants = {
     hidden: { opacity: 0, y: 16 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] } }
+    show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] as const } }
   };
 
   return (
@@ -313,42 +307,38 @@ export default function Classes() {
       variants={containerVariants}
       initial="hidden"
       animate="show"
-      className="space-y-6 max-w-7xl mx-auto pb-16 font-sans select-none"
+      className="space-y-6 max-w-7xl mx-auto pb-16 font-sans"
     >
       {/* ─── 1. BENTO HERO HEADER STAGE ─── */}
-      <motion.div
-        variants={itemVariants}
-        className="eg-hero-card p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6"
-      >
-        <div className="space-y-2 max-w-2xl">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full eg-glass-pill shadow-xs">
-            <GraduationCap className="w-3.5 h-3.5 text-[var(--color-azure)]" />
-            <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[var(--color-azure)]">
-              Lộ Trình Học & Ca Thi Tự Động
-            </span>
-          </div>
-          <h1 className="text-2xl sm:text-4xl font-black text-slate-900 dark:text-white tracking-tight">
-            Quản Lý <span className="eg-text-gradient">Lớp Học Phần</span>
-          </h1>
-          <p className="text-slate-600 dark:text-slate-300 text-xs sm:text-sm font-medium leading-relaxed">
-            Hệ thống quản lý lộ trình đào tạo, sĩ số thực tế, tự động hóa thời khóa biểu và danh sách học viên dự thi.
-          </p>
-        </div>
-
-        <button
-          onClick={handleOpenCreate}
-          className="eg-btn-gradient px-5 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md shrink-0"
-        >
-          <Plus className="w-4 h-4 stroke-[3]" />
-          <span>Mở lớp học mới</span>
-        </button>
-      </motion.div>
+      <AceternityPageBanner
+        title="Lớp học phần"
+        description="Quản lý sĩ số, lịch học và danh sách thí sinh theo lớp."
+        icon={<GraduationCap className="w-3.5 h-3.5 text-[var(--color-azure)]" />}
+        actions={
+          <button
+            type="button"
+            onClick={handleOpenCreate}
+            className="eg-btn-gradient px-5 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md"
+          >
+            <Plus className="w-4 h-4 stroke-[3]" />
+            <span>Mở lớp học mới</span>
+          </button>
+        }
+      />
 
       {/* ─── 2. CLASSES GRID ─── */}
       {loading ? (
         <div className="flex flex-col items-center justify-center py-20 gap-4">
           <Loader2 className="animate-spin text-[var(--color-azure)] w-12 h-12" />
-          <p className="text-slate-400 dark:text-slate-500 font-bold uppercase tracking-widest text-xs">Đang đồng bộ danh sách lớp học...</p>
+          <p className="text-slate-500 dark:text-slate-400 font-bold uppercase tracking-widest text-xs">Đang đồng bộ danh sách lớp học...</p>
+        </div>
+      ) : classes.length === 0 ? (
+        <div className="eg-cyber-card p-12 text-center">
+          <GraduationCap className="w-12 h-12 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
+          <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200">Chưa có lớp học nào</h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            Nhấn "Mở lớp học mới" để tạo lớp học phần và sinh lịch dạy tự động.
+          </p>
         </div>
       ) : (
         <motion.div variants={containerVariants} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -358,7 +348,7 @@ export default function Classes() {
               variants={itemVariants}
               whileHover={{ y: -4 }}
               transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-              className="eg-cyber-card overflow-hidden group flex flex-col justify-between"
+              className="relative eg-cyber-card overflow-hidden group flex flex-col justify-between"
             >
               <div className="p-6 sm:p-7">
                 {/* 1. HEADER: TRẠNG THÁI & TÊN LỚP */}
@@ -366,14 +356,14 @@ export default function Classes() {
                   <div>
                     <div className="flex items-center gap-2 mb-2">
                       <span className={cn(
-                        "px-3 py-1 text-[10px] font-black rounded-full uppercase border shadow-2xs",
+                        "px-3 py-1 text-[11px] font-black rounded-full uppercase border shadow-2xs",
                         cls.status === 'Open' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' :
-                          cls.status === 'Running' ? 'bg-[var(--color-electric)]/15 text-[var(--color-azure)] border-[var(--color-azure)]/30' : 
+                          cls.status === 'Running' ? 'bg-[var(--color-electric)]/15 text-[var(--color-azure)] border-[var(--color-azure)]/30' :
                           'bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-white/10'
                       )}>
                         {cls.status === 'Open' ? 'Đang tuyển sinh' : cls.status === 'Running' ? 'Đang giảng dạy' : 'Đã kết thúc'}
                       </span>
-                      <span className="text-[10px] font-mono font-bold text-slate-400 dark:text-slate-500 uppercase">ID: {cls._id?.slice(-6)}</span>
+                      <span className="text-[11px] font-mono font-bold text-slate-500 dark:text-slate-400 uppercase">ID: {cls._id?.slice(-6)}</span>
                     </div>
                     <h3 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white leading-tight group-hover:text-[var(--color-azure)] transition-colors line-clamp-1">
                       {cls.name}
@@ -386,14 +376,18 @@ export default function Classes() {
                   {/* Nút Sửa & Xóa nhanh */}
                   <div className="flex gap-2">
                     <button
+                      type="button"
                       onClick={() => handleEditClick(cls)}
-                      className="p-2.5 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:bg-[#1951fc] hover:text-white rounded-xl transition-all cursor-pointer border border-slate-200/50 dark:border-white/10"
+                      aria-label={`Chỉnh sửa lớp học ${cls.name}`}
+                      className="p-2.5 bg-slate-100 dark:bg-white/5 text-slate-600 dark:text-slate-300 hover:bg-[var(--color-electric)] hover:text-white rounded-xl transition-all cursor-pointer border border-slate-200/50 dark:border-white/10"
                       title="Chỉnh sửa lớp học"
                     >
                       <Edit2 className="w-4 h-4" />
                     </button>
                     <button
-                      onClick={() => handleDeleteClass(cls._id, cls.name)}
+                      type="button"
+                      onClick={() => setDeleteTarget({ id: cls._id, name: cls.name })}
+                      aria-label={`Xóa lớp học ${cls.name}`}
                       className="p-2.5 text-rose-500 hover:bg-rose-500 hover:text-white bg-rose-500/10 rounded-xl transition-all cursor-pointer border border-rose-500/20"
                       title="Xóa lớp học"
                     >
@@ -410,7 +404,7 @@ export default function Classes() {
                       <User className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[9px] text-slate-400 dark:text-slate-500 font-black uppercase tracking-widest">Giảng viên chính</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-black uppercase tracking-widest">Giảng viên chính</p>
                       <p className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">{cls.teacher?.fullName || 'Chưa gán'}</p>
                     </div>
                   </div>
@@ -429,9 +423,9 @@ export default function Classes() {
                       <Users className="w-4 h-4" />
                     </div>
                     <div>
-                      <p className="text-[9px] text-slate-400 dark:text-slate-500 font-black uppercase tracking-widest">Sĩ số thực tế</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-black uppercase tracking-widest">Sĩ số thực tế</p>
                       <p className={cn(
-                        "text-xs font-black",
+                        "text-xs font-mono tabular-nums font-black",
                         (cls.studentCount >= cls.capacity) ? "text-rose-600 dark:text-rose-400" : "text-slate-800 dark:text-slate-200"
                       )}>
                         {cls.studentCount || 0} / {cls.capacity}
@@ -445,7 +439,7 @@ export default function Classes() {
                       <Building2 className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[9px] text-slate-400 dark:text-slate-500 font-black uppercase tracking-widest">Cơ sở & Phòng</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-black uppercase tracking-widest">Cơ sở &amp; Phòng</p>
                       <p className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
                         {cls.campus?.name || 'N/A'} - {cls.room?.name || '---'}
                       </p>
@@ -458,8 +452,8 @@ export default function Classes() {
                       <ListChecks className="w-4 h-4" />
                     </div>
                     <div>
-                      <p className="text-[9px] text-slate-400 dark:text-slate-500 font-black uppercase tracking-widest">Tiến độ buổi học</p>
-                      <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-black uppercase tracking-widest">Tiến độ buổi học</p>
+                      <p className="text-xs font-mono tabular-nums font-bold text-slate-800 dark:text-slate-200">
                         {cls.completedSessions || 0} / {cls.course?.totalSessions || '--'} buổi
                       </p>
                     </div>
@@ -471,7 +465,7 @@ export default function Classes() {
                       <Calendar className="w-4 h-4" />
                     </div>
                     <div>
-                      <p className="text-[9px] text-slate-400 dark:text-slate-500 font-black uppercase tracking-widest">Ngày bắt đầu</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-black uppercase tracking-widest">Ngày bắt đầu</p>
                       <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
                         {cls.startDate ? new Date(cls.startDate).toLocaleDateString('vi-VN') : 'Chưa định ngày'}
                       </p>
@@ -485,7 +479,7 @@ export default function Classes() {
                     <Clock className="w-4 h-4" />
                   </div>
                   <div className="flex-1 space-y-1.5">
-                    <p className="text-[10px] font-black text-[var(--color-azure)] uppercase tracking-wider">Lịch học hàng tuần</p>
+                    <p className="text-[11px] font-black text-[var(--color-azure)] uppercase tracking-wider">Lịch học hàng tuần</p>
                     <div className="flex flex-wrap gap-2">
                       {cls.schedule && cls.schedule.length > 0 ? (
                         cls.schedule.map((s: any, i: number) => (
@@ -497,7 +491,7 @@ export default function Classes() {
                           </div>
                         ))
                       ) : (
-                        <p className="text-xs text-slate-400 dark:text-slate-500 italic">Chưa thiết lập lịch tuần cụ thể</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 italic">Chưa thiết lập lịch tuần cụ thể</p>
                       )}
                     </div>
                   </div>
@@ -505,34 +499,45 @@ export default function Classes() {
               </div>
 
               {/* 4. FOOTER: NHÓM HỌC VIÊN & LINK CHI TIẾT */}
-              <div className="px-6 sm:px-7 py-4 bg-slate-50/70 dark:bg-white/[0.02] border-t border-slate-200/60 dark:border-white/10 flex justify-between items-center">
+              <div className="px-6 sm:px-7 py-4 bg-slate-50/70 dark:bg-white/[0.02] border-t border-slate-200/60 dark:border-white/10 flex justify-between items-center gap-2 flex-wrap">
                 <div className="flex items-center gap-3">
                   <div className="flex -space-x-2 overflow-hidden">
                     {Array.from({ length: Math.min(cls.studentCount || 0, 4) }).map((_, i) => (
-                      <div key={i} className="w-7 h-7 rounded-full border-2 border-white dark:border-[#0B0C1E] bg-[var(--color-electric)]/20 flex items-center justify-center text-[10px] font-black text-[var(--color-azure)] shadow-xs">
+                      <div key={i} className="w-7 h-7 rounded-full border-2 border-white dark:border-[var(--color-paper)] bg-[var(--color-electric)]/20 flex items-center justify-center text-[11px] font-black text-[var(--color-azure)] shadow-xs">
                         {String.fromCharCode(65 + i)}
                       </div>
                     ))}
                     {(cls.studentCount > 4) && (
-                      <div className="w-7 h-7 rounded-full border-2 border-white dark:border-[#0B0C1E] bg-slate-800 dark:bg-white/10 flex items-center justify-center text-[10px] font-black text-white shadow-xs">
+                      <div className="w-7 h-7 rounded-full border-2 border-white dark:border-[var(--color-paper)] bg-slate-800 dark:bg-white/10 flex items-center justify-center text-[11px] font-black text-white shadow-xs">
                         +{cls.studentCount - 4}
                       </div>
                     )}
                   </div>
                   {cls.studentCount > 0 ? (
-                    <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-tight">Học viên đang theo học</p>
+                    <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tight">Học viên đang theo học</p>
                   ) : (
-                    <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase italic">Lớp chưa có học viên</p>
+                    <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase italic">Lớp chưa có học viên</p>
                   )}
                 </div>
 
-                <button
-                  onClick={() => handleViewMembers(cls)}
-                  className="flex items-center gap-1.5 text-[var(--color-azure)] font-black text-xs uppercase tracking-wider hover:underline cursor-pointer"
-                >
-                  <span>Danh sách học viên</span>
-                  <ChevronRight className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleViewSchedules(cls)}
+                    className="flex items-center gap-1 text-slate-600 dark:text-slate-300 font-bold text-xs hover:text-[var(--color-azure)] cursor-pointer transition-colors"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Lịch dạy</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleViewMembers(cls)}
+                    className="flex items-center gap-1.5 text-[var(--color-azure)] font-black text-xs uppercase tracking-wider hover:underline cursor-pointer"
+                  >
+                    <span>Danh sách học viên</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             </motion.div>
           ))}
@@ -540,8 +545,6 @@ export default function Classes() {
       )}
 
       {/* MODAL FORM TẠO/SỬA */}
-
-
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
@@ -551,12 +554,12 @@ export default function Classes() {
           {/* 1. THÔNG TIN CƠ BẢN */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="col-span-full space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Tên lớp học</label>
-              <input required className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:border-blue-500 text-sm font-semibold transition-all" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} placeholder="VD: Lớp Web Fullstack J24" />
+              <label htmlFor="class-name" className="text-xs font-bold text-slate-700 dark:text-slate-300">Tên lớp học</label>
+              <input id="class-name" required className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:border-blue-500 text-base sm:text-sm font-semibold transition-all" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} placeholder="VD: Lớp Web Fullstack J24" />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Khóa học</label>
-              <select required className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-sm font-semibold transition-all" value={formData.course} onChange={(e) => {
+              <label htmlFor="class-course" className="text-xs font-bold text-slate-700 dark:text-slate-300">Khóa học</label>
+              <select id="class-course" required className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold transition-all" value={formData.course} onChange={(e) => {
                 const course = courses.find(c => c._id === e.target.value);
                 setSelectedCourse(course);
                 setFormData({ ...formData, course: e.target.value });
@@ -567,8 +570,8 @@ export default function Classes() {
               </select>
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Giảng viên</label>
-              <select required className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-sm font-semibold transition-all" value={formData.teacher} onChange={e => setFormData({ ...formData, teacher: e.target.value })}>
+              <label htmlFor="class-teacher" className="text-xs font-bold text-slate-700 dark:text-slate-300">Giảng viên</label>
+              <select id="class-teacher" required className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold transition-all" value={formData.teacher} onChange={e => setFormData({ ...formData, teacher: e.target.value })}>
                 <option value="">-- Chọn giảng viên --</option>
                 {teachers.map(t => <option key={t._id} value={t._id}>{t.fullName}</option>)}
               </select>
@@ -578,8 +581,8 @@ export default function Classes() {
           {/* 2. ĐỊA ĐIỂM */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-slate-200/80 dark:border-slate-800">
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-2"><Building2 className="w-4 h-4 text-blue-500" /> Cơ sở đào tạo</label>
-              <select required className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-sm font-semibold transition-all" value={selectedCampusId} onChange={(e) => {
+              <label htmlFor="class-campus" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-2"><Building2 className="w-4 h-4 text-blue-500" /> Cơ sở đào tạo</label>
+              <select id="class-campus" required className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold transition-all" value={selectedCampusId} onChange={(e) => {
                 setSelectedCampusId(e.target.value);
                 setFormData({ ...formData, campus: e.target.value, room: '' });
               }}>
@@ -588,8 +591,8 @@ export default function Classes() {
               </select>
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-2"><DoorOpen className="w-4 h-4 text-teal-500" /> Phòng học</label>
-              <select required disabled={!selectedCampusId} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl disabled:opacity-50 outline-none text-slate-900 dark:text-slate-100 text-sm font-semibold transition-all" value={formData.room} onChange={e => setFormData({ ...formData, room: e.target.value })}>
+              <label htmlFor="class-room" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-2"><DoorOpen className="w-4 h-4 text-teal-500" /> Phòng học</label>
+              <select id="class-room" required disabled={!selectedCampusId} className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl disabled:opacity-50 outline-none text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold transition-all" value={formData.room} onChange={e => setFormData({ ...formData, room: e.target.value })}>
                 <option value="">-- Chọn phòng --</option>
                 {rooms.filter(r => (r.campus?._id || r.campus) === selectedCampusId).map(r => (
                   <option key={r._id} value={r._id}>{r.name} (Sức chứa: {r.capacity})</option>
@@ -602,8 +605,8 @@ export default function Classes() {
           {editingClass && (
             <div className={cn(
               "p-4 rounded-2xl border transition-all",
-              shouldRegenerate 
-                ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/40" 
+              shouldRegenerate
+                ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900/40"
                 : "bg-blue-50/60 dark:bg-blue-950/40 border-blue-100 dark:border-blue-900/40"
             )}>
               <label className="flex items-start gap-3 cursor-pointer">
@@ -622,8 +625,8 @@ export default function Classes() {
                     Tích chọn nếu bạn muốn xóa lịch cũ và tạo lại {selectedCourse?.totalSessions} buổi học mới dựa trên lịch tuần bên dưới.
                   </p>
                   {shouldRegenerate && (
-                    <div className="mt-2 flex items-center gap-2 text-[10px] font-black text-rose-600 dark:text-rose-400 uppercase animate-pulse">
-                      <AlertTriangle className="w-3 h-3" /> Cảnh báo: Toàn bộ dữ liệu ĐIỂM DANH của lớp này sẽ bị XÓA VĨNH VIỄN.
+                    <div className="mt-2 flex items-center gap-2 text-[11px] font-black text-rose-600 dark:text-rose-400 uppercase">
+                      <AlertTriangle className="w-3 h-3 shrink-0" /> Cảnh báo: Toàn bộ dữ liệu ĐIỂM DANH của lớp này sẽ bị XÓA VĨNH VIỄN.
                     </div>
                   )}
                 </div>
@@ -638,7 +641,7 @@ export default function Classes() {
           )}>
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-widest text-teal-400">
-                <Sparkles className="w-4 h-4 text-teal-400" /> {editingClass ? "Lịch tuần mới" : "Lịch tuần"}
+                <Calendar className="w-4 h-4 text-teal-500" /> {editingClass ? "Lịch tuần mới" : "Lịch tuần"}
               </div>
               <div className="flex gap-1">
                 {dayNames.map(day => (
@@ -650,7 +653,7 @@ export default function Classes() {
                     const totalMin = h * 60 + m + (hours * 60);
                     const endTime = `${String(Math.floor(totalMin / 60) % 24).padStart(2, '0')}:${String(totalMin % 60).padStart(2, '0')}`;
                     setWeeklySchedule([...weeklySchedule, { day: day.value, startTime, endTime }]);
-                  }} className="w-8 h-8 rounded-lg bg-slate-800 text-[10px] font-bold hover:bg-teal-600 transition-all cursor-pointer">
+                  }} className="w-8 h-8 rounded-lg bg-slate-800 text-[11px] font-bold hover:bg-teal-600 transition-all cursor-pointer">
                     {day.label.replace('Thứ ', 'T')}
                   </button>
                 ))}
@@ -661,7 +664,7 @@ export default function Classes() {
                 <div key={index} className="flex items-center gap-3 p-3 bg-slate-800/80 rounded-xl border border-slate-700/60">
                   <span className="text-xs font-bold text-teal-400 w-16">{dayNames.find(d => d.value === item.day)?.label}</span>
                   <div className="flex-1 flex items-center gap-2">
-                    <input type="time" value={item.startTime} onChange={(e) => {
+                    <input type="time" aria-label={`Giờ bắt đầu ${dayNames.find(d => d.value === item.day)?.label || ''}`} value={item.startTime} onChange={(e) => {
                       const start = e.target.value;
                       const [h, m] = start.split(':').map(Number);
                       const hours = selectedCourse?.hoursPerSession || 2;
@@ -674,22 +677,22 @@ export default function Classes() {
                     <span className="text-xs text-slate-400">đến</span>
                     <span className="text-xs font-bold text-slate-300">{item.endTime}</span>
                   </div>
-                  <button type="button" onClick={() => setWeeklySchedule(weeklySchedule.filter((_, i) => i !== index))} className="text-rose-400 hover:text-rose-500 cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                  <button type="button" aria-label="Xóa buổi học" onClick={() => setWeeklySchedule(weeklySchedule.filter((_, i) => i !== index))} className="text-rose-400 hover:text-rose-500 cursor-pointer"><Trash2 className="w-4 h-4" /></button>
                 </div>
               ))}
-              {weeklySchedule.length === 0 && <p className="text-[10px] text-slate-500 italic text-center py-2">Bấm các Thứ phía trên để thiết lập lịch học</p>}
+              {weeklySchedule.length === 0 && <p className="text-[11px] text-slate-400 italic text-center py-2">Bấm các Thứ phía trên để thiết lập lịch học</p>}
             </div>
           </div>
 
           {/* 5. PHẦN CHÂN FORM */}
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Ngày khai giảng</label>
-              <input required type="date" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-sm font-semibold transition-all" value={formData.startDate} onChange={e => setFormData({ ...formData, startDate: e.target.value })} />
+              <label htmlFor="class-start-date" className="text-xs font-bold text-slate-700 dark:text-slate-300">Ngày khai giảng</label>
+              <input id="class-start-date" required type="date" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold transition-all" value={formData.startDate} onChange={e => setFormData({ ...formData, startDate: e.target.value })} />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Sĩ số tối đa</label>
-              <input type="number" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-sm font-semibold transition-all" value={formData.capacity} onChange={e => setFormData({ ...formData, capacity: Number(e.target.value) })} />
+              <label htmlFor="class-capacity" className="text-xs font-bold text-slate-700 dark:text-slate-300">Sĩ số tối đa</label>
+              <input id="class-capacity" type="number" className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-slate-900 dark:text-slate-100 text-base sm:text-sm font-semibold transition-all" value={formData.capacity} onChange={e => setFormData({ ...formData, capacity: Number(e.target.value) })} />
             </div>
           </div>
 
@@ -703,8 +706,8 @@ export default function Classes() {
               )}
             >
               {editingClass
-                ? (shouldRegenerate ? "GHI ĐÈ & TẠO MỚI LỊCH" : "LƯU THÔNG TIN LỚP")
-                : "Kích hoạt & Sinh lịch dạy"}
+                ? (shouldRegenerate ? "Ghi đè & tạo lịch mới" : "Lưu thông tin lớp")
+                : "Kích hoạt & tạo lịch"}
             </button>
           </div>
         </form>
@@ -716,14 +719,14 @@ export default function Classes() {
           {currentClassSchedules.map((s) => (
             <div key={s._id} className="flex gap-4 items-center p-4 bg-slate-50 dark:bg-slate-950/60 rounded-2xl border border-slate-100 dark:border-slate-800 hover:border-[var(--color-azure)]/50 transition-all">
               <div className="w-10 h-10 bg-white dark:bg-slate-800 rounded-xl flex flex-col items-center justify-center border border-slate-200 dark:border-slate-700 shadow-xs">
-                <span className="text-[8px] font-black text-slate-400 dark:text-slate-500 uppercase leading-none">B.</span>
+                <span className="text-[8px] font-black text-slate-500 dark:text-slate-400 uppercase leading-none">B.</span>
                 <span className="text-sm font-black text-[var(--color-azure)]">{s.sessionNumber}</span>
               </div>
               <div className="flex-1">
                 <h4 className="font-bold text-slate-900 dark:text-white text-xs">
                   {new Date(s.startTime).toLocaleDateString('vi-VN', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' })}
                 </h4>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1 font-medium mt-0.5">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 font-medium mt-0.5">
                   <Clock className="w-3 h-3 text-[var(--color-azure)]" /> {new Date(s.startTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} - {new Date(s.endTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
                 </p>
               </div>
@@ -731,7 +734,7 @@ export default function Classes() {
                 <span className={`px-2 py-0.5 rounded-md text-[8px] font-black uppercase border ${s.status === 'Scheduled' ? 'bg-[var(--color-electric)]/15 text-[var(--color-azure)] border-[var(--color-azure)]/30' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'}`}>
                   {s.status === 'Scheduled' ? 'Sắp dạy' : 'Đã dạy'}
                 </span>
-                <p className="text-[9px] text-slate-400 dark:text-slate-500 font-bold mt-1 flex items-center justify-end gap-1 uppercase">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold mt-1 flex items-center justify-end gap-1 uppercase">
                   <MapPin className="w-2.5 h-2.5" /> {s.room}
                 </p>
               </div>
@@ -739,8 +742,8 @@ export default function Classes() {
           ))}
           {currentClassSchedules.length === 0 && (
             <div className="py-20 text-center">
-              <Info className="w-12 h-12 text-slate-200 dark:text-slate-700 mx-auto mb-2" />
-              <p className="text-slate-400 dark:text-slate-500 italic">Chưa có lịch dạy chi tiết cho lớp học này.</p>
+              <Info className="w-12 h-12 text-slate-300 dark:text-slate-700 mx-auto mb-2" />
+              <p className="text-slate-500 dark:text-slate-400 italic">Chưa có lịch dạy chi tiết cho lớp học này.</p>
             </div>
           )}
         </div>
@@ -754,12 +757,13 @@ export default function Classes() {
         <div className="space-y-6">
           {/* Khu vực tìm kiếm & thêm học viên */}
           <div className="bg-[var(--color-electric)]/10 p-4 rounded-2xl border border-[var(--color-azure)]/30">
-            <label className="text-[10px] font-black uppercase text-[var(--color-azure)] mb-2 block">Thêm học viên mới</label>
+            <label htmlFor="class-member-search" className="text-[11px] font-black uppercase text-[var(--color-azure)] mb-2 block">Thêm học viên mới</label>
             <div className="relative">
               <Search className="absolute left-3 top-3 w-4 h-4 text-[var(--color-azure)] pointer-events-none" />
               <input
+                id="class-member-search"
                 placeholder="Tìm tên hoặc email học viên..."
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 outline-none text-sm placeholder-slate-400"
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 outline-none text-base sm:text-sm placeholder-slate-400"
                 value={searchStudent}
                 onChange={(e) => setSearchStudent(e.target.value)}
               />
@@ -773,10 +777,11 @@ export default function Classes() {
                   .map(s => (
                     <button
                       key={s._id}
+                      type="button"
                       onClick={() => addStudentToClass(s._id)}
                       className="w-full text-left px-4 py-2 text-sm hover:bg-blue-50 dark:hover:bg-slate-800 transition-colors border-b border-slate-100 dark:border-slate-800 last:border-0 cursor-pointer text-slate-800 dark:text-slate-200"
                     >
-                      {s.fullName} - <span className="text-slate-400 text-xs">{s.email}</span>
+                      {s.fullName} - <span className="text-slate-500 dark:text-slate-400 text-xs">{s.email}</span>
                     </button>
                   ))
                 }
@@ -789,34 +794,34 @@ export default function Classes() {
             {classMembers.map((student: any) => (
               <div key={student._id} className="flex items-center justify-between p-3 bg-white dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 rounded-xl">
                 <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-[10px] font-bold">
+                  <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center text-[11px] font-bold shrink-0">
                     {student.fullName?.charAt(0)}
                   </div>
                   <div>
-                    <p className="text-sm font-bold text-slate-900">{student.fullName}</p>
-                    <p className="text-[10px] text-slate-400 mb-1">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white">{student.fullName}</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-1">
                       {student.email}
-                      <span className="ml-2 px-1.5 py-0.5 bg-slate-100 rounded text-slate-500 font-bold">
+                      <span className="ml-2 px-1.5 py-0.5 bg-slate-100 dark:bg-slate-800 rounded text-slate-600 dark:text-slate-300 font-bold">
                         Tổng khóa: {selectedClassForMembers?.course?.totalSessions || '--'} buổi
                       </span>
                     </p>
                     {/* Thống kê điểm danh & Thanh tiến độ */}
                     <div className="mt-2 space-y-1.5">
-                      <div className="flex justify-between items-center text-[9px] font-black uppercase tracking-wider">
-                        <span className="text-slate-400">Tỷ lệ AF (Nghỉ / Tổng khóa)</span>
+                      <div className="flex justify-between items-center text-[11px] font-black uppercase tracking-wider">
+                        <span className="text-slate-500 dark:text-slate-400">Tỷ lệ AF (Nghỉ / Tổng khóa)</span>
                         <span className={cn(
-                          "font-bold",
+                          "font-mono tabular-nums font-bold inline-flex items-center gap-1",
                           ((student.attendance.absentCount || 0) / (selectedClassForMembers?.course?.totalSessions || 1) * 100) > 10
-                            ? "text-rose-600"
-                            : "text-indigo-600"
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-indigo-600 dark:text-indigo-400"
                         )}>
                           {selectedClassForMembers?.course?.totalSessions > 0
                             ? Math.round(((student.attendance.absentCount || 0) / selectedClassForMembers.course.totalSessions) * 100)
                             : 0}%
-                          {((student.attendance.absentCount || 0) / (selectedClassForMembers?.course?.totalSessions || 1) * 100) > 10 && " ⚠️"}
+                          {((student.attendance.absentCount || 0) / (selectedClassForMembers?.course?.totalSessions || 1) * 100) > 10 && <AlertTriangle className="w-3 h-3 inline" />}
                         </span>
                       </div>
-                      <div className="w-full h-1 bg-slate-100 rounded-full overflow-hidden">
+                      <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
                         <div
                           className={cn(
                             "h-full transition-all duration-500",
@@ -831,18 +836,18 @@ export default function Classes() {
                           }}
                         />
                       </div>
-                      <div className="flex gap-2">
-                        <span className="text-[9px] bg-emerald-50 text-emerald-600 px-1.5 py-0.5 rounded-md font-bold border border-emerald-100">
+                      <div className="flex flex-wrap gap-2">
+                        <span className="text-[11px] bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded-md font-bold border border-emerald-200 dark:border-emerald-500/30">
                           Đi học: {(student.attendance.presentCount || 0) + (student.attendance.lateCount || 0)}
                         </span>
-                        <span className="text-[9px] bg-rose-50 text-rose-600 px-1.5 py-0.5 rounded-md font-bold border border-rose-100">
+                        <span className="text-[11px] bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 px-1.5 py-0.5 rounded-md font-bold border border-rose-200 dark:border-rose-500/30">
                           Vắng: {student.attendance?.absentCount || 0}
                         </span>
-                        <span className="text-[9px] bg-amber-50 text-amber-600 px-1.5 py-0.5 rounded-md font-bold border border-amber-100">
+                        <span className="text-[11px] bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded-md font-bold border border-amber-200 dark:border-amber-500/30">
                           Muộn: {student.attendance?.lateCount || 0}
                         </span>
                         {student.attendance?.excusedCount > 0 && (
-                          <span className="text-[9px] bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded-md font-bold border border-blue-100">
+                          <span className="text-[11px] bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 rounded-md font-bold border border-blue-200 dark:border-blue-500/30">
                             Phép: {student.attendance?.excusedCount}
                           </span>
                         )}
@@ -851,12 +856,14 @@ export default function Classes() {
                   </div>
                 </div>
                 <button
+                  type="button"
+                  aria-label={`Xóa ${student.fullName} khỏi lớp`}
                   onClick={async () => {
                     await apiClient.delete(`/classes/${selectedClassForMembers._id}/students`, { data: { studentId: student._id } });
                     handleViewMembers(selectedClassForMembers);
                     toast.success("Đã xóa học viên");
                   }}
-                  className="text-slate-300 hover:text-rose-500"
+                  className="text-slate-400 hover:text-rose-500 transition-colors cursor-pointer p-1"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -865,6 +872,17 @@ export default function Classes() {
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={handleConfirmDeleteClass}
+        variant="danger"
+        title="Xác nhận xóa lớp học"
+        description={`Bạn có chắc chắn muốn xóa lớp "${deleteTarget?.name || ''}"? Toàn bộ lịch dạy chi tiết của lớp này cũng sẽ bị xóa vĩnh viễn và không thể khôi phục.`}
+        confirmLabel="Xóa lớp học"
+        cancelLabel="Hủy"
+      />
     </motion.div>
   );
 }

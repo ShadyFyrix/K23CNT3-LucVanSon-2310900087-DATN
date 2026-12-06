@@ -14,7 +14,6 @@ export default defineConfig(({ mode }) => {
     cacheDir: path.resolve(__dirname, 'node_modules/.vite'),
     plugins: [react(), tailwindcss()],
     define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
       'process.env.DOMAIN': JSON.stringify(domain),
     },
     resolve: {
@@ -28,7 +27,24 @@ export default defineConfig(({ mode }) => {
     build: {
       outDir: 'dist',
       sourcemap: false,
-      chunkSizeWarningLimit: 1600,
+      chunkSizeWarningLimit: 1200,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('three') || id.includes('@react-three')) {
+                return 'vendor-three';
+              }
+              if (id.includes('lucide-react')) {
+                return 'vendor-icons';
+              }
+              if (id.includes('canvas-confetti') || id.includes('motion')) {
+                return 'vendor-animations';
+              }
+            }
+          },
+        },
+      },
       commonjsOptions: {
         include: [/react-is/, /node_modules/],
       },
@@ -39,6 +55,8 @@ export default defineConfig(({ mode }) => {
       cors: true,
       allowedHosts: [
         domain,
+        'shadyfyrix.id.vn',
+        '.shadyfyrix.id.vn',
         'examguard.edu.vn',
         '.examguard.edu.vn',
         'localhost',
@@ -49,6 +67,8 @@ export default defineConfig(({ mode }) => {
           target: backendUrl,
           changeOrigin: true,
           secure: false,
+          timeout: 180000,
+          proxyTimeout: 180000,
         },
         '/uploads': {
           target: backendUrl,
@@ -64,6 +84,8 @@ export default defineConfig(({ mode }) => {
       cors: true,
       allowedHosts: [
         domain,
+        'shadyfyrix.id.vn',
+        '.shadyfyrix.id.vn',
         'examguard.edu.vn',
         '.examguard.edu.vn',
         'localhost',

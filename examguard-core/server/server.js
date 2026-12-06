@@ -27,8 +27,11 @@ process.on('exit', (code) => {
   console.log(`🛑 Process exiting with code: ${code}`);
 });
 
-// Khởi tạo thư mục uploads cho hệ thống ExamGuard AI
-const uploadDirInit = process.env.UPLOAD_DIR || path.join(__dirname, '..', 'uploads');
+// Khởi tạo thư mục uploads cho hệ thống ExamGuard AI (luôn đồng nhất đường dẫn gốc examguard-core)
+const rawUploadDir = process.env.UPLOAD_DIR;
+const uploadDirInit = rawUploadDir
+  ? (path.isAbsolute(rawUploadDir) ? rawUploadDir : path.resolve(__dirname, '..', rawUploadDir))
+  : path.join(__dirname, '..', 'uploads');
 try {
   if (!fs.existsSync(uploadDirInit)) {
     fs.mkdirSync(uploadDirInit, { recursive: true });
@@ -44,6 +47,13 @@ const PORT = process.env.PORT || 3011;
 // ==============================
 // ✅ CORS CONFIG (DEV + PROD)
 // ==============================
+const envOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+const appDomain = (process.env.APP_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
+
 const allowedOrigins = [
   // ── Local dev ──
   "http://localhost:5173",
@@ -55,10 +65,14 @@ const allowedOrigins = [
   "http://localhost:3100",
   "http://127.0.0.1:5173",
   "http://127.0.0.1:3011",
-  // ── ExamGuard Domains ──
+  // ── Production Domains (Cloudflare / iNET) ──
+  "https://shadyfyrix.id.vn",
+  "https://examguard.shadyfyrix.id.vn",
   "https://examguard.edu.vn",
   "https://thi.examguard.edu.vn",
   "https://proctor.examguard.edu.vn",
+  ...(appDomain && appDomain !== 'localhost' ? [`https://${appDomain}`, `http://${appDomain}`] : []),
+  ...envOrigins,
 ];
 
 const corsOptions = {
@@ -66,7 +80,12 @@ const corsOptions = {
     if (!origin) return callback(null, true);
     const cleanOrigin = origin.trim().replace(/\/$/, "");
 
-    if (allowedOrigins.includes(cleanOrigin) || cleanOrigin.endsWith('.examguard.edu.vn') || cleanOrigin.includes('localhost')) {
+    if (
+      allowedOrigins.includes(cleanOrigin) ||
+      cleanOrigin.endsWith('.shadyfyrix.id.vn') ||
+      cleanOrigin.endsWith('.examguard.edu.vn') ||
+      cleanOrigin.includes('localhost')
+    ) {
       callback(null, true);
     } else {
       console.error("CORS BLOCKED ORIGIN:", origin);
@@ -75,7 +94,7 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'x-device-session-id', 'x-internal-ai-key']
 };
 
 app.set('trust proxy', 1);
@@ -123,6 +142,10 @@ app.use(
         // API calls: self + Nominatim (geocoding GPS) + Cloudflare + Google Maps
         connectSrc: [
           "'self'",
+          "https://shadyfyrix.id.vn",
+          "https://*.shadyfyrix.id.vn",
+          "wss://shadyfyrix.id.vn",
+          "wss://*.shadyfyrix.id.vn",
           "https://examguard.edu.vn",
           "https://*.examguard.edu.vn",
           "https://nominatim.openstreetmap.org",  // Reverse geocoding địa chỉ GPS
@@ -135,6 +158,7 @@ app.use(
           "ws://127.0.0.1:3011",
           "http://localhost:3011",
           "ws:",
+          "wss:",
         ],
 
         // Frame (Google Maps embed nếu cần)
@@ -205,7 +229,7 @@ app.get("/api/mysql/status", async (req, res) => {
 // FRONTEND & STATIC (CHUNG PORT 3011)
 // ==============================
 const clientDist = path.join(__dirname, "..", "dist");
-const uploadDir = process.env.UPLOAD_DIR || path.join(__dirname, '..', 'images');
+const uploadDir = uploadDirInit;
 app.use('/uploads', express.static(uploadDir));
 
 // ==============================
@@ -282,6 +306,12 @@ async function startServer() {
 
   server.listen(PORT, () => {
     console.log(`🚀 Hệ thống ExamGuard AI (Frontend + Backend) đang chạy tại: http://localhost:${PORT}`);
+    try {
+      const { startSessionScheduler } = require('./services/sessionScheduler.service');
+      startSessionScheduler();
+    } catch (schedErr) {
+      console.warn('Không thể khởi động SessionScheduler:', schedErr.message);
+    }
   });
 }
 

@@ -65,16 +65,46 @@ class Settings(BaseModel):
     # Face Quality Thresholds
     MIN_FACE_SIZE: int = 50          # Minimum width & height of detected face in pixels
     MIN_FACE_RATIO: float = 0.010    # Face area must be at least 1.0% of whole frame
-    MIN_BRIGHTNESS: float = 20.0     # Mean grayscale brightness (0-255)
-    MAX_BRIGHTNESS: float = 245.0    # Avoid overexposure
+    MIN_BRIGHTNESS: float = 28.0     # Mean grayscale brightness (0-255)
+    MAX_BRIGHTNESS: float = 240.0    # Avoid overexposure
+    MAX_LIGHTING_ASYMMETRY: float = float(os.getenv("MAX_LIGHTING_ASYMMETRY", "75.0"))  # Max L-R brightness delta
     MIN_BLUR_SCORE: float = 2.5      # Laplacian variance threshold on normalized 160x160 crop (laptop webcams)
+
+    # Strict eKYC Registration Rules (Admin configurable)
+    KYC_REQUIRE_STRAIGHT: bool = True
+    KYC_MIN_ANGLES: int = 5
+    KYC_STRICT_QUALITY: bool = True
+    KYC_REJECT_OCCLUSION: bool = True
+    KYC_CHECK_CROSS_ANGLE: bool = True
+    KYC_CROSS_ANGLE_MIN_SIM: float = 0.45
+    KYC_PREVENT_DUPLICATE: bool = True
+    KYC_DUPLICATE_THRESHOLD: float = 0.70
     
     # Face Recognition Thresholds
-    SIMILARITY_THRESHOLD: float = 0.68  # Cosine similarity threshold for verification (0.0 to 1.0)
-    EMBEDDING_DIM: int = 512            # Vector dimension (512 for ArcFace / 128 for MobileFaceNet)
-    
-    # Liveness Thresholds
-    LIVENESS_THRESHOLD: float = 0.55    # Liveness confidence score threshold (calibrated for laptop webcams)
+    SIMILARITY_THRESHOLD: float = float(os.getenv("SIMILARITY_THRESHOLD", "0.68"))  # Cosine similarity threshold (0.0 to 1.0)
+    GREY_ZONE_MIN_SIMILARITY: float = float(os.getenv("GREY_ZONE_MIN_SIMILARITY", "0.52"))  # Lower bound requiring Proctor review
+    CONTINUOUS_VERIFY_THRESHOLD: float = float(os.getenv("CONTINUOUS_VERIFY_THRESHOLD", "0.56"))
+    IMPERSONATION_ALERT_THRESHOLD: float = float(os.getenv("IMPERSONATION_ALERT_THRESHOLD", "0.50"))
+    TWIN_AMBIGUOUS_MARGIN: float = float(os.getenv("TWIN_AMBIGUOUS_MARGIN", "0.05"))  # Delta between top-1 and top-2 candidates
+    EMBEDDING_DIM: int = 512            # Vector dimension (512 for ArcFace / MobileFaceNet)
+
+    # Liveness & Anti-Spoofing Config
+    LIVENESS_THRESHOLD: float = float(os.getenv("LIVENESS_THRESHOLD", "0.52"))    # Liveness confidence score threshold
+    LIVENESS_MODE: str = os.getenv("LIVENESS_MODE", "OPENCV_MULTICUE")            # 'ONNX_MINIFASNET', 'OPENCV_MULTICUE', or 'OFF'
+    MINIFASNET_MODEL_PATH: str = os.getenv("MINIFASNET_MODEL_PATH", str(MODELS_DIR / "minifasnet_v2.onnx"))
+
+    # Head Pose, Occlusion & Eye Gaze Proctoring Thresholds (Admin configurable)
+    ENABLE_HEAD_POSE_PNP: bool = os.getenv("ENABLE_HEAD_POSE_PNP", "true").lower() in ("true", "1", "yes")
+    YAW_SAFE_DEG: float = float(os.getenv("YAW_SAFE_DEG", "18.0"))
+    YAW_SUSPICIOUS_DEG: float = float(os.getenv("YAW_SUSPICIOUS_DEG", "30.0"))
+    PITCH_LOOK_DOWN_DEG: float = float(os.getenv("PITCH_LOOK_DOWN_DEG", "-15.0"))
+    PITCH_PHONE_DOWN_DEG: float = float(os.getenv("PITCH_PHONE_DOWN_DEG", "-25.0"))
+    OCCLUSION_ASYMMETRY_THRESHOLD: float = float(os.getenv("OCCLUSION_ASYMMETRY_THRESHOLD", "0.32"))
+    GAZE_HORIZONTAL_THRESHOLD: float = float(os.getenv("GAZE_HORIZONTAL_THRESHOLD", "0.32"))
+    GAZE_VERTICAL_DOWN_THRESHOLD: float = float(os.getenv("GAZE_VERTICAL_DOWN_THRESHOLD", "0.36"))
+    MIN_SECONDARY_FACE_RATIO_ROOM: float = float(os.getenv("MIN_SECONDARY_FACE_RATIO_ROOM", "0.25"))
+    MIN_SECONDARY_FACE_RATIO_HOME: float = float(os.getenv("MIN_SECONDARY_FACE_RATIO_HOME", "0.15"))
+    MIN_SECONDARY_HEIGHT_RATIO: float = float(os.getenv("MIN_SECONDARY_HEIGHT_RATIO", "0.45"))
     
     # Model Configurations
     YUNET_MODEL_URL: str = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
@@ -89,14 +119,14 @@ class Settings(BaseModel):
     
     # Storage & Database (MongoDB)
     STORAGE_TYPE: str = os.getenv("STORAGE_TYPE", "mongodb") # 'mongodb', 'local', or 'qdrant'
-    MONGODB_URI: str = os.getenv("MONGODB_URI") or os.getenv("MONGO_URI") or "mongodb://localhost:27017/crm_deepcode_db"
-    MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "crm_deepcode_db")
+    MONGODB_URI: str = os.getenv("MONGODB_URI") or os.getenv("MONGO_URI") or "mongodb://localhost:27017/examguard_ai_db"
+    MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "examguard_ai_db")
     USE_MONGODB: bool = True
     QDRANT_URL: str = "http://localhost:6333"
     QDRANT_COLLECTION: str = "employee_faces"
 
     # Microservice Security (Node.js <-> Python HMAC Authentication)
-    INTERNAL_AI_SECRET: str = os.getenv("INTERNAL_AI_SECRET", "FaceAI_Internal_Microservice_Secret_Key_999")
+    INTERNAL_AI_SECRET: str = os.getenv("INTERNAL_AI_SECRET", "ExamGuard_AI_Internal_Microservice_Secret_Key_999")
     REQUIRE_HMAC_AUTH: bool = os.getenv("REQUIRE_HMAC_AUTH", "true").lower() in ("true", "1", "yes")
 
 settings = Settings()

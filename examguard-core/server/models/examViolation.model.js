@@ -39,9 +39,31 @@ const ExamViolationSchema = new mongoose.Schema({
       'POSTURE_STANDING',      // Đứng dậy trong giờ thi (-15đ)
       'POSTURE_COLLAPSE',      // Gục ngã xuống bàn / Sự cố y tế (0đ - Khẩn cấp)
       'POSTURE_IRREGULAR_POSTURE', // Tư thế bất thường (-5đ)
-      'PROLONGED_IMMOBILITY'   // Bất động kéo dài quá 45s (-15đ / Video loop giả mạo)
+      'POSTURE_TURN_SIDE',     // Xoay đầu/người nghi nhìn bài (-8đ)
+      'POSTURE_HAND_RAISE',    // Giơ tay gọi giám thị (0đ - Thông tin)
+      'POSTURE_HEAD_DOWN',     // Cúi gục đầu xuống bàn (-5đ)
+      'BOOK_DETECTED',         // Phát hiện tài liệu/sách (-10đ)
+      'CROWDING_DETECTED',     // Tụ tập / trao đổi gần nhau (-15đ)
+      'PROLONGED_IMMOBILITY',  // Bất động kéo dài quá 45s (-15đ / Video loop giả mạo)
+      'FORCE_CHECKIN_OVERRIDE',// Giám thị đặc cách Check-in (Audit)
+      'CHECKIN_LOCKED',        // Khóa cổng Check-in sau N lần sai 1:1
+      'TWIN_VERIFICATION_REQUIRED', // Yêu cầu xác nhận song sinh 2 lớp
+      'FACE_OCCLUDED',         // Che mặt / đeo khẩu trang / kính râm / tay che mặt liên tiếp
+      'SPOOF_DETECTED',        // Phát hiện giả mạo ảnh in / màn hình trong khi thi (-30đ)
+      'EYE_GAZE_AWAY',         // Đảo mắt / liếc con ngươi liên tục dù đầu giữ thẳng (-5đ)
+      'WINDOW_BLUR',           // Mất tiêu điểm cửa sổ trình duyệt quá thời gian cho phép (-5đ)
+      'DEVICE_CHANGED',        // Đổi thiết bị / trình duyệt giữa giờ thi
+      'PEER_MOVEMENT_IGNORED'  // Người khác vừa nộp bài đi ngang (Log đối chiếu)
     ],
     required: true 
+  },
+  cameraId: {
+    type: String,
+    default: ''
+  },
+  source: {
+    type: String,
+    default: ''
   },
   severity: {
     type: String,

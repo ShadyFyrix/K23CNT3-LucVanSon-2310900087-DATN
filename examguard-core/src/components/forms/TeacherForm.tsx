@@ -1,243 +1,10 @@
-// // import React from 'react';
-
-// // interface TeacherFormProps {
-// //   onSubmit: (data: any) => void;
-// //   onCancel: () => void;
-// // }
-
-// // export function TeacherForm({ onSubmit, onCancel }: TeacherFormProps) {
-// //   const handleSubmit = (e: React.FormEvent) => {
-// //     e.preventDefault();
-// //     const formData = new FormData(e.target as HTMLFormElement);
-// //     onSubmit(Object.fromEntries(formData));
-// //   };
-
-// //   return (
-// //     <form onSubmit={handleSubmit} className="space-y-6">
-// //       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-// //         <div className="space-y-2">
-// //           <label className="text-sm font-semibold text-slate-700">Họ và tên</label>
-// //           <input
-// //             name="name"
-// //             required
-// //             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all"
-// //             placeholder="Thầy/Cô..."
-// //           />
-// //         </div>
-// //         <div className="space-y-2">
-// //           <label className="text-sm font-semibold text-slate-700">Chuyên môn</label>
-// //           <input
-// //             name="specialization"
-// //             required
-// //             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all"
-// //             placeholder="IELTS 8.5, TOEIC 990..."
-// //           />
-// //         </div>
-// //         <div className="space-y-2">
-// //           <label className="text-sm font-semibold text-slate-700">Số điện thoại</label>
-// //           <input
-// //             name="phone"
-// //             required
-// //             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all"
-// //             placeholder="0901234567"
-// //           />
-// //         </div>
-// //         <div className="space-y-2">
-// //           <label className="text-sm font-semibold text-slate-700">Email</label>
-// //           <input
-// //             name="email"
-// //             type="email"
-// //             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all"
-// //             placeholder="teacher@example.com"
-// //           />
-// //         </div>
-// //         <div className="space-y-2">
-// //           <label className="text-sm font-semibold text-slate-700">Bằng cấp / Chứng chỉ</label>
-// //           <input
-// //             name="certificates"
-// //             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all"
-// //             placeholder="Thạc sĩ, TESOL..."
-// //           />
-// //         </div>
-// //         <div className="space-y-2">
-// //           <label className="text-sm font-semibold text-slate-700">Mức lương / giờ</label>
-// //           <input
-// //             name="hourlyRate"
-// //             type="number"
-// //             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all"
-// //             placeholder="500,000"
-// //           />
-// //         </div>
-// //       </div>
-// //       <div className="space-y-2">
-// //         <label className="text-sm font-semibold text-slate-700">Kinh nghiệm giảng dạy</label>
-// //         <textarea
-// //           name="experience"
-// //           rows={3}
-// //           className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all"
-// //           placeholder="Mô tả ngắn gọn kinh nghiệm..."
-// //         />
-// //       </div>
-// //       <div className="flex gap-3 pt-4">
-// //         <button
-// //           type="button"
-// //           onClick={onCancel}
-// //           className="flex-1 px-6 py-3 bg-slate-100 text-slate-700 font-bold rounded-xl hover:bg-slate-200 transition-all"
-// //         >
-// //           Hủy
-// //         </button>
-// //         <button
-// //           type="submit"
-// //           className="flex-1 px-6 py-3 bg-emerald-500 text-white font-bold rounded-xl hover:bg-emerald-600 transition-all shadow-lg shadow-emerald-500/20"
-// //         >
-// //           Thêm giảng viên
-// //         </button>
-// //       </div>
-// //     </form>
-// //   );
-// // }
-
-
-// import React, { useState, useEffect } from 'react';
-// import { User, Phone, Mail, BookOpen, GraduationCap, DollarSign, Briefcase, Globe, Landmark, FileText } from 'lucide-react';
-
-// interface TeacherFormProps {
-//   onSubmit: (data: any) => void;
-//   onCancel: () => void;
-//   initialData?: any;
-// }
-
-// export function TeacherForm({ onSubmit, onCancel, initialData }: TeacherFormProps) {
-//   const [formData, setFormData] = useState<any>({
-//     fullName: '',
-//     email: '',
-//     phone: '',
-//     teacherCode: '',
-//     specialization: '', // Sẽ convert sang mảng khi submit
-//     skills: '',         // Sẽ convert sang mảng khi submit
-//     experience: 0,
-//     degree: '',
-//     type: 'full-time',
-//     status: 'active',
-//     baseSalary: 0,
-//     hourlyRate: 0,
-//     bio: '',
-//     bankInfo: { bankName: '', accountNumber: '', accountHolder: '' },
-//     socialLinks: { linkedin: '', github: '', portfolio: '' }
-//   });
-
-//   useEffect(() => {
-//     if (initialData) {
-//       setFormData({
-//         ...initialData,
-//         specialization: Array.isArray(initialData.specialization) ? initialData.specialization.join(', ') : initialData.specialization,
-//         skills: Array.isArray(initialData.skills) ? initialData.skills.join(', ') : initialData.skills,
-//         birthday: initialData.birthday ? new Date(initialData.birthday).toISOString().split('T')[0] : ''
-//       });
-//     }
-//   }, [initialData]);
-
-//   const handleSubmit = (e: React.FormEvent) => {
-//     e.preventDefault();
-
-//     // Clean & Convert data
-//     const payload = { ...formData };
-//     payload.specialization = formData.specialization.split(',').map((s: string) => s.trim()).filter(Boolean);
-//     payload.skills = formData.skills.split(',').map((s: string) => s.trim()).filter(Boolean);
-//     payload.experience = Number(payload.experience);
-//     payload.baseSalary = Number(payload.baseSalary);
-//     payload.hourlyRate = Number(payload.hourlyRate);
-
-//     onSubmit(payload);
-//   };
-
-//   return (
-//     <form onSubmit={handleSubmit} className="space-y-6 max-h-[80vh] overflow-y-auto pr-2 custom-scrollbar">
-//       {/* 1. Thông tin cá nhân */}
-//       <section className="space-y-4">
-//         <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-//           <User className="w-4 h-4" /> Thông tin cơ bản
-//         </h3>
-//         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-//           <input name="fullName" required placeholder="Họ và tên *" className="form-input-custom" value={formData.fullName} onChange={e => setFormData({...formData, fullName: e.target.value})} />
-//           <input name="teacherCode" placeholder="Mã giảng viên (VD: GV001)" className="form-input-custom" value={formData.teacherCode} onChange={e => setFormData({...formData, teacherCode: e.target.value})} />
-//           <input name="phone" required placeholder="Số điện thoại *" className="form-input-custom" value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} />
-//           <input name="email" required type="email" placeholder="Email *" className="form-input-custom" value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} />
-//           <input name="birthday" type="date" className="form-input-custom" value={formData.birthday} onChange={e => setFormData({...formData, birthday: e.target.value})} />
-//           <select className="form-input-custom" value={formData.gender} onChange={e => setFormData({...formData, gender: e.target.value})}>
-//             <option value="">Giới tính</option>
-//             <option value="male">Nam</option>
-//             <option value="female">Nữ</option>
-//             <option value="other">Khác</option>
-//           </select>
-//         </div>
-//       </section>
-
-//       {/* 2. Chuyên môn */}
-//       <section className="space-y-4">
-//         <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-//           <BookOpen className="w-4 h-4" /> Trình độ & Chuyên môn
-//         </h3>
-//         <div className="space-y-4">
-//           <input placeholder="Chuyên môn (Cách nhau bằng dấu phẩy: Java, React...)" className="form-input-custom w-full" value={formData.specialization} onChange={e => setFormData({...formData, specialization: e.target.value})} />
-//           <input placeholder="Kỹ năng chi tiết (VD: Spring Boot, Redux, AWS...)" className="form-input-custom w-full" value={formData.skills} onChange={e => setFormData({...formData, skills: e.target.value})} />
-//           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-//             <input placeholder="Bằng cấp (Thạc sĩ, Cử nhân...)" className="form-input-custom" value={formData.degree} onChange={e => setFormData({...formData, degree: e.target.value})} />
-//             <input type="number" placeholder="Số năm kinh nghiệm" className="form-input-custom" value={formData.experience} onChange={e => setFormData({...formData, experience: e.target.value})} />
-//           </div>
-//         </div>
-//       </section>
-
-//       {/* 3. Tài chính & Hợp đồng */}
-//       <section className="space-y-4">
-//         <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-//           <DollarSign className="w-4 h-4" /> Hợp đồng & Lương
-//         </h3>
-//         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-//           <select className="form-input-custom" value={formData.type} onChange={e => setFormData({...formData, type: e.target.value})}>
-//             <option value="full-time">Full-time</option>
-//             <option value="part-time">Part-time</option>
-//             <option value="freelance">Freelance</option>
-//           </select>
-//           <select className="form-input-custom" value={formData.status} onChange={e => setFormData({...formData, status: e.target.value})}>
-//             <option value="active">Đang làm việc</option>
-//             <option value="on_leave">Đang nghỉ phép</option>
-//             <option value="inactive">Đã nghỉ việc</option>
-//           </select>
-//           <input type="number" placeholder="Lương cơ bản (VND)" className="form-input-custom" value={formData.baseSalary} onChange={e => setFormData({...formData, baseSalary: e.target.value})} />
-//           <input type="number" placeholder="Thù lao/giờ (VND)" className="form-input-custom" value={formData.hourlyRate} onChange={e => setFormData({...formData, hourlyRate: e.target.value})} />
-//         </div>
-//       </section>
-
-//       {/* 4. Ngân hàng */}
-//       <section className="space-y-4">
-//         <h3 className="text-sm font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-//           <Landmark className="w-4 h-4" /> Thông tin thanh toán
-//         </h3>
-//         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-//           <input placeholder="Tên ngân hàng" className="form-input-custom" value={formData.bankInfo.bankName} onChange={e => setFormData({...formData, bankInfo: {...formData.bankInfo, bankName: e.target.value}})} />
-//           <input placeholder="Số tài khoản" className="form-input-custom" value={formData.bankInfo.accountNumber} onChange={e => setFormData({...formData, bankInfo: {...formData.bankInfo, accountNumber: e.target.value}})} />
-//           <input placeholder="Chủ tài khoản" className="form-input-custom" value={formData.bankInfo.accountHolder} onChange={e => setFormData({...formData, bankInfo: {...formData.bankInfo, accountHolder: e.target.value}})} />
-//         </div>
-//       </section>
-
-//       <div className="flex gap-3 pt-6 border-t sticky bottom-0 bg-white">
-//         <button type="button" onClick={onCancel} className="flex-1 py-3 bg-slate-100 text-slate-700 font-bold rounded-xl">Hủy</button>
-//         <button type="submit" className="flex-1 py-3 bg-indigo-600 text-white font-bold rounded-xl shadow-lg shadow-indigo-200">
-//           {initialData ? 'Cập nhật hồ sơ' : 'Lưu giảng viên'}
-//         </button>
-//       </div>
-//     </form>
-//   );
-// }
-
 import React, { useState, useEffect, useRef } from 'react';
 import { apiClient } from '../../api/apiClient';
+import { toast } from 'react-hot-toast';
 import {
-  User, Phone, Mail, BookOpen, GraduationCap,
-  DollarSign, Briefcase, Globe, Landmark, FileText,
-  Calendar, MapPin, Award, Github, Linkedin, Shield,
-  Clock, KeyRound, Eye, EyeOff, Sparkles, ShieldCheck
+  User, GraduationCap, DollarSign, Globe, Landmark,
+  MapPin, Award, Github, Linkedin, Shield,
+  Clock, KeyRound, Eye, EyeOff, ShieldCheck
 } from 'lucide-react';
 
 interface TeacherFormProps {
@@ -271,6 +38,8 @@ export function TeacherForm({ onSubmit, onCancel, initialData }: TeacherFormProp
   });
 
   const [showPassword, setShowPassword] = useState(false);
+  const [showAvatarUrlInput, setShowAvatarUrlInput] = useState(false);
+  const [avatarUrlDraft, setAvatarUrlDraft] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -278,7 +47,7 @@ export function TeacherForm({ onSubmit, onCancel, initialData }: TeacherFormProp
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        alert('Kích thước ảnh không được vượt quá 5MB');
+        toast.error('Kích thước ảnh không được vượt quá 5MB');
         return;
       }
       try {
@@ -294,106 +63,65 @@ export function TeacherForm({ onSubmit, onCancel, initialData }: TeacherFormProp
         if (res.data && res.data.success) {
           const absoluteUrl = res.data.imageUrl;
           setFormData({ ...formData, avatar: absoluteUrl });
-          alert('Tải ảnh lên thành công!');
+          toast.success('Tải ảnh lên thành công!');
         } else {
-          alert('Tải ảnh lên thất bại!');
+          toast.error('Tải ảnh lên thất bại!');
         }
       } catch (error: any) {
         console.error('Lỗi khi tải ảnh:', error);
-        alert(error.response?.data?.message || 'Lỗi khi tải ảnh lên');
+        toast.error(error.response?.data?.message || 'Lỗi khi tải ảnh lên');
       }
     }
   };
 
-  // useEffect(() => {
-  //   if (initialData) {
-  //     setFormData({
-  //       ...initialData,
-  //       specialization: Array.isArray(initialData.specialization) ? initialData.specialization.join(', ') : '',
-  //       skills: Array.isArray(initialData.skills) ? initialData.skills.join(', ') : '',
-  //       birthday: initialData.birthday ? new Date(initialData.birthday).toISOString().split('T')[0] : '',
-  //       bankInfo: initialData.bankInfo || { bankName: '', accountNumber: '', accountHolder: '' },
-  //       socialLinks: initialData.socialLinks || { linkedin: '', github: '', portfolio: '' }
-  //     });
-  //   }
-  // }, [initialData]);
-
-
-  // TeacherForm.tsx
-
-useEffect(() => {
-  if (initialData) {
-    setFormData({
-      ...initialData,
-      // Chuyển mảng về string để hiện trong ô input
-      specialization: Array.isArray(initialData.specialization) 
-        ? initialData.specialization.join(', ') 
-        : (initialData.specialization || ''),
-      
-      skills: Array.isArray(initialData.skills) 
-        ? initialData.skills.join(', ') 
-        : (initialData.skills || ''),
-        
-      birthday: initialData.birthday ? new Date(initialData.birthday).toISOString().split('T')[0] : '',
-      bankInfo: initialData.bankInfo || { bankName: '', accountNumber: '', accountHolder: '' },
-      socialLinks: initialData.socialLinks || { linkedin: '', github: '', portfolio: '' }
-    });
-  } else {
-    // Tự động generate teacherCode khi thêm mới
-    const generateTeacherCode = async () => {
-      try {
-        const res = await apiClient.get('/teachers?limit=1');
-        if (res.data && res.data.success) {
-          const total = res.data.total || 0;
-          const year = new Date().getFullYear();
-          const nextId = (total + 1).toString().padStart(3, '0');
-          setFormData(prev => ({ ...prev, teacherCode: `GV${year}-${nextId}` }));
+  useEffect(() => {
+    if (initialData) {
+      setFormData({
+        ...initialData,
+        specialization: Array.isArray(initialData.specialization)
+          ? initialData.specialization.join(', ')
+          : (initialData.specialization || ''),
+        skills: Array.isArray(initialData.skills)
+          ? initialData.skills.join(', ')
+          : (initialData.skills || ''),
+        birthday: initialData.birthday ? new Date(initialData.birthday).toISOString().split('T')[0] : '',
+        bankInfo: initialData.bankInfo || { bankName: '', accountNumber: '', accountHolder: '' },
+        socialLinks: initialData.socialLinks || { linkedin: '', github: '', portfolio: '' }
+      });
+    } else {
+      // Tự động generate teacherCode khi thêm mới
+      const generateTeacherCode = async () => {
+        try {
+          const res = await apiClient.get('/teachers?limit=1');
+          if (res.data && res.data.success) {
+            const total = res.data.total || 0;
+            const year = new Date().getFullYear();
+            const nextId = (total + 1).toString().padStart(3, '0');
+            setFormData((prev: any) => ({ ...prev, teacherCode: `GV${year}-${nextId}` }));
+          }
+        } catch (err) {
+          console.error('Lỗi khi tạo mã giảng viên tự động:', err);
         }
-      } catch (err) {
-        console.error('Lỗi khi tạo mã giảng viên tự động:', err);
-      }
-    };
-    generateTeacherCode();
-  }
-}, [initialData]);
-
-  // const handleSubmit = (e: React.FormEvent) => {
-  //   e.preventDefault();
-
-  //   // Chuẩn hóa dữ liệu trước khi gửi lên API
-  //   const payload = { 
-  //     ...formData,
-  //     specialization: formData.specialization.split(',').map((s: string) => s.trim()).filter(Boolean),
-  //     skills: formData.skills.split(',').map((s: string) => s.trim()).filter(Boolean),
-  //     experience: Number(formData.experience) || 0,
-  //     baseSalary: Number(formData.baseSalary) || 0,
-  //     hourlyRate: Number(formData.hourlyRate) || 0,
-  //   };
-
-  //   onSubmit(payload);
-  // };
-
-  // TeacherForm.tsx
+      };
+      generateTeacherCode();
+    }
+  }, [initialData]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
 
-    // 1. Chuyển đổi specialization từ string sang array
-    // Ví dụ: "Java, React, " -> ["Java", "React"]
     const specArray = typeof formData.specialization === 'string'
       ? formData.specialization.split(',')
-        .map((item: string) => item.trim()) // Xóa khoảng trắng 2 đầu
-        .filter((item: string) => item !== "") // Loại bỏ phần tử rỗng
+        .map((item: string) => item.trim())
+        .filter((item: string) => item !== '')
       : formData.specialization;
 
-    // 2. Tương tự cho trường skills
     const skillsArray = typeof formData.skills === 'string'
       ? formData.skills.split(',')
         .map((item: string) => item.trim())
-        .filter((item: string) => item !== "")
+        .filter((item: string) => item !== '')
       : formData.skills;
 
-    // 3. Tạo payload cuối cùng
     const payload = {
       ...formData,
       specialization: specArray,
@@ -411,16 +139,15 @@ useEffect(() => {
       delete payload.birthday;
     }
 
-    console.log("📦 Payload đã chuẩn hóa để gửi đi:", payload);
     onSubmit(payload);
   };
 
   const SectionTitle = ({ icon: Icon, title }: any) => (
-    <div className="flex items-center gap-2 border-b border-slate-100 pb-2 mb-4 mt-6 first:mt-0">
-      <div className="p-1.5 bg-indigo-50 rounded-lg text-indigo-600">
+    <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-2 mb-4 mt-6 first:mt-0">
+      <div className="p-1.5 bg-indigo-50 dark:bg-indigo-950/50 rounded-lg text-indigo-600 dark:text-indigo-400">
         <Icon className="w-4 h-4" />
       </div>
-      <h3 className="font-bold text-slate-800 uppercase text-xs tracking-wider">{title}</h3>
+      <h3 className="font-bold text-slate-800 dark:text-slate-100 uppercase text-xs tracking-wider">{title}</h3>
     </div>
   );
 
@@ -430,81 +157,110 @@ useEffect(() => {
       {/* 1. THÔNG TIN CÁ NHÂN */}
       <section>
         <SectionTitle icon={User} title="Thông tin cá nhân" />
-        
+
         {/* Avatar Section */}
         <div className="flex flex-col items-center gap-2 mb-6 mt-2">
-          <input 
-            type="file" 
-            ref={fileInputRef} 
-            onChange={handleFileChange} 
-            accept="image/*" 
-            className="hidden" 
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={handleFileChange}
+            accept="image/*"
+            className="hidden"
           />
-          <div 
-            className="relative w-28 h-28 rounded-full overflow-hidden border-4 border-indigo-50 shadow-md bg-slate-100 cursor-pointer group"
+          <button
+            type="button"
+            aria-label="Tải ảnh đại diện giảng viên"
+            className="relative w-28 h-28 rounded-full overflow-hidden border-4 border-indigo-50 dark:border-indigo-950/60 shadow-md bg-slate-100 dark:bg-slate-800 cursor-pointer group"
             onClick={() => fileInputRef.current?.click()}
           >
             {formData.avatar ? (
               <img src={formData.avatar} alt="Avatar" className="w-full h-full object-cover" />
             ) : (
-              <div className="w-full h-full flex items-center justify-center bg-slate-100">
-                <User className="w-12 h-12 text-slate-300" />
-              </div>
+              <span className="w-full h-full flex items-center justify-center bg-slate-100 dark:bg-slate-800">
+                <User className="w-12 h-12 text-slate-400 dark:text-slate-500" />
+              </span>
             )}
-            <div className="absolute inset-0 bg-indigo-900/50 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+            <span className="absolute inset-0 bg-indigo-900/60 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
               <User className="w-6 h-6 text-white mb-1" />
-              <span className="text-white text-[10px] font-bold uppercase tracking-widest">Tải ảnh</span>
-            </div>
-          </div>
-          <div className="flex flex-col items-center gap-1">
-            <p className="text-[10px] font-medium text-slate-400">Nhấn vào để tải ảnh lên</p>
-            <button 
+              <span className="text-white text-[11px] font-bold uppercase tracking-widest">Tải ảnh</span>
+            </span>
+          </button>
+          <div className="flex flex-col items-center gap-1.5 w-full max-w-xs">
+            <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Nhấn vào để tải ảnh lên</p>
+            <button
               type="button"
               onClick={() => {
-                const url = window.prompt('Hoặc nhập URL ảnh đại diện:', formData.avatar || '');
-                if (url !== null) {
-                  setFormData({ ...formData, avatar: url.trim() });
-                }
+                setAvatarUrlDraft(formData.avatar || '');
+                setShowAvatarUrlInput(prev => !prev);
               }}
-              className="text-[10px] text-indigo-600 hover:text-indigo-700 hover:underline font-bold"
+              className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline font-bold cursor-pointer"
             >
               Hoặc nhập URL ảnh
             </button>
+            {showAvatarUrlInput && (
+              <div className="flex items-center gap-1.5 w-full pt-1">
+                <input
+                  type="url"
+                  aria-label="URL ảnh đại diện giảng viên"
+                  value={avatarUrlDraft}
+                  onChange={e => setAvatarUrlDraft(e.target.value)}
+                  placeholder="https://example.com/avatar.jpg"
+                  className="flex-1 px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormData({ ...formData, avatar: avatarUrlDraft.trim() });
+                    setShowAvatarUrlInput(false);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Áp dụng
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAvatarUrlInput(false)}
+                  className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold cursor-pointer"
+                >
+                  Hủy
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Họ và tên *</label>
-            <input required className="form-input-custom" placeholder="Nguyễn Văn A" value={formData.fullName} onChange={e => setFormData({ ...formData, fullName: e.target.value })} />
+            <label htmlFor="teacher-fullname" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Họ và tên *</label>
+            <input id="teacher-fullname" required className="form-input-custom" placeholder="Nguyễn Văn A" value={formData.fullName} onChange={e => setFormData({ ...formData, fullName: e.target.value })} />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Mã giảng viên *</label>
-            <input required className="form-input-custom" placeholder="2024-001" value={formData.teacherCode} onChange={e => setFormData({ ...formData, teacherCode: e.target.value })} />
+            <label htmlFor="teacher-code" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Mã giảng viên *</label>
+            <input id="teacher-code" required className="form-input-custom font-mono tabular-nums" placeholder="2024-001" value={formData.teacherCode} onChange={e => setFormData({ ...formData, teacherCode: e.target.value })} />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Số điện thoại *</label>
-            <input required className="form-input-custom" placeholder="090..." value={formData.phone} onChange={e => setFormData({ ...formData, phone: e.target.value })} />
+            <label htmlFor="teacher-phone" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Số điện thoại *</label>
+            <input id="teacher-phone" required className="form-input-custom tabular-nums" placeholder="090..." value={formData.phone} onChange={e => setFormData({ ...formData, phone: e.target.value })} />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Email *</label>
-            <input required type="email" className="form-input-custom" placeholder="teacher@examguard.edu.vn" value={formData.email} onChange={e => setFormData({ ...formData, email: e.target.value })} />
+            <label htmlFor="teacher-email" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Email *</label>
+            <input id="teacher-email" required type="email" className="form-input-custom" placeholder="teacher@examguard.edu.vn" value={formData.email} onChange={e => setFormData({ ...formData, email: e.target.value })} />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Ngày sinh *</label>
-            <input required type="date" className="form-input-custom" value={formData.birthday} onChange={e => setFormData({ ...formData, birthday: e.target.value })} />
+            <label htmlFor="teacher-birthday" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Ngày sinh *</label>
+            <input id="teacher-birthday" required type="date" className="form-input-custom" value={formData.birthday} onChange={e => setFormData({ ...formData, birthday: e.target.value })} />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Giới tính</label>
-            <select className="form-input-custom" value={formData.gender} onChange={e => setFormData({ ...formData, gender: e.target.value })}>
-              <option value="male">Nam</option>
-              <option value="female">Nữ</option>
-              <option value="other">Khác</option>
+            <label htmlFor="teacher-gender" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Giới tính</label>
+            <select id="teacher-gender" className="form-input-custom" value={formData.gender} onChange={e => setFormData({ ...formData, gender: e.target.value })}>
+              <option value="male" className="dark:bg-slate-900">Nam</option>
+              <option value="female" className="dark:bg-slate-900">Nữ</option>
+              <option value="other" className="dark:bg-slate-900">Khác</option>
             </select>
           </div>
           <div className="md:col-span-2 space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1 flex items-center gap-1"><MapPin className="w-3 h-3" /> Địa chỉ hiện tại</label>
-            <input className="form-input-custom" placeholder="Số nhà, tên đường, Quận/Huyện..." value={formData.address} onChange={e => setFormData({ ...formData, address: e.target.value })} />
+            <label htmlFor="teacher-address" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1 flex items-center gap-1"><MapPin className="w-3 h-3" /> Địa chỉ hiện tại</label>
+            <input id="teacher-address" className="form-input-custom" placeholder="Số nhà, tên đường, Quận/Huyện..." value={formData.address} onChange={e => setFormData({ ...formData, address: e.target.value })} />
           </div>
         </div>
       </section>
@@ -515,25 +271,25 @@ useEffect(() => {
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-600 ml-1">Bằng cấp cao nhất</label>
-              <input className="form-input-custom" placeholder="Thạc sĩ, Cử nhân..." value={formData.degree} onChange={e => setFormData({ ...formData, degree: e.target.value })} />
+              <label htmlFor="teacher-degree" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Bằng cấp cao nhất</label>
+              <input id="teacher-degree" className="form-input-custom" placeholder="Thạc sĩ, Cử nhân..." value={formData.degree} onChange={e => setFormData({ ...formData, degree: e.target.value })} />
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-600 ml-1">Số năm kinh nghiệm</label>
-              <input type="number" className="form-input-custom" placeholder="VD: 5" value={formData.experience} onChange={e => setFormData({ ...formData, experience: e.target.value })} />
+              <label htmlFor="teacher-experience" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Số năm kinh nghiệm</label>
+              <input id="teacher-experience" type="number" className="form-input-custom tabular-nums" placeholder="VD: 5" value={formData.experience} onChange={e => setFormData({ ...formData, experience: e.target.value })} />
             </div>
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1 flex items-center gap-1"><Award className="w-3 h-3 text-indigo-500" /> Mảng giảng dạy chính</label>
-            <input className="form-input-custom" placeholder="Java, React, IELTS... (Cách nhau bằng dấu phẩy)" value={formData.specialization} onChange={e => setFormData({ ...formData, specialization: e.target.value })} />
+            <label htmlFor="teacher-specialization" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1 flex items-center gap-1"><Award className="w-3 h-3 text-indigo-500" /> Mảng giảng dạy chính</label>
+            <input id="teacher-specialization" className="form-input-custom" placeholder="Java, React, IELTS... (Cách nhau bằng dấu phẩy)" value={formData.specialization} onChange={e => setFormData({ ...formData, specialization: e.target.value })} />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Kỹ năng chi tiết / Công nghệ</label>
-            <input className="form-input-custom" placeholder="Spring Boot, AWS, Speaking..." value={formData.skills} onChange={e => setFormData({ ...formData, skills: e.target.value })} />
+            <label htmlFor="teacher-skills" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Kỹ năng chi tiết / Công nghệ</label>
+            <input id="teacher-skills" className="form-input-custom" placeholder="Spring Boot, AWS, Speaking..." value={formData.skills} onChange={e => setFormData({ ...formData, skills: e.target.value })} />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Giới thiệu ngắn (Bio)</label>
-            <textarea rows={3} className="form-input-custom" placeholder="Mô tả tóm tắt về giảng viên..." value={formData.bio} onChange={e => setFormData({ ...formData, bio: e.target.value })} />
+            <label htmlFor="teacher-bio" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Giới thiệu ngắn</label>
+            <textarea id="teacher-bio" rows={3} className="form-input-custom" placeholder="Mô tả tóm tắt về giảng viên..." value={formData.bio} onChange={e => setFormData({ ...formData, bio: e.target.value })} />
           </div>
         </div>
       </section>
@@ -543,32 +299,32 @@ useEffect(() => {
         <SectionTitle icon={Shield} title="Quản lý & Tài chính" />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Hình thức hợp đồng</label>
-            <select className="form-input-custom font-bold text-indigo-600" value={formData.type} onChange={e => setFormData({ ...formData, type: e.target.value })}>
-              <option value="full-time">Full-time (Chính thức)</option>
-              <option value="part-time">Part-time (Bán thời gian)</option>
-              <option value="freelance">Freelance (Tự do)</option>
+            <label htmlFor="teacher-contract-type" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Hình thức hợp đồng</label>
+            <select id="teacher-contract-type" className="form-input-custom font-bold text-indigo-700 dark:text-indigo-400" value={formData.type} onChange={e => setFormData({ ...formData, type: e.target.value })}>
+              <option value="full-time" className="dark:bg-slate-900">Chính thức</option>
+              <option value="part-time" className="dark:bg-slate-900">Bán thời gian</option>
+              <option value="freelance" className="dark:bg-slate-900">Tự do</option>
             </select>
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Trạng thái công tác</label>
-            <select className="form-input-custom font-bold text-emerald-600" value={formData.status} onChange={e => setFormData({ ...formData, status: e.target.value })}>
-              <option value="active">Đang làm việc</option>
-              <option value="on_leave">Nghỉ phép</option>
-              <option value="inactive">Đã nghỉ việc</option>
+            <label htmlFor="teacher-status" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Trạng thái công tác</label>
+            <select id="teacher-status" className="form-input-custom font-bold text-emerald-700 dark:text-emerald-400" value={formData.status} onChange={e => setFormData({ ...formData, status: e.target.value })}>
+              <option value="active" className="dark:bg-slate-900">Đang làm việc</option>
+              <option value="on_leave" className="dark:bg-slate-900">Nghỉ phép</option>
+              <option value="inactive" className="dark:bg-slate-900">Đã nghỉ việc</option>
             </select>
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Lương cơ bản (VND)</label>
+            <label htmlFor="teacher-base-salary" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Lương cơ bản (VND)</label>
             <div className="relative">
-              <input type="number" className="form-input-custom pl-8" placeholder="0" value={formData.baseSalary} onChange={e => setFormData({ ...formData, baseSalary: e.target.value })} />
+              <input id="teacher-base-salary" type="number" className="form-input-custom pl-8 tabular-nums" placeholder="0" value={formData.baseSalary} onChange={e => setFormData({ ...formData, baseSalary: e.target.value })} />
               <DollarSign className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
             </div>
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-bold text-slate-600 ml-1">Thù lao mỗi giờ (VND)</label>
+            <label htmlFor="teacher-hourly-rate" className="text-xs font-bold text-slate-700 dark:text-slate-300 ml-1">Thù lao mỗi giờ (VND)</label>
             <div className="relative">
-              <input type="number" className="form-input-custom pl-8" placeholder="0" value={formData.hourlyRate} onChange={e => setFormData({ ...formData, hourlyRate: e.target.value })} />
+              <input id="teacher-hourly-rate" type="number" className="form-input-custom pl-8 tabular-nums" placeholder="0" value={formData.hourlyRate} onChange={e => setFormData({ ...formData, hourlyRate: e.target.value })} />
               <Clock className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
             </div>
           </div>
@@ -576,12 +332,12 @@ useEffect(() => {
       </section>
 
       {/* 4. TÀI KHOẢN NGÂN HÀNG */}
-      <section className="p-4 bg-slate-50 rounded-2xl border border-slate-100 mt-6">
+      <section className="p-4 bg-slate-50 dark:bg-slate-900/60 rounded-2xl border border-slate-200 dark:border-slate-800 mt-6">
         <SectionTitle icon={Landmark} title="Thông tin thanh toán" />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <input className="form-input-custom bg-white" placeholder="Tên ngân hàng" value={formData.bankInfo.bankName} onChange={e => setFormData({ ...formData, bankInfo: { ...formData.bankInfo, bankName: e.target.value } })} />
-          <input className="form-input-custom bg-white" placeholder="Số tài khoản" value={formData.bankInfo.accountNumber} onChange={e => setFormData({ ...formData, bankInfo: { ...formData.bankInfo, accountNumber: e.target.value } })} />
-          <input className="form-input-custom bg-white md:col-span-2" placeholder="Chủ tài khoản (Không dấu)" value={formData.bankInfo.accountHolder} onChange={e => setFormData({ ...formData, bankInfo: { ...formData.bankInfo, accountHolder: e.target.value.toUpperCase() } })} />
+          <input aria-label="Tên ngân hàng" className="form-input-custom" placeholder="Tên ngân hàng" value={formData.bankInfo.bankName} onChange={e => setFormData({ ...formData, bankInfo: { ...formData.bankInfo, bankName: e.target.value } })} />
+          <input aria-label="Số tài khoản" className="form-input-custom font-mono tabular-nums" placeholder="Số tài khoản" value={formData.bankInfo.accountNumber} onChange={e => setFormData({ ...formData, bankInfo: { ...formData.bankInfo, accountNumber: e.target.value } })} />
+          <input aria-label="Chủ tài khoản" className="form-input-custom md:col-span-2" placeholder="Chủ tài khoản (Không dấu)" value={formData.bankInfo.accountHolder} onChange={e => setFormData({ ...formData, bankInfo: { ...formData.bankInfo, accountHolder: e.target.value.toUpperCase() } })} />
         </div>
       </section>
 
@@ -590,12 +346,12 @@ useEffect(() => {
         <SectionTitle icon={Globe} title="Liên kết Profile" />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="relative">
-            <input className="form-input-custom pl-10" placeholder="LinkedIn URL" value={formData.socialLinks.linkedin} onChange={e => setFormData({ ...formData, socialLinks: { ...formData.socialLinks, linkedin: e.target.value } })} />
-            <Linkedin className="absolute left-3 top-3 w-4 h-4 text-blue-600" />
+            <input aria-label="LinkedIn URL" className="form-input-custom pl-10" placeholder="LinkedIn URL" value={formData.socialLinks.linkedin} onChange={e => setFormData({ ...formData, socialLinks: { ...formData.socialLinks, linkedin: e.target.value } })} />
+            <Linkedin className="absolute left-3 top-3 w-4 h-4 text-blue-600 dark:text-blue-400" />
           </div>
           <div className="relative">
-            <input className="form-input-custom pl-10" placeholder="GitHub URL" value={formData.socialLinks.github} onChange={e => setFormData({ ...formData, socialLinks: { ...formData.socialLinks, github: e.target.value } })} />
-            <Github className="absolute left-3 top-3 w-4 h-4 text-slate-800" />
+            <input aria-label="GitHub URL" className="form-input-custom pl-10" placeholder="GitHub URL" value={formData.socialLinks.github} onChange={e => setFormData({ ...formData, socialLinks: { ...formData.socialLinks, github: e.target.value } })} />
+            <Github className="absolute left-3 top-3 w-4 h-4 text-slate-700 dark:text-slate-300" />
           </div>
         </div>
       </section>
@@ -612,24 +368,26 @@ useEffect(() => {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
+            <label htmlFor="teacher-password" className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
               <span>Mật khẩu tài khoản</span>
-              <span className="text-[10px] text-slate-400 font-normal">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
                 {initialData ? '(Bỏ trống = Giữ nguyên pass cũ)' : '(Mặc định nếu để trống: 123456)'}
               </span>
             </label>
             <div className="relative">
               <input
+                id="teacher-password"
                 type={showPassword ? 'text' : 'password'}
                 value={formData.password}
                 onChange={e => setFormData({ ...formData, password: e.target.value })}
                 placeholder={initialData ? 'Nhập mật khẩu mới (hoặc để trống)...' : 'Mặc định: 123456'}
-                className="form-input-custom bg-white dark:bg-slate-900 pr-10 font-mono"
+                className="form-input-custom pr-10 font-mono"
               />
               <button
                 type="button"
+                aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-indigo-600 p-0.5 cursor-pointer"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 p-0.5 cursor-pointer"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -642,13 +400,13 @@ useEffect(() => {
               onClick={() => setFormData((prev: any) => ({ ...prev, password: '123456' }))}
               className="flex-1 py-2.5 px-3 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
             >
-              <Sparkles className="w-3.5 h-3.5" /> Gán "123456"
+              <KeyRound className="w-3.5 h-3.5" /> Gán "123456"
             </button>
             {initialData && (
               <button
                 type="button"
                 onClick={() => setFormData((prev: any) => ({ ...prev, password: '' }))}
-                className="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-xl transition-all cursor-pointer"
+                className="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-xl transition-all cursor-pointer"
               >
                 Xóa ô
               </button>
@@ -658,17 +416,12 @@ useEffect(() => {
       </section>
 
       {/* FOOTER BUTTONS */}
-      <div className="flex gap-3 pt-6 border-t sticky bottom-0 bg-white z-10">
-        <button type="button" onClick={onCancel} className="flex-1 py-3.5 bg-slate-100 text-slate-700 font-bold rounded-2xl hover:bg-slate-200 transition-all">Hủy bỏ</button>
-        <button type="submit" className="flex-[2] py-3.5 bg-indigo-600 text-white font-bold rounded-2xl shadow-xl hover:bg-indigo-700 shadow-indigo-200 transition-all">
+      <div className="flex gap-3 pt-6 border-t border-slate-200 dark:border-slate-800 sticky bottom-0 bg-white dark:bg-slate-900 z-10">
+        <button type="button" onClick={onCancel} className="flex-1 py-3.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold rounded-2xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer">Hủy bỏ</button>
+        <button type="submit" className="flex-[2] py-3.5 bg-indigo-600 text-white font-bold rounded-2xl shadow-xl hover:bg-indigo-700 transition-all cursor-pointer">
           {initialData ? 'Cập nhật hồ sơ' : 'Kích hoạt giảng viên mới'}
         </button>
       </div>
     </form>
   );
 }
-
-// Thêm CSS vào file global hoặc Tailwind config:
-// .form-input-custom {
-//   @apply w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all text-sm;
-// }

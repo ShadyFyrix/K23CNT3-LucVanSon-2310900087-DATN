@@ -53,34 +53,72 @@ exports.getRooms = async (query = {}) => {
   const examRooms = await ExamRoom.find(filter).populate('campus', 'name address');
   
   // Format để tương thích cả trang Quản lý Cơ sở lẫn Khảo thí
-  return examRooms.map(r => ({
-    _id: r._id,
-    code: r.code,
-    name: r.name,
-    capacity: r.capacity || (r.rows * r.cols),
-    rows: r.rows || 5,
-    cols: r.cols || 8,
-    type: r.roomType || 'LAB_PC',
-    campus: r.campus ? (r.campus._id || r.campus) : null,
-    campusDetail: r.campus,
-    roomPhoto: r.roomPhoto || '',
-    rtspCameraUrl: r.rtspCameraUrl || '',
-    customSeats: r.customSeats || [],
-    layoutConfig: r.layoutConfig || {
-      aisles: [4],
-      entrancePosition: 'TOP_LEFT',
-      exitDoorPosition: 'TOP_RIGHT',
-      podiumPosition: 'TOP_CENTER',
-      disabledSeats: [],
-      customLabels: {},
-      viewMode: 'MATRIX'
-    }
-  }));
+  return examRooms.map(r => {
+    const existingCameras = Array.isArray(r.cameras) && r.cameras.length > 0
+      ? r.cameras
+      : (r.rtspCameraUrl
+        ? [{
+            cameraId: `${r.code}_CAM1`,
+            name: `Camera ${r.code}`,
+            position: 'CENTER_CEILING',
+            vendorPreset: 'GENERIC_RTSP',
+            streamUrl: r.rtspCameraUrl,
+            resolution: '1280x720',
+            targetFps: 3,
+            isActive: true,
+            seatRois: Array.isArray(r.polygonRoi) ? r.polygonRoi : []
+          }]
+        : []);
+
+    return {
+      _id: r._id,
+      code: r.code,
+      name: r.name,
+      capacity: r.capacity || (r.rows * r.cols),
+      rows: r.rows || 5,
+      cols: r.cols || 8,
+      type: r.roomType || 'LAB_PC',
+      campus: r.campus ? (r.campus._id || r.campus) : null,
+      campusDetail: r.campus,
+      roomPhoto: r.roomPhoto || '',
+      rtspCameraUrl: r.rtspCameraUrl || existingCameras[0]?.streamUrl || '',
+      cameras: existingCameras,
+      customSeats: r.customSeats || [],
+      layoutConfig: r.layoutConfig || {
+        aisles: [4],
+        entrancePosition: 'TOP_LEFT',
+        exitDoorPosition: 'TOP_RIGHT',
+        podiumPosition: 'TOP_CENTER',
+        disabledSeats: [],
+        customLabels: {},
+        viewMode: 'MATRIX'
+      }
+    };
+  });
 };
 
 exports.updateRoom = async (id, data) => {
   if (data.rows && data.cols) {
     data.capacity = data.rows * data.cols;
+  }
+  if (Array.isArray(data.cameras)) {
+    data.rtspCameraUrl = data.cameras[0]?.streamUrl || data.rtspCameraUrl || '';
+  } else if (data.rtspCameraUrl && !data.cameras) {
+    // Giữ đồng bộ nếu client cũ chỉ gửi rtspCameraUrl
+    const existing = await ExamRoom.findById(id).select('code cameras');
+    if (existing && (!existing.cameras || existing.cameras.length === 0)) {
+      data.cameras = [{
+        cameraId: `${existing.code}_CAM1`,
+        name: `Camera ${existing.code}`,
+        position: 'CENTER_CEILING',
+        vendorPreset: 'GENERIC_RTSP',
+        streamUrl: data.rtspCameraUrl,
+        resolution: '1280x720',
+        targetFps: 3,
+        isActive: true,
+        seatRois: []
+      }];
+    }
   }
   const examRoom = await ExamRoom.findByIdAndUpdate(id, data, { new: true });
   try {

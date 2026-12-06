@@ -45,7 +45,19 @@ const ExamSubmissionSchema = new mongoose.Schema({
   questionResults: [{
     stt: Number,
     questionId: String,
-    type: { type: String, enum: ['MULTIPLE_CHOICE', 'ESSAY', 'CODING_PROBLEM'] },
+    type: {
+      type: String,
+      enum: [
+        'MULTIPLE_CHOICE',
+        'ESSAY',
+        'CODING_PROBLEM',
+        'FILL_IN_BLANK',
+        'IMAGE_MCQ',
+        'AUDIO_LISTENING',
+        'GEOMETRY_CANVAS',
+        'CODE_DEBUG'
+      ]
+    },
     studentAnswer: mongoose.Schema.Types.Mixed,
     correctAnswer: mongoose.Schema.Types.Mixed,
     isCorrect: Boolean,

@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const mongoose = require('mongoose');
 const ExamSession = require('../models/examSession.model');
 const ExamRoom = require('../models/examRoom.model');
@@ -9,7 +11,66 @@ const Student = require('../models/student.model');
 const Teacher = require('../models/teacher.model');
 const User = require('../models/user.model');
 const faceAiService = require('../services/faceAi.service');
+const surveillanceService = require('../services/surveillance.service');
 const socketService = require('../services/socket.service');
+
+const VALID_POSTURE_STATES = new Set([
+  'NORMAL_SITTING',
+  'STANDING',
+  'ABSENT',
+  'COLLAPSE',
+  'IRREGULAR_POSTURE',
+  'TURN_SIDE',
+  'HAND_RAISE',
+  'HEAD_DOWN',
+  'PHONE_DETECTED',
+  'BOOK_DETECTED',
+  'CROWDING_DETECTED',
+  'PROLONGED_IMMOBILITY',
+  'UNKNOWN',
+]);
+
+function normalizePostureState(eventType) {
+  const cleaned = String(eventType || '').replace(/^POSTURE_/, '').toUpperCase();
+  return VALID_POSTURE_STATES.has(cleaned) ? cleaned : 'UNKNOWN';
+}
+
+function resolveUploadRoot() {
+  const raw = process.env.UPLOAD_DIR;
+  if (!raw) return path.join(__dirname, '..', '..', 'uploads');
+  return path.isAbsolute(raw) ? raw : path.resolve(__dirname, '..', '..', raw);
+}
+
+function saveEvidenceImage(bufferOrBase64, prefix = 'evidence') {
+  try {
+    if (!bufferOrBase64) return '';
+    let buf = null;
+    if (Buffer.isBuffer(bufferOrBase64)) {
+      buf = bufferOrBase64;
+    } else if (typeof bufferOrBase64 === 'string' && bufferOrBase64.trim()) {
+      const cleaned = bufferOrBase64.includes(',') ? bufferOrBase64.split(',')[1] : bufferOrBase64;
+      buf = Buffer.from(cleaned, 'base64');
+    }
+    if (!buf || buf.length < 100) return '';
+
+    const dir = path.join(resolveUploadRoot(), 'violations');
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const safePrefix = String(prefix || 'evidence').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filename = `${safePrefix}_${Date.now()}_${Math.round(Math.random() * 1e4)}.jpg`;
+    fs.writeFileSync(path.join(dir, filename), buf);
+    return `/uploads/violations/${filename}`;
+  } catch (err) {
+    console.warn('saveEvidenceImage error:', err.message);
+    return '';
+  }
+}
+
+function maskStreamUrl(url) {
+  if (!url) return '';
+  return String(url).replace(/(rtsps?:\/\/)([^:@/]+):([^@/]+)@/i, '$1***:***@');
+}
 
 /**
  * =========================================================================
@@ -20,6 +81,16 @@ const socketService = require('../services/socket.service');
  */
 
 const proctorService = require('../services/proctor.service');
+const ProctorSetting = require('../models/proctorSetting.model');
+const { verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
+const {
+  DEFAULT_PROCTOR_SETTINGS,
+  sanitizeProctorSettingsPayload,
+  getGlobalProctorSettings,
+  invalidateProctorSettingsCache,
+  resolveEffectiveSessionConfig,
+  getPenaltyForEvent,
+} = require('../utils/proctorConfig.helper');
 
 // 1. Lấy trạng thái Realtime Phòng thi (Sơ đồ bàn, thí sinh & vi phạm)
 exports.getLiveRoomState = async (req, res) => {
@@ -45,6 +116,23 @@ exports.inspectCameraFrame = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Thí sinh không tồn tại!' });
     }
 
+    if (req.user && !verifyCandidateOwnership(req.user, examStudent)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Truy cập bị từ chối: Bạn không có quyền gửi khung hình cho thí sinh khác!'
+      });
+    }
+
+    if (['SUBMITTED', 'COMPLETED', 'SUSPENDED', 'ABSENT'].includes(examStudent.status)) {
+      return res.json({
+        success: true,
+        skipped: true,
+        status: examStudent.status,
+        trustScore: examStudent.trustScore,
+        message: 'Thí sinh đã kết thúc hoặc bị đình chỉ thi.'
+      });
+    }
+
     // Kiểm tra Proctor Override: Nếu Giám thị đang đứng tại bàn trong khoảng thời gian override -> Miễn trừ AI
     if (examStudent.proctorOverrideUntil && new Date(examStudent.proctorOverrideUntil) > new Date()) {
       return res.json({
@@ -55,103 +143,436 @@ exports.inspectCameraFrame = async (req, res) => {
       });
     }
 
+    const session = await ExamSession.findById(examStudent.session?._id || examStudent.session)
+      .populate('proctor1', '_id email username')
+      .populate('proctor2', '_id email username')
+      .populate('inspector', '_id email username');
+
+    const config = await resolveEffectiveSessionConfig(session);
+    const monitorMode = examStudent.biometricMonitorMode || 'KYC_1_TO_1';
+
+    // Nếu Giám thị Force Check-in với chế độ MANUAL_PROCTOR_ONLY (hỏng webcam) -> Miễn AI hình ảnh
+    if (monitorMode === 'MANUAL_PROCTOR_ONLY') {
+      return res.json({
+        success: true,
+        skipped: true,
+        monitorMode,
+        trustScore: examStudent.trustScore,
+        message: 'Bàn thi đang giám sát thủ công qua Giám thị (MANUAL_PROCTOR_ONLY).'
+      });
+    }
+
     let detectedEvent = null;
     let severity = 'LOW';
     let penalty = 0;
     let isProctorPresence = false;
     let proctorName = '';
-    let aiMetadata = {};
+    let aiMetadata = { biometricMonitorMode: monitorMode };
+    let countersDirty = false;
+    let earlyWarning = null;
+
+    const student = examStudent.student;
+    const candidateIds = [
+      student?.studentCode,
+      student?._id ? student._id.toString() : null,
+      student?.userId ? student.userId.toString() : null,
+      student?.email,
+    ].filter(Boolean);
+
+    const isAtHomeMode = session?.examType === 'ONLINE_EXAM' || session?.examType === 'ONLINE_QUIZ';
+    const useStaffWhitelist = config.enableStaffWhitelist !== false && !isAtHomeMode;
+    const staffIds = useStaffWhitelist
+      ? [
+          session?.proctor1?._id?.toString(),
+          session?.proctor1?.email,
+          session?.proctor2?._id?.toString(),
+          session?.proctor2?.email,
+          session?.inspector?._id?.toString(),
+          session?.inspector?.email,
+        ].filter(Boolean)
+      : [];
+
+    const enableLiveness = config.enableLivenessCheck !== false && config.livenessMode !== 'OFF';
+    const enablePose = config.enableHeadPoseTracking !== false;
+    const enableOcclusion = config.enableFaceOcclusionCheck !== false;
+    const enableEyeGaze = config.enableEyeGazeTracking !== false;
+    const enableFaceVerify =
+      config.enableContinuousFaceVerify !== false &&
+      (monitorMode === 'KYC_1_TO_1' || monitorMode === 'SESSION_ANCHOR_1_TO_1');
+    const anchorEmbedding =
+      monitorMode === 'SESSION_ANCHOR_1_TO_1' && Array.isArray(examStudent.sessionAnchorEmbedding)
+        ? examStudent.sessionAnchorEmbedding
+        : null;
 
     if (file) {
       try {
-        let proctorAnalysis = null;
-        try {
-          proctorAnalysis = await faceAiService.inspectProctorFrame(file.buffer, examStudent.student?.studentCode, file.originalname);
-        } catch (inspectErr) {
-          console.warn('inspectProctorFrame fallback to detectPose:', inspectErr.message);
+        const aiTasks = [
+          faceAiService.inspectProctorFrame(file.buffer, student?.studentCode, file.originalname, {
+            candidateIds,
+            staffIds,
+            deploymentMode: session?.examType || 'LAB_PC',
+            enableLiveness,
+            livenessMode: config.livenessMode || 'OPENCV_MULTICUE',
+            enablePose,
+            enableFaceVerify,
+            enableOcclusion,
+            enableEyeGaze,
+            configOverrides: {
+              continuousVerifyThreshold: config.continuousVerifyThreshold,
+              impersonationAlertThreshold: config.impersonationAlertThreshold,
+              livenessThreshold: config.livenessThreshold,
+              yawSafeDeg: config.yawSafeDeg,
+              yawSuspiciousDeg: config.yawSuspiciousDeg,
+              pitchLookDownDeg: config.pitchLookDownDeg,
+              pitchPhoneDownDeg: config.pitchPhoneDownDeg,
+              occlusionAsymmetryThreshold: config.occlusionAsymmetryThreshold,
+              gazeHorizontalThreshold: config.gazeHorizontalThreshold,
+              gazeVerticalDownThreshold: config.gazeVerticalDownThreshold,
+              minSecondaryFaceRatioRoom: config.minSecondaryFaceRatioRoom,
+              minSecondaryFaceRatioHome: config.minSecondaryFaceRatioHome,
+            },
+            anchorEmbedding,
+          }),
+        ];
+
+        // Chỉ gọi YOLO11 ONNX trên frame webcam khi giảng viên bật enableYoloForWebcam (skip_webhook=true tránh phạt kép)
+        if (config.enableYoloForWebcam === true) {
+          aiTasks.push(
+            surveillanceService.inspectCandidateFrame(
+              file.buffer,
+              sessionStudentId,
+              file.originalname || 'frame.jpg',
+              { skipWebhook: true }
+            )
+          );
         }
 
+        const settled = await Promise.allSettled(aiTasks);
+        const faceSettled = settled[0];
+        const survSettled = settled[1] || null;
+
+        const proctorAnalysis = faceSettled.status === 'fulfilled' ? faceSettled.value : null;
+        const survAnalysis = survSettled && survSettled.status === 'fulfilled' ? survSettled.value : null;
+
         if (proctorAnalysis) {
-          aiMetadata = proctorAnalysis.result || {};
+          aiMetadata = {
+            ...aiMetadata,
+            ...(proctorAnalysis.result || {}),
+            multiFaceFilter: proctorAnalysis.multi_face_filter || null,
+            occlusion: proctorAnalysis.occlusion || null,
+            eyeGaze: proctorAnalysis.eye_gaze || null,
+          };
           const violations = proctorAnalysis.violations || [];
           severity = proctorAnalysis.severity || 'LOW';
 
+          // Reset/tính toán NO_FACE theo ngưỡng liên tiếp (chống giật lag khung hình)
           if (violations.includes('NO_FACE') || !proctorAnalysis.face_detected) {
-            detectedEvent = 'NO_FACE';
-            penalty = 10;
-            severity = 'MEDIUM';
-          } else if (proctorAnalysis.num_faces > 1 || violations.includes('MULTIPLE_FACES')) {
-            // CÓ NHIỀU HƠN 1 KHUÔN MẶT: So khớp với Giám thị / Thanh tra
-            let recognizedAsStaff = false;
-            const session = await ExamSession.findById(examStudent.session._id)
-              .populate('proctor1')
-              .populate('proctor2')
-              .populate('inspector');
+            examStudent.consecutiveNoFaceCount = (examStudent.consecutiveNoFaceCount || 0) + 1;
+            examStudent.consecutiveImpersonationCount = 0;
+            examStudent.consecutiveOccludedCount = 0;
+            examStudent.consecutiveSpoofCount = 0;
+            examStudent.consecutivePoseCount = 0;
+            examStudent.consecutiveGazeCount = 0;
+            examStudent.pendingMultiFaceSince = null;
+            countersDirty = true;
 
-            try {
-              const recognizeResult = await faceAiService.recognizeFace({
-                imageBuffer: file.buffer,
-                threshold: 0.65,
-                checkLiveness: false
+            const noFaceLimit = config.consecutiveNoFaceLimit || 3;
+            const confirmDelayMs = Math.max(1500, Number(config.violationConfirmDelaySec || 4) * 1000);
+            if (examStudent.consecutiveNoFaceCount >= noFaceLimit) {
+              detectedEvent = 'NO_FACE';
+              penalty = getPenaltyForEvent(config, 'NO_FACE', 10);
+              severity = 'MEDIUM';
+              examStudent.consecutiveNoFaceCount = 0;
+            } else {
+              await examStudent.save();
+              return res.json({
+                success: true,
+                detectedEvent: 'NO_FACE_WARNING',
+                warningOnly: true,
+                pendingConfirmation: true,
+                retryAfterMs: confirmDelayMs,
+                consecutiveCount: examStudent.consecutiveNoFaceCount,
+                limit: noFaceLimit,
+                trustScore: examStudent.trustScore,
+                message: `Cảnh báo mất khuôn mặt (${examStudent.consecutiveNoFaceCount}/${noFaceLimit}), chưa trừ điểm.`
               });
+            }
+          } else {
+            if (examStudent.consecutiveNoFaceCount > 0) {
+              examStudent.consecutiveNoFaceCount = 0;
+              countersDirty = true;
+            }
 
-              if (recognizeResult && recognizeResult.matched) {
-                const matchedId = recognizeResult.employee_id || recognizeResult.user_id;
-                const staffIds = [
-                  session.proctor1 ? session.proctor1._id.toString() : null,
-                  session.proctor2 ? session.proctor2._id.toString() : null,
-                  session.inspector ? session.inspector._id.toString() : null
-                ].filter(Boolean);
+            // Kiểm tra Stage 3 & 4 MULTIPLE_FACES: Thời gian xác nhận Admin cấu hình + Đối chiếu bạn nộp bài trong 30s
+            const mfConfirmSec = Math.max(2, Number(config.multiFaceConfirmSec || 4));
+            const mfConfirmMs = mfConfirmSec * 1000;
+            if (violations.includes('MULTIPLE_FACES')) {
+              if (config.enableMultipleFacesFilter !== false) {
+                if (!examStudent.pendingMultiFaceSince) {
+                  examStudent.pendingMultiFaceSince = new Date();
+                  await examStudent.save();
+                  return res.json({
+                    success: true,
+                    detectedEvent: 'NORMAL',
+                    pendingMultiFaceConfirm: true,
+                    retryAfterMs: mfConfirmMs + 400,
+                    trustScore: examStudent.trustScore,
+                    message: `Phát hiện người thứ 2 tạm thời, đang xác nhận lại sau ${mfConfirmSec}s để loại trừ người đi ngang.`
+                  });
+                }
 
-                if (staffIds.includes(matchedId) || recognizeResult.role === 'teacher' || recognizeResult.department === 'teacher') {
-                  recognizedAsStaff = true;
-                  proctorName = recognizeResult.full_name || 'Cán bộ coi thi';
+                const elapsedMs = Date.now() - new Date(examStudent.pendingMultiFaceSince).getTime();
+                if (elapsedMs < mfConfirmMs) {
+                  return res.json({
+                    success: true,
+                    detectedEvent: 'NORMAL',
+                    pendingMultiFaceConfirm: true,
+                    retryAfterMs: Math.max(1500, mfConfirmMs + 250 - elapsedMs),
+                    trustScore: examStudent.trustScore,
+                  });
+                }
+
+                // Tồn tại >= 4s -> Kiểm tra Stage 4 xem có sinh viên vừa nộp bài trong 30s qua không
+                const thirtySecAgo = new Date(Date.now() - 30 * 1000);
+                const recentPeerSubmits = session?._id
+                  ? await ExamStudent.countDocuments({
+                      session: session._id,
+                      _id: { $ne: examStudent._id },
+                      submittedAt: { $gte: thirtySecAgo },
+                    })
+                  : 0;
+
+                if (recentPeerSubmits > 0) {
+                  aiMetadata.contextHint = 'RECENT_PEER_SUBMISSION_IN_ROOM';
+                  aiMetadata.recentPeerSubmits = recentPeerSubmits;
+                }
+                examStudent.pendingMultiFaceSince = null;
+                countersDirty = true;
+              }
+
+              detectedEvent = 'MULTIPLE_FACES';
+              penalty = getPenaltyForEvent(config, 'MULTIPLE_FACES', 15);
+              severity = 'HIGH';
+            } else {
+              if (examStudent.pendingMultiFaceSince) {
+                examStudent.pendingMultiFaceSince = null;
+                countersDirty = true;
+              }
+              if ((proctorAnalysis.multi_face_filter?.matched_staff_faces || 0) > 0) {
+                detectedEvent = 'PROCTOR_INSPECTION';
+                penalty = 0;
+                severity = 'NONE';
+                isProctorPresence = true;
+                proctorName = 'Giám thị (Staff Whitelist)';
+              }
+            }
+
+            // Kiểm tra Thi hộ (Impersonation), Giả mạo Liveness (Spoof) & Che mặt / Tay che mặt (Face Occluded)
+            const yoloHandNearFace = Boolean(survAnalysis?.hand_near_face);
+            const hasOcclusion = Boolean(
+              enableOcclusion &&
+              (violations.includes('FACE_OCCLUDED') || proctorAnalysis.face_occluded || yoloHandNearFace)
+            );
+            const hasSpoof = Boolean(enableLiveness && violations.includes('SPOOF_DETECTED'));
+
+            if (!detectedEvent) {
+              if (violations.includes('IMPERSONATION_DETECTED')) {
+                examStudent.consecutiveImpersonationCount = (examStudent.consecutiveImpersonationCount || 0) + 1;
+                examStudent.consecutiveOccludedCount = 0;
+                examStudent.consecutiveSpoofCount = 0;
+                countersDirty = true;
+                const impLimit = config.consecutiveImpersonationLimit || 2;
+                if (examStudent.consecutiveImpersonationCount >= impLimit) {
+                  detectedEvent = 'IMPERSONATION_DETECTED';
+                  penalty = getPenaltyForEvent(config, 'IMPERSONATION_DETECTED', 50);
+                  severity = 'CRITICAL';
+                  examStudent.consecutiveImpersonationCount = 0;
+                } else {
+                  earlyWarning = {
+                    detectedEvent: 'IMPERSONATION_WARNING',
+                    message: `Khuôn mặt chưa khớp rõ với hồ sơ gốc (${examStudent.consecutiveImpersonationCount}/${impLimit}). Vui lòng nhìn thẳng vào camera!`
+                  };
+                }
+              } else if (hasSpoof) {
+                examStudent.consecutiveSpoofCount = (examStudent.consecutiveSpoofCount || 0) + 1;
+                examStudent.consecutiveImpersonationCount = 0;
+                examStudent.consecutiveOccludedCount = 0;
+                countersDirty = true;
+                const spoofLimit = config.consecutiveSpoofLimit || 2;
+                if (examStudent.consecutiveSpoofCount >= spoofLimit) {
+                  detectedEvent = 'SPOOF_DETECTED';
+                  penalty = getPenaltyForEvent(config, 'SPOOF_DETECTED', 30);
+                  severity = 'CRITICAL';
+                  examStudent.consecutiveSpoofCount = 0;
+                } else {
+                  earlyWarning = {
+                    detectedEvent: 'SPOOF_WARNING',
+                    message: `Cảnh báo Liveness: vui lòng giữ ánh sáng tự nhiên và không đưa ảnh/màn hình trước camera (${examStudent.consecutiveSpoofCount}/${spoofLimit}).`
+                  };
+                }
+              } else if (hasOcclusion) {
+                examStudent.consecutiveOccludedCount = (examStudent.consecutiveOccludedCount || 0) + 1;
+                examStudent.consecutiveImpersonationCount = 0;
+                examStudent.consecutiveSpoofCount = 0;
+                countersDirty = true;
+                const occLimit = config.consecutiveOccludedLimit || 2;
+                if (yoloHandNearFace) aiMetadata.handNearFace = true;
+                if (examStudent.consecutiveOccludedCount >= occLimit) {
+                  detectedEvent = 'FACE_OCCLUDED';
+                  penalty = getPenaltyForEvent(config, 'FACE_OCCLUDED', 5);
+                  severity = 'MEDIUM';
+                  examStudent.consecutiveOccludedCount = 0;
+                } else {
+                  earlyWarning = {
+                    detectedEvent: 'FACE_OCCLUDED_WARNING',
+                    message: `Nhắc nhở: phát hiện có vật/tay che khuôn mặt (${examStudent.consecutiveOccludedCount}/${occLimit}). Vui lòng để lộ rõ mặt, chưa trừ điểm.`
+                  };
+                }
+              } else {
+                if (
+                  examStudent.consecutiveImpersonationCount > 0 ||
+                  examStudent.consecutiveOccludedCount > 0 ||
+                  examStudent.consecutiveSpoofCount > 0
+                ) {
+                  examStudent.consecutiveImpersonationCount = 0;
+                  examStudent.consecutiveOccludedCount = 0;
+                  examStudent.consecutiveSpoofCount = 0;
+                  countersDirty = true;
                 }
               }
-            } catch (recErr) {
-              console.warn('Face recognize proctor fallback:', recErr.message);
             }
 
-            if (recognizedAsStaff) {
-              detectedEvent = 'PROCTOR_INSPECTION';
-              penalty = 0;
-              severity = 'NONE';
-              isProctorPresence = true;
-            } else {
-              detectedEvent = 'MULTIPLE_FACES';
-              penalty = 15;
-              severity = 'HIGH';
+            // Kiểm tra Tư thế 3D (HEAD_POSE_PHONE / SUSPICIOUS_SIDE / LOOK_AWAY) & Ánh nhìn Con ngươi (EYE_GAZE_AWAY) theo bộ đếm liên tiếp
+            if (!detectedEvent) {
+              const poseViolation = violations.includes('HEAD_POSE_PHONE')
+                ? 'HEAD_POSE_PHONE'
+                : violations.includes('SUSPICIOUS_SIDE')
+                ? 'SUSPICIOUS_SIDE'
+                : violations.includes('LOOK_AWAY')
+                ? 'LOOK_AWAY'
+                : null;
+
+              if (poseViolation && enablePose) {
+                examStudent.consecutivePoseCount = (examStudent.consecutivePoseCount || 0) + 1;
+                examStudent.consecutiveGazeCount = 0;
+                countersDirty = true;
+                const poseLimit = config.consecutivePoseLimit || 2;
+                if (examStudent.consecutivePoseCount >= poseLimit) {
+                  // Chỉ nâng lên PHONE_DETECTED (-20đ) nếu YOLO thực sự thấy điện thoại; ngược lại giữ HEAD_POSE_PHONE (-10đ)
+                  if (poseViolation === 'HEAD_POSE_PHONE' && survAnalysis?.phone_detected) {
+                    detectedEvent = 'PHONE_DETECTED';
+                    penalty = getPenaltyForEvent(config, 'PHONE_DETECTED', 20);
+                    severity = 'HIGH';
+                  } else {
+                    detectedEvent = poseViolation;
+                    penalty = getPenaltyForEvent(
+                      config,
+                      poseViolation,
+                      poseViolation === 'LOOK_AWAY' ? 5 : 10
+                    );
+                    severity = poseViolation === 'LOOK_AWAY' ? 'LOW' : 'MEDIUM';
+                  }
+                  examStudent.consecutivePoseCount = 0;
+                } else if (!earlyWarning) {
+                  earlyWarning = {
+                    detectedEvent: 'POSE_WARNING',
+                    message:
+                      poseViolation === 'HEAD_POSE_PHONE'
+                        ? `Nhắc nhở: bạn đang cúi đầu quá sâu (${examStudent.consecutivePoseCount}/${poseLimit}). Vui lòng nhìn thẳng vào màn hình, chưa trừ điểm.`
+                        : `Nhắc nhở: bạn đang quay đầu lệch khỏi màn hình (${examStudent.consecutivePoseCount}/${poseLimit}). Vui lòng tập trung làm bài, chưa trừ điểm.`
+                  };
+                }
+              } else {
+                if (examStudent.consecutivePoseCount > 0) {
+                  examStudent.consecutivePoseCount = 0;
+                  countersDirty = true;
+                }
+
+                if (enableEyeGaze && violations.includes('EYE_GAZE_AWAY')) {
+                  examStudent.consecutiveGazeCount = (examStudent.consecutiveGazeCount || 0) + 1;
+                  countersDirty = true;
+                  const gazeLimit = config.consecutiveGazeLimit || 2;
+                  if (examStudent.consecutiveGazeCount >= gazeLimit) {
+                    detectedEvent = 'EYE_GAZE_AWAY';
+                    penalty = getPenaltyForEvent(config, 'EYE_GAZE_AWAY', 5);
+                    severity = 'LOW';
+                    examStudent.consecutiveGazeCount = 0;
+                  } else if (!earlyWarning) {
+                    const dir = proctorAnalysis.eye_gaze?.direction || '';
+                    earlyWarning = {
+                      detectedEvent: 'EYE_GAZE_WARNING',
+                      message: `Nhắc nhở ánh nhìn (${dir}): vui lòng nhìn vào màn hình làm bài (${examStudent.consecutiveGazeCount}/${gazeLimit}), chưa trừ điểm.`
+                    };
+                  }
+                } else if (examStudent.consecutiveGazeCount > 0) {
+                  examStudent.consecutiveGazeCount = 0;
+                  countersDirty = true;
+                }
+              }
             }
-          } else if (violations.includes('PHONE_DETECTED')) {
-            detectedEvent = 'PHONE_DETECTED';
-            penalty = 20;
-            severity = 'HIGH';
-          } else if (violations.includes('LOOK_AWAY')) {
-            detectedEvent = 'LOOK_AWAY';
-            penalty = proctorAnalysis.suggested_penalty || 5;
-            severity = proctorAnalysis.severity || 'LOW';
           }
         } else {
-          // Fallback sang detectPose
-          const poseData = await faceAiService.detectPose(file.buffer, file.originalname);
+          // Fallback sang detectPose nếu inspectProctorFrame lỗi
+          try {
+            const poseData = await faceAiService.detectPose(file.buffer, file.originalname);
 
-          if (!poseData || !poseData.faces || poseData.faces.length === 0) {
-            detectedEvent = 'NO_FACE';
-            penalty = 10;
-            severity = 'MEDIUM';
-          } else if (poseData.faces.length > 1) {
-            detectedEvent = 'MULTIPLE_FACES';
-            penalty = 15;
-            severity = 'HIGH';
-          } else {
-            const face = poseData.faces[0];
-            const yaw = Math.abs(face.yaw || 0);
-            const pitch = Math.abs(face.pitch || 0);
+            if (!poseData || !poseData.faces || poseData.faces.length === 0) {
+              examStudent.consecutiveNoFaceCount = (examStudent.consecutiveNoFaceCount || 0) + 1;
+              countersDirty = true;
+              if (examStudent.consecutiveNoFaceCount >= (config.consecutiveNoFaceLimit || 3)) {
+                detectedEvent = 'NO_FACE';
+                penalty = getPenaltyForEvent(config, 'NO_FACE', 10);
+                severity = 'MEDIUM';
+                examStudent.consecutiveNoFaceCount = 0;
+              }
+            } else if (poseData.faces.length > 1) {
+              detectedEvent = 'MULTIPLE_FACES';
+              penalty = getPenaltyForEvent(config, 'MULTIPLE_FACES', 15);
+              severity = 'HIGH';
+            } else if (enablePose) {
+              examStudent.consecutiveNoFaceCount = 0;
+              const face = poseData.faces[0];
+              const yaw = Math.abs(face.yaw || 0);
+              const pitch = Math.abs(face.pitch || 0);
 
-            if (yaw > 28 || pitch > 25) {
-              detectedEvent = 'LOOK_AWAY';
-              penalty = 5;
-              severity = 'LOW';
+              if (yaw > 28 || pitch > 25) {
+                examStudent.consecutivePoseCount = (examStudent.consecutivePoseCount || 0) + 1;
+                countersDirty = true;
+                if (examStudent.consecutivePoseCount >= (config.consecutivePoseLimit || 2)) {
+                  detectedEvent = 'LOOK_AWAY';
+                  penalty = getPenaltyForEvent(config, 'LOOK_AWAY', 5);
+                  severity = 'LOW';
+                  examStudent.consecutivePoseCount = 0;
+                }
+              }
+            }
+          } catch (poseErr) {
+            console.warn('detectPose fallback failed:', poseErr.message);
+          }
+        }
+
+        // Bổ sung phát hiện vật thể & tư thế từ YOLO11 ONNX CPU khi bật enableYoloForWebcam (đã tắt webhook để không phạt kép)
+        if (survAnalysis && survAnalysis.success) {
+          aiMetadata = {
+            ...aiMetadata,
+            postureState: survAnalysis.posture_state,
+            engine: survAnalysis.engine,
+            handNearFace: Boolean(survAnalysis.hand_near_face),
+            detectedObjects: (survAnalysis.detected_objects || []).map((o) => o.label),
+          };
+          if (!detectedEvent || detectedEvent === 'NORMAL') {
+            if (survAnalysis.phone_detected) {
+              detectedEvent = 'PHONE_DETECTED';
+              penalty = getPenaltyForEvent(config, 'PHONE_DETECTED', 20);
+              severity = 'HIGH';
+            } else if (survAnalysis.book_detected) {
+              detectedEvent = 'BOOK_DETECTED';
+              penalty = getPenaltyForEvent(config, 'BOOK_DETECTED', 10);
+              severity = 'MEDIUM';
+            } else if (survAnalysis.is_immobile) {
+              detectedEvent = 'PROLONGED_IMMOBILITY';
+              penalty = getPenaltyForEvent(config, 'PROLONGED_IMMOBILITY', 15);
+              severity = 'HIGH';
             }
           }
         }
@@ -160,8 +581,9 @@ exports.inspectCameraFrame = async (req, res) => {
       }
     }
 
-    // Nếu phát hiện Giám thị đi ngang qua
+    // Nếu phát hiện Giám thị đi ngang qua (Staff Whitelist)
     if (detectedEvent === 'PROCTOR_INSPECTION') {
+      if (countersDirty) await examStudent.save();
       return res.json({
         success: true,
         detectedEvent: 'PROCTOR_INSPECTION',
@@ -176,15 +598,16 @@ exports.inspectCameraFrame = async (req, res) => {
 
     // Nếu có sự kiện vi phạm được phát hiện
     if (detectedEvent) {
-      // DEBOUNCE: Kiểm tra xem vi phạm cùng loại có xảy ra trong 30s qua không
-      const thirtySecondsAgo = new Date(Date.now() - 30 * 1000);
+      const wcCooldownSec = Math.max(5, Number(config.webcamViolationCooldownSec || 30));
+      const cooldownAgo = new Date(Date.now() - wcCooldownSec * 1000);
       const recentDup = await ExamViolation.findOne({
         examStudent: examStudent._id,
         type: detectedEvent,
-        createdAt: { $gte: thirtySecondsAgo }
+        createdAt: { $gte: cooldownAgo }
       });
 
       if (recentDup) {
+        if (countersDirty) await examStudent.save();
         return res.json({
           success: true,
           detectedEvent,
@@ -192,16 +615,26 @@ exports.inspectCameraFrame = async (req, res) => {
           severity,
           debounced: true,
           trustScore: examStudent.trustScore,
-          message: `Vi phạm ${detectedEvent} đã được ghi nhận trong 30 giây gần nhất (Debounced).`
+          message: `Vi phạm ${detectedEvent} đã được ghi nhận trong ${wcCooldownSec} giây gần nhất (Debounced).`
         });
       }
 
-      const newScore = Math.max(0, examStudent.trustScore - penalty);
+      const newScore = Math.max(0, (examStudent.trustScore ?? 100) - penalty);
       examStudent.trustScore = newScore;
+      const suspThresh = Number(config.suspiciousScoreThreshold || 50);
+      if (newScore <= 0 && config.autoSuspendOnZeroScore !== false) {
+        examStudent.status = 'SUSPENDED';
+      } else if (newScore < suspThresh && (examStudent.status === 'IN_EXAM' || examStudent.status === 'CHECKED_IN')) {
+        examStudent.status = 'SUSPICIOUS';
+      }
       await examStudent.save();
 
+      const savedSnapshotUrl = file
+        ? saveEvidenceImage(file.buffer, `cam_${examStudent.candidateCode || examStudent._id}`)
+        : '';
+
       const violation = await ExamViolation.create({
-        session: examStudent.session._id,
+        session: examStudent.session._id || examStudent.session,
         examStudent: examStudent._id,
         student: examStudent.student._id,
         type: detectedEvent,
@@ -209,12 +642,13 @@ exports.inspectCameraFrame = async (req, res) => {
         penalty,
         isProctorPresence: false,
         proctorName: '',
-        snapshotUrl: file ? `/uploads/${file.filename}` : '',
+        snapshotUrl: savedSnapshotUrl,
+        source: 'CANDIDATE_WEBCAM',
         metadata: aiMetadata,
         timestamp: new Date()
       });
 
-      // Bắn Socket.IO realtime cho Giám thị trong phòng thi
+      const sessionIdStr = examStudent.session._id || examStudent.session;
       const violationPayload = {
         violationId: violation._id,
         examStudentId: examStudent._id,
@@ -227,17 +661,28 @@ exports.inspectCameraFrame = async (req, res) => {
         severity,
         penalty,
         newTrustScore: newScore,
+        newStatus: examStudent.status,
+        contextHint: aiMetadata.contextHint || null,
         snapshotUrl: violation.snapshotUrl,
         createdAt: violation.createdAt
       };
 
-      socketService.emitViolation(examStudent.session._id, violationPayload);
-      socketService.emitStudentUpdate(examStudent.session._id, {
+      socketService.emitViolation(sessionIdStr, violationPayload);
+      socketService.emitStudentUpdate(sessionIdStr, {
         examStudentId: examStudent._id,
         candidateCode: examStudent.candidateCode,
         trustScore: newScore,
-        status: examStudent.status
+        status: examStudent.status,
+        biometricMonitorMode: monitorMode,
       });
+
+      if (examStudent.status === 'SUSPENDED') {
+        socketService.emitRoomBroadcast(sessionIdStr, 'proctor:suspended', {
+          examStudentId: examStudent._id,
+          studentId: examStudent.student._id,
+          reason: `Điểm uy tín giảm về 0 (${detectedEvent})`
+        });
+      }
 
       return res.json({
         success: true,
@@ -246,7 +691,27 @@ exports.inspectCameraFrame = async (req, res) => {
         penalty,
         isProctorPresence: false,
         trustScore: newScore,
+        status: examStudent.status,
+        contextHint: aiMetadata.contextHint || null,
         violationId: violation._id
+      });
+    }
+
+    if (countersDirty) {
+      await examStudent.save();
+    }
+
+    if (earlyWarning) {
+      return res.json({
+        success: true,
+        detectedEvent: earlyWarning.detectedEvent,
+        warningOnly: true,
+        retryAfterMs: Math.max(1500, Number(config.violationConfirmDelaySec || 4) * 1000),
+        severity: 'NONE',
+        penalty: 0,
+        trustScore: examStudent.trustScore,
+        status: examStudent.status,
+        message: earlyWarning.message,
       });
     }
 
@@ -255,7 +720,8 @@ exports.inspectCameraFrame = async (req, res) => {
       detectedEvent: 'NORMAL',
       severity: 'NONE',
       penalty: 0,
-      trustScore: examStudent.trustScore
+      trustScore: examStudent.trustScore,
+      status: examStudent.status,
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -272,8 +738,11 @@ exports.sendWarning = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
     }
 
-    // Trừ 5 điểm cảnh báo
-    examStudent.trustScore = Math.max(0, examStudent.trustScore - 5);
+    const effWarnCfg = await getGlobalProctorSettings(false);
+    const manualPenalty = getPenaltyForEvent(effWarnCfg, 'MANUAL_WARNING', 5);
+
+    // Trừ điểm cảnh báo theo cấu hình Admin
+    examStudent.trustScore = Math.max(0, examStudent.trustScore - manualPenalty);
     await examStudent.save();
 
     const violation = await ExamViolation.create({
@@ -282,7 +751,7 @@ exports.sendWarning = async (req, res) => {
       student: examStudent.student._id,
       type: 'MANUAL_WARNING',
       severity: 'MEDIUM',
-      penalty: 5,
+      penalty: manualPenalty,
       metadata: { proctorMessage: message || 'Yêu cầu tập trung làm bài, nhìn thẳng vào màn hình.' }
     });
 
@@ -292,7 +761,7 @@ exports.sendWarning = async (req, res) => {
     socketService.emitDirectWarning(examStudent.session, examStudent.student._id, {
       violationId: violation._id,
       message: warningText,
-      penalty: 5,
+      penalty: manualPenalty,
       newTrustScore: examStudent.trustScore,
       timestamp: new Date()
     });
@@ -318,7 +787,8 @@ exports.sendWarning = async (req, res) => {
 exports.setProctorOverride = async (req, res) => {
   try {
     const { sessionStudentId, durationMinutes } = req.body;
-    const minutes = durationMinutes || 2;
+    const globalCfg = await getGlobalProctorSettings(false);
+    const minutes = Number(durationMinutes) || Number(globalCfg.proctorOverrideMinutes || 2);
 
     const examStudent = await ExamStudent.findById(sessionStudentId);
     if (!examStudent) {
@@ -398,28 +868,52 @@ exports.dismissViolation = async (req, res) => {
     violation.dismissReason = reason || 'Giám thị xác nhận bắt nhầm / không gian lận';
     await violation.save();
 
-    // Khôi phục lại điểm uy tín đã bị trừ
-    if (violation.examStudent && violation.penalty > 0) {
-      violation.examStudent.trustScore = Math.min(100, violation.examStudent.trustScore + violation.penalty);
+    // Khôi phục lại điểm uy tín đã bị trừ và đồng bộ lại trạng thái làm bài (tự động mở khóa nếu bị AI trừ nhầm về 0)
+    let unlocked = false;
+    if (violation.examStudent) {
+      if (violation.penalty > 0) {
+        violation.examStudent.trustScore = Math.min(100, (violation.examStudent.trustScore ?? 0) + violation.penalty);
+      }
+      const effCfg = await getGlobalProctorSettings(false);
+      const suspThresh = Number(effCfg.suspiciousScoreThreshold || 50);
+      const notDisciplinedZero = violation.examStudent.disciplinePenalty !== 'SUSPENSION_0';
+      if (notDisciplinedZero && violation.examStudent.trustScore > 0) {
+        if (violation.examStudent.status === 'SUSPENDED' || violation.examStudent.status === 'SUSPICIOUS') {
+          const nextStatus = violation.examStudent.trustScore >= suspThresh ? 'IN_EXAM' : 'SUSPICIOUS';
+          if (violation.examStudent.status === 'SUSPENDED' && nextStatus !== 'SUSPENDED') {
+            unlocked = true;
+          }
+          violation.examStudent.status = nextStatus;
+        }
+      }
       await violation.examStudent.save();
 
       socketService.emitStudentUpdate(violation.session, {
         examStudentId: violation.examStudent._id,
         candidateCode: violation.examStudent.candidateCode,
-        trustScore: violation.examStudent.trustScore
+        trustScore: violation.examStudent.trustScore,
+        status: violation.examStudent.status,
+        unlocked,
       });
     }
 
     socketService.emitRoomBroadcast(violation.session, 'proctor:violation_dismissed', {
       violationId: violation._id,
       examStudentId: violation.examStudent?._id,
-      newTrustScore: violation.examStudent ? violation.examStudent.trustScore : 100
+      studentId: violation.student,
+      newTrustScore: violation.examStudent ? violation.examStudent.trustScore : 100,
+      newStatus: violation.examStudent ? violation.examStudent.status : 'IN_EXAM',
+      unlocked,
     });
 
     return res.json({
       success: true,
-      message: 'Đã hủy bỏ vi phạm và phục hồi điểm uy tín cho thí sinh.',
-      newTrustScore: violation.examStudent ? violation.examStudent.trustScore : 100
+      message: unlocked
+        ? 'Đã hủy vi phạm, phục hồi điểm uy tín và mở khóa lại bài thi cho thí sinh.'
+        : 'Đã hủy bỏ vi phạm và phục hồi điểm uy tín cho thí sinh.',
+      newTrustScore: violation.examStudent ? violation.examStudent.trustScore : 100,
+      newStatus: violation.examStudent ? violation.examStudent.status : 'IN_EXAM',
+      unlocked,
     });
   } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
@@ -462,7 +956,12 @@ exports.suspendCandidate = async (req, res) => {
 exports.logAntiCheatEvent = async (req, res) => {
   try {
     const { sessionStudentId, eventType, details } = req.body;
-    const result = await proctorService.logAntiCheatEvent({ sessionStudentId, eventType, details });
+    const result = await proctorService.logAntiCheatEvent({
+      sessionStudentId,
+      eventType,
+      details,
+      requestUser: req.user,
+    });
     return res.json(result);
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, message: error.message });
@@ -590,11 +1089,14 @@ exports.unlockLateStudent = async (req, res) => {
     const startTime = session.startTime ? new Date(session.startTime) : now;
     const lateMinutes = Math.max(0, Math.floor((now.getTime() - startTime.getTime()) / 60000));
 
-    // Kiểm tra điều kiện: Chậm ít nhất 15 phút (trừ khi forceUnlock)
-    if (lateMinutes < 15 && !forceUnlock) {
+    const effLateCfg = await resolveEffectiveSessionConfig(session);
+    const lateLimitMin = Math.max(1, Number(effLateCfg.lateLockMinutes || 15));
+
+    // Kiểm tra điều kiện: Chậm ít nhất lateLimitMin phút (trừ khi forceUnlock)
+    if (lateMinutes < lateLimitMin && !forceUnlock) {
       return res.status(400).json({
         success: false,
-        message: `Thí sinh mới đến muộn ${lateMinutes} phút (chưa đủ 15 phút). Theo quy chế, thí sinh dưới 15 phút vẫn được tự do đăng nhập và làm bài bình thường, không cần mở bàn đặc cách!`
+        message: `Thí sinh mới đến muộn ${lateMinutes} phút (chưa đủ ${lateLimitMin} phút). Theo quy chế, thí sinh dưới ${lateLimitMin} phút vẫn được tự do đăng nhập và làm bài bình thường, không cần mở bàn đặc cách!`
       });
     }
 
@@ -672,6 +1174,7 @@ exports.unlockLateStudent = async (req, res) => {
 exports.verifyCheckIn = async (req, res) => {
   try {
     const { sessionStudentId } = req.body;
+    const deviceSessionId = req.headers['x-device-session-id'] || req.body?.deviceSessionId || '';
     let imageBuffer = null;
 
     if (req.file && req.file.buffer) {
@@ -682,64 +1185,333 @@ exports.verifyCheckIn = async (req, res) => {
       imageBuffer = Buffer.from(b64, 'base64');
     }
 
-    const result = await proctorService.verifyCheckIn({ sessionStudentId, imageBuffer });
+    const result = await proctorService.verifyCheckIn({
+      sessionStudentId,
+      imageBuffer,
+      deviceSessionId,
+      requestUser: req.user,
+    });
     return res.json({ success: true, ...result });
   } catch (error) {
     return res.status(error.status || 500).json({
       success: false,
       verified: error.verified ?? false,
       similarity: error.similarity ?? 0,
+      code: error.code || null,
+      attempts: error.attempts ?? null,
+      maxAttempts: error.maxAttempts ?? 3,
+      isCheckInLocked: Boolean(error.isCheckInLocked),
+      kycRequired: Boolean(error.kycRequired),
+      requiresProctorTwinConfirm: Boolean(error.requiresProctorTwinConfirm),
       message: error.message
     });
   }
 };
 
-// 11. Nhận Webhook từ Flask Surveillance Microservice (Giám sát Tư thế & Bất động CCTV / Webcam)
+// 10B. Giám thị Force Check-in đặc cách (SESSION_ANCHOR_1_TO_1 / POSE_AND_BROWSER_ONLY / MANUAL_PROCTOR_ONLY)
+exports.forceCheckIn = async (req, res) => {
+  try {
+    const {
+      examStudentId,
+      sessionStudentId,
+      reason,
+      reasonCategory,
+      biometricMonitorMode,
+      snapshotBase64,
+    } = req.body || {};
+
+    const targetId = examStudentId || sessionStudentId;
+    if (!targetId) {
+      return res.status(400).json({ success: false, message: 'Thiếu examStudentId!' });
+    }
+
+    const result = await proctorService.forceCheckIn({
+      examStudentId: targetId,
+      proctorUserId: req.user?.id || req.user?._id || null,
+      reason,
+      reasonCategory,
+      biometricMonitorMode,
+      imageBuffer: req.file?.buffer || null,
+      snapshotBase64: snapshotBase64 || '',
+    });
+
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    return res.status(error.status || 500).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+// 11. Nhận Webhook từ Flask Surveillance Microservice (Giám sát Tư thế, Hành vi & Multi-Camera CCTV)
 exports.handleSurveillanceWebhook = async (req, res) => {
   try {
     const { entity_id, event_type, severity, penalty, source, metadata, timestamp } = req.body;
 
-    // Kiểm tra khóa bảo mật nội bộ
+    // Kiểm tra khóa bảo mật nội bộ (Fail-Closed: từ chối nếu thiếu header hoặc sai key)
     const internalKey = req.headers['x-internal-ai-key'];
-    const expectedKey = process.env.INTERNAL_AI_SECRET || 'FaceAI_Internal_Microservice_Secret_Key_999';
-    if (internalKey && internalKey !== expectedKey) {
-      return res.status(403).json({ success: false, message: 'Invalid internal AI key' });
+    const expectedKey = process.env.INTERNAL_AI_SECRET || 'ExamGuard_AI_Internal_Microservice_Secret_Key_999';
+    if (!internalKey || internalKey !== expectedKey) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Missing or invalid internal AI key' });
     }
 
     if (!entity_id || !event_type) {
       return res.status(400).json({ success: false, message: 'Missing entity_id or event_type' });
     }
 
-    // A. Nếu là vi phạm từ camera phòng thi (CCTV)
-    if (source === 'CCTV_SURVEILLANCE' || entity_id.startsWith('room_')) {
-      const roomId = entity_id.replace(/^room_/, '');
-      socketService.emitRoomBroadcast(roomId, 'proctor:cctv_alert', {
-        roomId,
-        eventType: event_type,
-        severity: severity || 'HIGH',
-        metadata: metadata || {},
-        timestamp: timestamp || new Date()
-      });
-      return res.json({ success: true, processed: 'CCTV_ALERT_BROADCASTED' });
+    const cleanMeta = metadata && typeof metadata === 'object' ? { ...metadata } : {};
+    let savedSnapshotUrl = cleanMeta.snapshotUrl || '';
+    if (!savedSnapshotUrl && cleanMeta.snapshot_base64) {
+      savedSnapshotUrl = saveEvidenceImage(
+        cleanMeta.snapshot_base64,
+        `cctv_${cleanMeta.camera_id || entity_id}`
+      );
+      delete cleanMeta.snapshot_base64;
     }
 
-    // B. Nếu là vi phạm từ máy thí sinh (Candidate)
+    // A. Nếu là vi phạm từ camera phòng thi (CCTV Multi-Cam)
+    if (source === 'CCTV_SURVEILLANCE' || entity_id.startsWith('room_') || entity_id.startsWith('cam_')) {
+      const roomIdentifier = String(cleanMeta.room_id || entity_id.replace(/^room_/, '')).trim();
+      const cameraId = cleanMeta.camera_id || '';
+      const cameraName = cleanMeta.camera_name || cameraId || 'CCTV Camera';
+      const seatKey = cleanMeta.seat_key || '';
+      const peopleCount = Number(cleanMeta.people_count || 0);
+      const detectedObjects = Array.isArray(cleanMeta.detected_objects) ? cleanMeta.detected_objects : [];
+
+      let roomDoc = null;
+      if (mongoose.Types.ObjectId.isValid(roomIdentifier)) {
+        roomDoc = await ExamRoom.findById(roomIdentifier).select('_id code name');
+      }
+      if (!roomDoc) {
+        roomDoc = await ExamRoom.findOne({ code: roomIdentifier.toUpperCase() }).select('_id code name');
+      }
+
+      let targetSessions = [];
+      if (roomDoc) {
+        targetSessions = await ExamSession.find({
+          room: roomDoc._id,
+          status: { $in: ['IN_PROGRESS', 'CHECKING_IN'] }
+        }).select('_id code room');
+
+        if (targetSessions.length === 0) {
+          const latestSession = await ExamSession.findOne({
+            room: roomDoc._id,
+            status: { $ne: 'CANCELLED' }
+          })
+            .sort({ createdAt: -1 })
+            .select('_id code room');
+          if (latestSession) targetSessions = [latestSession];
+        }
+      } else if (mongoose.Types.ObjectId.isValid(roomIdentifier)) {
+        const directSession = await ExamSession.findById(roomIdentifier).select('_id code room');
+        if (directSession) targetSessions = [directSession];
+      }
+
+      let mappedViolationsLogged = 0;
+
+      for (const sess of targetSessions) {
+        const sessionIdStr = sess._id.toString();
+
+        // Phát thông báo CCTV realtime vào đúng phòng Socket session_${sessionId}
+        socketService.emitRoomBroadcast(sessionIdStr, 'proctor:cctv_alert', {
+          roomId: roomDoc ? roomDoc.code : roomIdentifier,
+          cameraId,
+          cameraName,
+          seatKey,
+          eventType: event_type,
+          severity: severity || 'HIGH',
+          peopleCount,
+          detectedObjects,
+          snapshotUrl: savedSnapshotUrl,
+          metadata: cleanMeta,
+          timestamp: timestamp || new Date()
+        });
+
+        let mappedStudent = null;
+        if (seatKey && /^\d+-\d+$/.test(seatKey)) {
+          const [seatRow, seatCol] = seatKey.split('-').map(Number);
+          mappedStudent = await ExamStudent.findOne({
+            session: sess._id,
+            seatRow,
+            seatCol
+          }).populate('student');
+        }
+
+        if (mappedStudent && !(mappedStudent.proctorOverrideUntil && new Date(mappedStudent.proctorOverrideUntil) > new Date())) {
+          const effCfg = await resolveEffectiveSessionConfig(sess);
+          const cctvCooldownSec = Math.max(5, Number(effCfg.cctvViolationCooldownSec || 20));
+          // Chống trùng chéo nhiều camera trong cùng phòng theo cctvViolationCooldownSec
+          const cooldownAgo = new Date(Date.now() - cctvCooldownSec * 1000);
+          const recentDup = await ExamViolation.findOne({
+            examStudent: mappedStudent._id,
+            type: event_type,
+            createdAt: { $gte: cooldownAgo }
+          });
+
+          if (!recentDup) {
+            const noPenaltyTypes = new Set(['POSTURE_HAND_RAISE', 'POSTURE_COLLAPSE']);
+            const appliedPenalty = noPenaltyTypes.has(event_type)
+              ? 0
+              : getPenaltyForEvent(effCfg, event_type, Number(penalty) || 0);
+            const newScore = Math.max(0, (mappedStudent.trustScore ?? 100) - appliedPenalty);
+            mappedStudent.trustScore = newScore;
+            const suspThresh = Number(effCfg.suspiciousScoreThreshold || 50);
+            if (newScore <= 0 && effCfg.autoSuspendOnZeroScore !== false) {
+              mappedStudent.status = 'SUSPENDED';
+            } else if (newScore < suspThresh && ['IN_EXAM', 'CHECKED_IN'].includes(mappedStudent.status)) {
+              mappedStudent.status = 'SUSPICIOUS';
+            }
+            await mappedStudent.save();
+
+            const violation = await ExamViolation.create({
+              session: sess._id,
+              examStudent: mappedStudent._id,
+              student: mappedStudent.student?._id,
+              type: event_type,
+              severity: severity || 'MEDIUM',
+              penalty: appliedPenalty,
+              isProctorPresence: false,
+              proctorName: '',
+              snapshotUrl: savedSnapshotUrl,
+              cameraId,
+              source: 'CCTV_SURVEILLANCE',
+              metadata: cleanMeta,
+              timestamp: new Date()
+            });
+            mappedViolationsLogged += 1;
+
+            const violationPayload = {
+              violationId: violation._id,
+              examStudentId: mappedStudent._id,
+              studentId: mappedStudent.student?._id,
+              candidateCode: mappedStudent.candidateCode,
+              studentName: mappedStudent.student?.fullName || mappedStudent.student?.name || 'Thí sinh',
+              seatRow: mappedStudent.seatRow,
+              seatCol: mappedStudent.seatCol,
+              type: event_type,
+              severity: severity || 'MEDIUM',
+              penalty: appliedPenalty,
+              newTrustScore: newScore,
+              newStatus: mappedStudent.status,
+              snapshotUrl: savedSnapshotUrl,
+              cameraId,
+              createdAt: violation.createdAt
+            };
+
+            socketService.emitViolation(sessionIdStr, violationPayload);
+            socketService.emitStudentUpdate(sessionIdStr, {
+              examStudentId: mappedStudent._id,
+              candidateCode: mappedStudent.candidateCode,
+              trustScore: newScore,
+              status: mappedStudent.status
+            });
+            if (mappedStudent.status === 'SUSPENDED') {
+              socketService.emitRoomBroadcast(sessionIdStr, 'proctor:suspended', {
+                examStudentId: mappedStudent._id,
+                studentId: mappedStudent.student?._id,
+                reason: `Điểm uy tín giảm về 0 (${event_type})`
+              });
+            }
+            socketService.emitRoomBroadcast(sessionIdStr, 'proctor:posture_alert', {
+              examStudentId: mappedStudent._id.toString(),
+              candidateCode: mappedStudent.candidateCode,
+              seatRow: mappedStudent.seatRow,
+              seatCol: mappedStudent.seatCol,
+              postureEvent: event_type,
+              severity: severity || 'MEDIUM',
+              penalty: appliedPenalty,
+              newTrustScore: newScore,
+              cameraId,
+              timestamp: new Date()
+            });
+          }
+        }
+
+        // Luôn lưu telemetry vào ai_pose_surveillance_logs
+        try {
+          await AiPoseSurveillanceLog.create({
+            sessionId: sess._id,
+            examStudentId: mappedStudent?._id,
+            roomId: roomDoc ? roomDoc._id.toString() : roomIdentifier,
+            cameraId,
+            seatKey,
+            source: 'CCTV_SURVEILLANCE',
+            postureState: normalizePostureState(event_type),
+            isImmobile: event_type === 'PROLONGED_IMMOBILITY',
+            immobileDurationSec: cleanMeta.immobile_duration || 0,
+            motionEnergy: cleanMeta.motion_energy || 0,
+            confidence: cleanMeta.confidence || 0,
+            peopleCount,
+            detectedObjects,
+            snapshotUrl: savedSnapshotUrl,
+            angles: {
+              torsoTilt: cleanMeta.angles?.torso_tilt,
+              hipAngle: cleanMeta.angles?.hip_angle,
+              kneeAngle: cleanMeta.angles?.knee_angle
+            },
+            engine: cleanMeta.engine || 'YOLO11_ONNX_CPU',
+            inferenceMs: cleanMeta.inference_ms
+          });
+        } catch (logErr) {
+          console.warn('Lỗi ghi AiPoseSurveillanceLog (CCTV):', logErr.message);
+        }
+      }
+
+      return res.json({
+        success: true,
+        processed: 'CCTV_ALERT_BROADCASTED',
+        sessionsNotified: targetSessions.length,
+        mappedViolationsLogged
+      });
+    }
+
+    // B. Nếu là vi phạm từ máy thí sinh (Candidate Webcam)
+    if (!mongoose.Types.ObjectId.isValid(entity_id)) {
+      return res.status(400).json({ success: false, message: 'entity_id không hợp lệ' });
+    }
     const examStudent = await ExamStudent.findById(entity_id).populate('session').populate('student');
     if (!examStudent) {
       return res.status(404).json({ success: false, message: 'Thí sinh không tồn tại' });
     }
 
-    // Kiểm tra Proctor Override: Nếu Giám thị đang đứng tại bàn -> Miễn trừ
     if (examStudent.proctorOverrideUntil && new Date(examStudent.proctorOverrideUntil) > new Date()) {
       return res.json({ success: true, message: 'Proctor Override đang hoạt động, bỏ qua vi phạm.' });
     }
 
-    const appliedPenalty = penalty || 0;
-    const newScore = Math.max(0, examStudent.trustScore - appliedPenalty);
+    if (['SUBMITTED', 'COMPLETED', 'SUSPENDED', 'ABSENT'].includes(examStudent.status)) {
+      return res.json({ success: true, skipped: true, message: 'Thí sinh đã kết thúc hoặc bị đình chỉ.' });
+    }
+
+    const effCfg = await resolveEffectiveSessionConfig(examStudent.session);
+    const branchCooldownSec = Math.max(5, Math.min(30, Number(effCfg.webcamViolationCooldownSec || 15)));
+
+    // Chống trùng lập sự kiện (ngăn phạt kép giữa API đồng bộ và Webhook)
+    const cooldownAgo = new Date(Date.now() - branchCooldownSec * 1000);
+    const recentDup = await ExamViolation.findOne({
+      examStudent: examStudent._id,
+      type: event_type,
+      createdAt: { $gte: cooldownAgo }
+    });
+    if (recentDup) {
+      return res.json({
+        success: true,
+        debounced: true,
+        message: `Sự kiện ${event_type} đã được ghi nhận trong ${branchCooldownSec}s gần nhất.`
+      });
+    }
+
+    const appliedPenalty = getPenaltyForEvent(effCfg, event_type, Number(penalty) || 0);
+    const newScore = Math.max(0, (examStudent.trustScore ?? 100) - appliedPenalty);
     examStudent.trustScore = newScore;
+    const suspThresh = Number(effCfg.suspiciousScoreThreshold || 50);
+    if (newScore <= 0 && effCfg.autoSuspendOnZeroScore !== false) {
+      examStudent.status = 'SUSPENDED';
+    } else if (newScore < suspThresh && ['IN_EXAM', 'CHECKED_IN'].includes(examStudent.status)) {
+      examStudent.status = 'SUSPICIOUS';
+    }
     await examStudent.save();
 
-    // Tạo bản ghi vi phạm trong MongoDB
     const violation = await ExamViolation.create({
       session: examStudent.session._id,
       examStudent: examStudent._id,
@@ -749,29 +1521,32 @@ exports.handleSurveillanceWebhook = async (req, res) => {
       penalty: appliedPenalty,
       isProctorPresence: false,
       proctorName: '',
-      snapshotUrl: metadata?.snapshotUrl || '',
-      metadata: metadata || {},
+      snapshotUrl: savedSnapshotUrl,
+      source: source || 'CANDIDATE_WEBCAM',
+      metadata: cleanMeta,
       timestamp: new Date()
     });
 
-    // Lưu trữ telemetry động học chuyên sâu vào collection ai_pose_surveillance_logs
     try {
       await AiPoseSurveillanceLog.create({
         sessionId: examStudent.session._id,
         examStudentId: examStudent._id,
         roomId: examStudent.session?.room?.toString() || 'ONLINE_ROOM',
-        source: source || 'CANDIDATE_WEBCAM',
-        postureState: event_type.replace(/^POSTURE_/, ''),
+        source: source === 'CCTV_SURVEILLANCE' ? 'CCTV_SURVEILLANCE' : 'CANDIDATE_WEBCAM',
+        postureState: normalizePostureState(event_type),
         isImmobile: event_type === 'PROLONGED_IMMOBILITY',
-        immobileDurationSec: metadata?.immobile_duration || 0,
-        motionEnergy: metadata?.motion_energy || 0,
-        confidence: metadata?.confidence || 0,
+        immobileDurationSec: cleanMeta.immobile_duration || 0,
+        motionEnergy: cleanMeta.motion_energy || 0,
+        confidence: cleanMeta.confidence || 0,
+        peopleCount: cleanMeta.people_count || 1,
+        detectedObjects: cleanMeta.detected_objects || [],
+        snapshotUrl: savedSnapshotUrl,
         angles: {
-          torsoTilt: metadata?.angles?.torso_tilt,
-          hipAngle: metadata?.angles?.hip_angle,
-          kneeAngle: metadata?.angles?.knee_angle
+          torsoTilt: cleanMeta.angles?.torso_tilt,
+          hipAngle: cleanMeta.angles?.hip_angle,
+          kneeAngle: cleanMeta.angles?.knee_angle
         },
-        engine: metadata?.engine || 'HYBRID_ENGINE'
+        engine: cleanMeta.engine || 'YOLO11_ONNX_CPU'
       });
     } catch (logErr) {
       console.warn('Lỗi ghi AiPoseSurveillanceLog:', logErr.message);
@@ -821,6 +1596,430 @@ exports.handleSurveillanceWebhook = async (req, res) => {
     });
   } catch (error) {
     console.error('Lỗi handleSurveillanceWebhook:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 12. Kiểm tra kết nối Camera thật (RTSP / HTTP / USB Webcam / Video) qua Flask
+exports.testCctvConnection = async (req, res) => {
+  try {
+    const { streamUrl } = req.body;
+    if (!streamUrl) {
+      return res.status(400).json({ success: false, message: 'Vui lòng cung cấp địa chỉ streamUrl!' });
+    }
+    const result = await surveillanceService.testConnection(streamUrl);
+    return res.json(result);
+  } catch (error) {
+    return res.status(error.status || 502).json({
+      success: false,
+      message: error.message || 'Không thể kết nối tới camera'
+    });
+  }
+};
+
+// 13. Quét Camera ONVIF trên mạng LAN
+exports.discoverCctvOnvif = async (req, res) => {
+  try {
+    const result = await surveillanceService.discoverOnvif();
+    return res.json(result);
+  } catch (error) {
+    return res.status(502).json({ success: false, message: error.message, cameras: [] });
+  }
+};
+
+// 14. Lấy trạng thái các luồng Camera CCTV đang chạy
+exports.getCctvStatus = async (req, res) => {
+  try {
+    const { roomId } = req.query;
+    const data = await surveillanceService.listStreams(roomId);
+    const streams = (data.streams || []).map((cam) => ({
+      ...cam,
+      stream_url: maskStreamUrl(cam.stream_url)
+    }));
+    return res.json({ success: true, total_active_cameras: streams.length, streams });
+  } catch (error) {
+    return res.json({
+      success: false,
+      total_active_cameras: 0,
+      streams: [],
+      error: error.message
+    });
+  }
+};
+
+// 15. Bật toàn bộ Camera đã cấu hình của 1 phòng thi
+exports.startRoomCctv = async (req, res) => {
+  try {
+    const { roomId } = req.params;
+    let room = null;
+    if (mongoose.Types.ObjectId.isValid(roomId)) {
+      room = await ExamRoom.findById(roomId);
+    }
+    if (!room) {
+      room = await ExamRoom.findOne({ code: String(roomId).toUpperCase() });
+    }
+    if (!room) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy phòng thi!' });
+    }
+
+    let cameras = Array.isArray(room.cameras) ? room.cameras.filter((c) => c.isActive !== false && c.streamUrl) : [];
+    if (cameras.length === 0 && room.rtspCameraUrl) {
+      cameras = [
+        {
+          cameraId: `${room.code}_CAM1`,
+          name: `Camera ${room.code}`,
+          position: 'CENTER_CEILING',
+          streamUrl: room.rtspCameraUrl,
+          targetFps: 3,
+          seatRois: Array.isArray(room.polygonRoi) ? room.polygonRoi : []
+        }
+      ];
+    }
+
+    if (cameras.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Phòng thi chưa có camera nào được cấu hình URL!'
+      });
+    }
+
+    const globalCfg = await getGlobalProctorSettings(false);
+    const defaultTargetFps = Number(globalCfg.cctvAiTargetFps || 3);
+
+    const started = [];
+    const errors = [];
+    for (const cam of cameras) {
+      try {
+        const resp = await surveillanceService.registerCamera({
+          cameraId: cam.cameraId,
+          roomId: room._id.toString(),
+          cameraName: cam.name || cam.cameraId,
+          position: cam.position || 'CENTER_CEILING',
+          streamUrl: cam.streamUrl,
+          targetFps: Number(cam.targetFps) || defaultTargetFps,
+          seatRois: cam.seatRois || []
+        });
+        if (resp?.camera) {
+          started.push({ ...resp.camera, stream_url: maskStreamUrl(resp.camera.stream_url) });
+        }
+      } catch (e) {
+        errors.push({ cameraId: cam.cameraId, error: e.message });
+      }
+    }
+
+    return res.json({
+      success: started.length > 0,
+      message: `Đã kích hoạt ${started.length}/${cameras.length} camera cho phòng ${room.code}`,
+      cameras: started,
+      errors
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 16. Dừng toàn bộ Camera của 1 phòng thi
+exports.stopRoomCctv = async (req, res) => {
+  try {
+    const { roomId } = req.params;
+    const result = await surveillanceService.stopRoomCameras(roomId);
+    return res.json(result);
+  } catch (error) {
+    return res.status(502).json({ success: false, message: error.message });
+  }
+};
+
+// 17. Bật 1 Camera cụ thể (hỗ trợ cả Quick Test Camera mà chưa cần lưu trước vào phòng)
+exports.startSingleCamera = async (req, res) => {
+  try {
+    const { cameraId, roomId, cameraName, position, streamUrl, targetFps, seatRois } = req.body;
+    if (!roomId || !streamUrl) {
+      return res.status(400).json({ success: false, message: 'Yêu cầu cung cấp roomId và streamUrl!' });
+    }
+    const globalCfg = await getGlobalProctorSettings(false);
+    const cid = cameraId || `${roomId}_CAM_${Date.now()}`;
+    const result = await surveillanceService.registerCamera({
+      cameraId: cid,
+      roomId: String(roomId),
+      cameraName: cameraName || cid,
+      position: position || 'CENTER_CEILING',
+      streamUrl,
+      targetFps: Number(targetFps) || Number(globalCfg.cctvAiTargetFps) || 3,
+      seatRois: Array.isArray(seatRois) ? seatRois : []
+    });
+    if (result?.camera) {
+      result.camera.stream_url = maskStreamUrl(result.camera.stream_url);
+    }
+    return res.json(result);
+  } catch (error) {
+    return res.status(error.status || 502).json({ success: false, message: error.message });
+  }
+};
+
+// 18. Dừng 1 Camera cụ thể
+exports.stopSingleCamera = async (req, res) => {
+  try {
+    const { cameraId } = req.body;
+    if (!cameraId) {
+      return res.status(400).json({ success: false, message: 'Thiếu cameraId!' });
+    }
+    const result = await surveillanceService.stopCamera(cameraId);
+    return res.json(result);
+  } catch (error) {
+    return res.status(error.status || 502).json({ success: false, message: error.message });
+  }
+};
+
+// 19. Proxy luồng video MJPEG trực tiếp về trình duyệt Giám thị (kèm hủy kết nối sạch khi đóng)
+exports.streamCctvProxy = (req, res) => {
+  const { cameraId } = req.params;
+  const overlay = req.query.overlay !== '0';
+  surveillanceService.proxyMjpegStream(cameraId, overlay, req, res);
+};
+
+// 20. Proxy ảnh Snapshot JPEG từ Camera CCTV
+exports.snapshotCctvProxy = async (req, res) => {
+  try {
+    const { cameraId } = req.params;
+    const overlay = req.query.overlay !== '0';
+    const buf = await surveillanceService.getSnapshotBuffer(cameraId, overlay);
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(buf);
+  } catch (error) {
+    return res.status(502).json({ success: false, message: error.message });
+  }
+};
+
+// 21. Lưu ảnh bằng chứng thủ công từ màn hình Giám thị (Webcam thí sinh hoặc CCTV)
+exports.saveManualSnapshot = async (req, res) => {
+  try {
+    const { sessionStudentId, imageBase64, cameraId, note } = req.body;
+    if (!imageBase64) {
+      return res.status(400).json({ success: false, message: 'Chưa có dữ liệu ảnh để chụp bằng chứng!' });
+    }
+    const snapshotUrl = saveEvidenceImage(imageBase64, `manual_${cameraId || sessionStudentId || 'snap'}`);
+    if (!snapshotUrl) {
+      return res.status(400).json({ success: false, message: 'Dữ liệu ảnh không hợp lệ!' });
+    }
+
+    if (sessionStudentId && mongoose.Types.ObjectId.isValid(sessionStudentId)) {
+      const examStudent = await ExamStudent.findById(sessionStudentId).populate('student');
+      if (examStudent) {
+        const violation = await ExamViolation.create({
+          session: examStudent.session,
+          examStudent: examStudent._id,
+          student: examStudent.student?._id,
+          type: 'PROCTOR_INSPECTION',
+          severity: 'NONE',
+          penalty: 0,
+          isProctorPresence: true,
+          proctorName: req.user?.fullName || 'Cán bộ coi thi',
+          snapshotUrl,
+          cameraId: cameraId || 'WEBCAM',
+          source: 'MANUAL_SNAPSHOT',
+          metadata: { note: note || 'Giám thị chụp ảnh lưu trữ bằng chứng trực tiếp' },
+          timestamp: new Date()
+        });
+        return res.json({
+          success: true,
+          snapshotUrl,
+          violationId: violation._id,
+          message: 'Đã chụp và lưu ảnh bằng chứng thành công!'
+        });
+      }
+    }
+
+    return res.json({
+      success: true,
+      snapshotUrl,
+      message: 'Đã lưu ảnh chụp bằng chứng thành công!'
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 22. Kiểm tra sức khỏe cụm dịch vụ AI (FastAPI + Flask Surveillance + Node Core)
+exports.getSystemHealth = async (req, res) => {
+  try {
+    const [faceHealth, survMetrics] = await Promise.all([
+      faceAiService.checkHealth(),
+      surveillanceService.getMetrics()
+    ]);
+
+    return res.json({
+      success: true,
+      services: {
+        core: {
+          healthy: true,
+          port: Number(process.env.PORT) || 3011,
+          mongodbReady: mongoose.connection.readyState === 1
+        },
+        faceAi: {
+          healthy: Boolean(faceHealth?.healthy),
+          port: 8000,
+          details: faceHealth
+        },
+        surveillance: {
+          healthy: Boolean(survMetrics?.healthy),
+          port: 5000,
+          engine: survMetrics?.engine || 'OFFLINE',
+          poseReady: Boolean(survMetrics?.pose_ready),
+          detectReady: Boolean(survMetrics?.detect_ready),
+          cpuThreads: survMetrics?.cpu_threads || 0,
+          activeCctvStreams: survMetrics?.active_cctv_streams || 0,
+          totalPeopleDetected: survMetrics?.total_people_detected || 0,
+          error: survMetrics?.error || null
+        }
+      },
+      checkedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 23. Cấu hình AI & Giám sát Toàn cục (Admin Panel + Public Read cho client làm bài)
+exports.getPublicProctorConfig = async (req, res) => {
+  try {
+    const config = await getGlobalProctorSettings(false);
+    return res.json({
+      success: true,
+      config: {
+        enableFaceCheckIn: config.enableFaceCheckIn,
+        enableContinuousFaceVerify: config.enableContinuousFaceVerify,
+        enableHeadPoseTracking: config.enableHeadPoseTracking,
+        enableFaceOcclusionCheck: config.enableFaceOcclusionCheck,
+        enableEyeGazeTracking: config.enableEyeGazeTracking,
+        enableLivenessCheck: config.enableLivenessCheck,
+        livenessMode: config.livenessMode,
+        enableYoloForWebcam: config.enableYoloForWebcam,
+        enableCctvSurveillance: config.enableCctvSurveillance,
+        enableStaffWhitelist: config.enableStaffWhitelist,
+        enableMultipleFacesFilter: config.enableMultipleFacesFilter,
+        enableAntiCheatBrowser: config.enableAntiCheatBrowser,
+        allowInternalCopyPaste: config.allowInternalCopyPaste,
+        enableWindowBlurCheck: config.enableWindowBlurCheck,
+        windowBlurGraceSeconds: config.windowBlurGraceSeconds,
+        kioskFullscreenLock: config.kioskFullscreenLock,
+        enableEarlyEntryLimit: config.enableEarlyEntryLimit,
+        earlyCheckInMinutes: config.earlyCheckInMinutes,
+        enableLateLock15m: config.enableLateLock15m,
+        webcamInspectIntervalSec: config.webcamInspectIntervalSec,
+        webcamCaptureFps: config.webcamCaptureFps,
+        proctorLiveFeedFps: config.proctorLiveFeedFps,
+        cctvAiTargetFps: config.cctvAiTargetFps,
+        cctvPreviewFps: config.cctvPreviewFps,
+        initialScanDelaySec: config.initialScanDelaySec,
+        violationConfirmDelaySec: config.violationConfirmDelaySec,
+        kycHoldFrames: config.kycHoldFrames,
+        kycWarmupSeconds: config.kycWarmupSeconds,
+        kycRequireStraightAngle: config.kycRequireStraightAngle,
+        kycMinRequiredAngles: config.kycMinRequiredAngles,
+        kycStrictQualityCheck: config.kycStrictQualityCheck,
+        kycRejectOcclusion: config.kycRejectOcclusion,
+        kycCheckCrossAngleConsistency: config.kycCheckCrossAngleConsistency,
+        kycPreventDuplicateFace: config.kycPreventDuplicateFace,
+        minFaceSizePx: config.minFaceSizePx,
+        minBlurScore: config.minBlurScore,
+        minBrightness: config.minBrightness,
+        maxBrightness: config.maxBrightness,
+        maxLightingAsymmetry: config.maxLightingAsymmetry,
+        lateLockMinutes: config.lateLockMinutes,
+        proctorOverrideMinutes: config.proctorOverrideMinutes,
+        maxCheckInAttempts: config.maxCheckInAttempts,
+        consecutiveNoFaceLimit: config.consecutiveNoFaceLimit,
+        consecutiveImpersonationLimit: config.consecutiveImpersonationLimit,
+        consecutivePoseLimit: config.consecutivePoseLimit,
+        consecutiveGazeLimit: config.consecutiveGazeLimit,
+        consecutiveOccludedLimit: config.consecutiveOccludedLimit,
+        consecutiveSpoofLimit: config.consecutiveSpoofLimit,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.getAdminProctorConfig = async (req, res) => {
+  try {
+    const config = await getGlobalProctorSettings(true);
+    return res.json({
+      success: true,
+      config,
+      defaults: DEFAULT_PROCTOR_SETTINGS,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.updateAdminProctorConfig = async (req, res) => {
+  try {
+    const current = await getGlobalProctorSettings(true);
+    const nextConfig = sanitizeProctorSettingsPayload(req.body || {}, current);
+
+    const savedDoc = await ProctorSetting.findOneAndUpdate(
+      { key: 'GLOBAL_PROCTOR_CONFIG' },
+      {
+        $set: {
+          ...nextConfig,
+          updatedBy: req.user?._id || null,
+        },
+      },
+      { upsert: true, new: true }
+    ).lean();
+
+    invalidateProctorSettingsCache();
+    const resolved = sanitizeProctorSettingsPayload(savedDoc, DEFAULT_PROCTOR_SETTINGS);
+
+    // Đồng bộ nóng sang cả Python Face AI (8000) và Flask Surveillance (5000)
+    const [aiSyncRes, survSyncRes] = await Promise.allSettled([
+      faceAiService.syncRuntimeConfig(resolved),
+      surveillanceService.syncRuntimeConfig(resolved),
+    ]);
+
+    return res.json({
+      success: true,
+      message: 'Đã lưu cấu hình thông số AI & Giám sát phòng thi!',
+      config: resolved,
+      aiSync: aiSyncRes.status === 'fulfilled' ? aiSyncRes.value : { success: false },
+      survSync: survSyncRes.status === 'fulfilled' ? survSyncRes.value : { success: false },
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.resetAdminProctorConfig = async (req, res) => {
+  try {
+    const savedDoc = await ProctorSetting.findOneAndUpdate(
+      { key: 'GLOBAL_PROCTOR_CONFIG' },
+      {
+        $set: {
+          ...DEFAULT_PROCTOR_SETTINGS,
+          updatedBy: req.user?._id || null,
+        },
+      },
+      { upsert: true, new: true }
+    ).lean();
+
+    invalidateProctorSettingsCache();
+    const resolved = sanitizeProctorSettingsPayload(savedDoc, DEFAULT_PROCTOR_SETTINGS);
+    const [aiSyncRes, survSyncRes] = await Promise.allSettled([
+      faceAiService.syncRuntimeConfig(resolved),
+      surveillanceService.syncRuntimeConfig(resolved),
+    ]);
+
+    return res.json({
+      success: true,
+      message: 'Đã khôi phục thông số AI & Giám sát về mặc định!',
+      config: resolved,
+      aiSync: aiSyncRes.status === 'fulfilled' ? aiSyncRes.value : { success: false },
+      survSync: survSyncRes.status === 'fulfilled' ? survSyncRes.value : { success: false },
+    });
+  } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 };

@@ -2,14 +2,16 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
-  Newspaper, Pin, Heart, MessageSquare, Send, Plus, Search, Filter,
-  Share2, Shield, Building2, Users, User, Check, X, Paperclip,
-  Megaphone, Award, FileText, Calendar, Sparkles, AlertCircle,
-  ChevronDown, ChevronUp, Eye, ExternalLink, GraduationCap, Clock
+  Newspaper, Pin, Heart, MessageSquare, Send, Plus, Search,
+  Shield, Building2, Users, User, X, Paperclip,
+  Megaphone, Award, FileText, Calendar,
+  ChevronDown, ChevronUp, Eye, ExternalLink
 } from 'lucide-react';
 import { apiClient } from '../api/apiClient';
 import { useAuth } from '../context/AuthContext';
 import { toast } from 'react-hot-toast';
+import { AceternityPageBanner } from '../components/ui/aceternity-examguard';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 const CATEGORY_MAP: Record<string, { label: string; icon: any; color: string; badge: string }> = {
   announcement: { label: 'Thông báo khảo thí & Lịch thi', icon: Megaphone, color: 'text-amber-500 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60', badge: 'bg-amber-500' },
@@ -19,14 +21,6 @@ const CATEGORY_MAP: Record<string, { label: string; icon: any; color: string; ba
   general: { label: 'Tin tức chung', icon: Newspaper, color: 'text-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800/60', badge: 'bg-indigo-500' }
 };
 
-const DEPARTMENTS = [
-  { id: 'examination', label: 'Phòng Khảo thí' },
-  { id: 'academic', label: 'Phòng Đào tạo' },
-  { id: 'it', label: 'Ban Công nghệ & AI' },
-  { id: 'faculty', label: 'Khoa chuyên môn' },
-  { id: 'general', label: 'Toàn hệ thống' }
-];
-
 export default function Newsfeed() {
   const navigate = useNavigate();
   const { user, can, hasRole } = useAuth();
@@ -34,8 +28,6 @@ export default function Newsfeed() {
   const isManager = hasRole('admin') || hasRole('superadmin') || hasRole('academic') || hasRole('teacher');
 
   const [posts, setPosts] = useState<any[]>([]);
-  const [roles, setRoles] = useState<any[]>([]);
-  const [usersList, setUsersList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeCategory, setActiveCategory] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -46,6 +38,8 @@ export default function Newsfeed() {
   // Create Modal State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+  const [deletingPost, setDeletingPost] = useState(false);
   const [newPost, setNewPost] = useState({
     title: '',
     content: '',
@@ -67,20 +61,12 @@ export default function Newsfeed() {
   const fetchData = useCallback(async () => {
     try {
       setLoading(true);
-      const [resPosts, resRoles, resUsers] = await Promise.all([
-        apiClient.get(`/posts?category=${activeCategory}&search=${searchTerm}`).catch(() => ({ data: { success: true, data: [] } })),
-        apiClient.get('/roles').catch(() => ({ data: { data: [] } })),
-        apiClient.get('/users').catch(() => ({ data: { data: [] } }))
-      ]);
+      const resPosts = await apiClient
+        .get(`/posts?category=${activeCategory}&search=${searchTerm}`)
+        .catch(() => ({ data: { success: true, data: [] } }));
 
       if (resPosts.data?.success && Array.isArray(resPosts.data.data)) {
         setPosts(resPosts.data.data);
-      }
-      if (resRoles.data?.data) {
-        setRoles(resRoles.data.data);
-      }
-      if (resUsers.data?.data) {
-        setUsersList(resUsers.data.data);
       }
     } catch (_) {
       setPosts([]);
@@ -92,6 +78,17 @@ export default function Newsfeed() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  useEffect(() => {
+    if (!isCreateModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsCreateModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isCreateModalOpen]);
 
   const handleCreatePost = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -183,17 +180,21 @@ export default function Newsfeed() {
     }
   };
 
-  const handleDeletePost = async (postId: string) => {
-    if (!window.confirm("Xác nhận xóa thông báo này?")) return;
+  const handleConfirmDeletePost = async () => {
+    if (!deleteTargetId) return;
     try {
-      const res = await apiClient.delete(`/posts/${postId}`);
+      setDeletingPost(true);
+      const res = await apiClient.delete(`/posts/${deleteTargetId}`);
       if (res.data.success) {
         toast.success("Đã xóa thông báo");
-        if (expandedPostId === postId) setExpandedPostId(null);
+        if (expandedPostId === deleteTargetId) setExpandedPostId(null);
+        setDeleteTargetId(null);
         fetchData();
       }
     } catch (err) {
       toast.error("Không thể xóa thông báo");
+    } finally {
+      setDeletingPost(false);
     }
   };
 
@@ -208,8 +209,8 @@ export default function Newsfeed() {
   const applyTemplate = (type: 'schedule' | 'grade' | 'policy') => {
     if (type === 'schedule') {
       setNewPost({
-        title: '[KHẢO THÍ] Lịch Thi Học Kỳ 1 & Kế Hoạch Vận Hành Buồng Thi 3D Biometric AI',
-        content: `Hội đồng Khảo thí thông báo chính thức Thời khóa biểu thi Kết thúc Học phần KHKT Học kỳ 1. Tất cả thí sinh và cán bộ coi thi bắt buộc tuân thủ quy trình kiểm định sinh trắc học Face ID trước giờ mở phòng 15 phút.\n\n📌 Yêu cầu trọng tâm:\n1. Thí sinh mang thẻ sinh viên hoặc CCCD gắn chip để đối soát tại cửa buồng thi.\n2. Kiểm tra tài khoản ExamGuard AI trên Cổng sinh viên, kiểm tra trạng thái KYC đã hoàn tất hay chưa.\n3. Đúng giờ G, hệ thống sẽ mở cổng làm bài và kích hoạt giám thị AI đa góc.`,
+        title: '[Khảo thí] Lịch thi học kỳ 1 và hướng dẫn vào phòng thi',
+        content: `Hội đồng Khảo thí thông báo lịch thi Kết thúc Học phần Học kỳ 1. Thí sinh và cán bộ coi thi thực hiện xác thực khuôn mặt trước giờ mở phòng 15 phút.\n\nYêu cầu:\n1. Mang thẻ sinh viên hoặc CCCD để đối soát tại phòng thi.\n2. Kiểm tra trạng thái xác thực khuôn mặt trên trang cá nhân.\n3. Đúng giờ phát đề, hệ thống tự động mở bài làm và bật giám sát.`,
         category: 'announcement',
         isPinned: true,
         targetType: 'all',
@@ -218,13 +219,13 @@ export default function Newsfeed() {
         targetUsers: [],
         attachmentUrl: '',
         actionLink: '/exam-sessions',
-        actionText: 'Xem Lịch Thi & Sơ Đồ Phòng Máy [Gantt]',
+        actionText: 'Xem lịch thi & sơ đồ phòng',
         examSessionCode: 'CA-20261025-P302-300'
       });
     } else if (type === 'grade') {
       setNewPost({
-        title: '[CÔNG BỐ ĐIỂM] Bảng Điểm Thi & Đáp Án Học Phần Kỹ Thuật Lập Trình (KTLT)',
-        content: `Bộ môn Kỹ thuật Lập trình đã hoàn tất công tác chấm trắc nghiệm tự động và rọc phách điểm thi thực hành ca thi kết thúc học phần.\n\n📊 Thống kê sơ bộ ca thi:\n• Điểm trung bình: 7.85 / 10.00\n• Tỷ lệ đạt (>= 5.0): 94.2%\n• Điểm cao nhất: 10.00 (Thí sinh Nguyễn Công Tùng & Lục Văn Sơn)\n• Uy tín AI trung bình: 98/100 (Không phát hiện gian lận nghiêm trọng)\n\nSinh viên vui lòng bấm nút "Tra Cứu Bảng Điểm & Đáp Án Chi Tiết" bên dưới để đối chiếu bài làm, thang điểm chi tiết. Hạn chót gửi đơn phúc khảo trực tuyến: 17/11/2026.`,
+        title: '[Công bố điểm] Kết quả thi học phần Kỹ thuật lập trình',
+        content: `Bộ môn Kỹ thuật Lập trình đã hoàn tất chấm bài và rọc phách điểm thi.\n\nThống kê ca thi:\n• Điểm trung bình: 7.85 / 10.00\n• Tỷ lệ đạt (>= 5.0): 94.2%\n• Điểm cao nhất: 10.00\n\nSinh viên bấm nút bên dưới để xem bảng điểm và đáp án chi tiết. Hạn gửi đơn phúc khảo: 17/11/2026.`,
         category: 'recognition',
         isPinned: true,
         targetType: 'all',
@@ -233,13 +234,13 @@ export default function Newsfeed() {
         targetUsers: [],
         attachmentUrl: '',
         actionLink: '/exam/result?view=student',
-        actionText: 'Tra Cứu Bảng Điểm & Đáp Án Chi Tiết',
+        actionText: 'Xem bảng điểm & đáp án',
         examSessionCode: 'CA-20261025-P302-300'
       });
     } else if (type === 'policy') {
       setNewPost({
-        title: '[QUY CHẾ] Quy Định Phòng Thi Chuẩn Zero-Trust & Chế Tài Xử Lý Gian Lận AI',
-        content: `Ban Giám thị Khảo thí ban hành Quyết định số 482/QĐ-KT về việc áp dụng Giám thị Đa tầng AI (Edge CCTV + Face Verification 5 góc):\n\n🚫 Các hành vi vi phạm sẽ bị hệ thống tự động ghi biên bản điện tử và trừ điểm uy tín (Trust Score):\n1. Quay đầu góc nghiêng quá 35 độ kéo dài trên 5 giây.\n2. Xuất hiện khuôn mặt thứ hai hoặc vắng mặt khỏi vùng quét camera.\n3. Chuyển tab trình duyệt hoặc kết nối màn hình phụ / USB không hợp lệ.\n4. Sử dụng tai nghe bluetooth hoặc thiết bị ngoại vi trái phép.`,
+        title: '[Quy chế] Quy định phòng thi và xử lý vi phạm',
+        content: `Ban Giám thị Khảo thí ban hành quy định giám sát phòng thi trực tuyến:\n\nCác hành vi sau sẽ bị hệ thống ghi nhận và trừ điểm uy tín:\n1. Quay đầu khỏi màn hình quá 5 giây.\n2. Có người thứ hai xuất hiện hoặc rời khỏi chỗ ngồi.\n3. Chuyển thẻ trình duyệt, cắm màn hình phụ hoặc USB trái phép.\n4. Dùng tai nghe hoặc thiết bị ngoại vi không hợp lệ.`,
         category: 'policy',
         isPinned: false,
         targetType: 'all',
@@ -248,7 +249,7 @@ export default function Newsfeed() {
         targetUsers: [],
         attachmentUrl: '',
         actionLink: '/student',
-        actionText: 'Xem Quy Chế Phòng Thi SEB',
+        actionText: 'Xem quy chế phòng thi',
         examSessionCode: ''
       });
     }
@@ -266,7 +267,7 @@ export default function Newsfeed() {
 
   const itemVariants = {
     hidden: { opacity: 0, y: 16 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] } }
+    show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] as const } }
   };
 
   return (
@@ -274,54 +275,42 @@ export default function Newsfeed() {
       variants={containerVariants}
       initial="hidden"
       animate="show"
-      className="space-y-6 max-w-5xl mx-auto pb-16 font-sans select-none"
+      className="space-y-6 max-w-5xl mx-auto pb-16 font-sans"
     >
       {/* ─── 1. BENTO HERO HEADER STAGE ─── */}
-      <motion.div
-        variants={itemVariants}
-        className="eg-hero-card p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6"
-      >
-        <div className="space-y-2 max-w-2xl">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full eg-glass-pill shadow-xs">
-            <Sparkles className="w-3.5 h-3.5 text-[var(--color-azure)]" />
-            <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-[var(--color-azure)]">
-              Truyền Thông & Quy Chế Khảo Thí
-            </span>
-          </div>
-          <h1 className="text-2xl sm:text-4xl font-black text-slate-900 dark:text-white tracking-tight">
-            Bản Tin & <span className="eg-text-gradient">Quy Chế Thi Cử</span>
-          </h1>
-          <p className="text-slate-600 dark:text-slate-300 text-xs sm:text-sm font-medium leading-relaxed">
-            Cập nhật thông báo khảo thí, thời khóa biểu thi chính thức và các quy định kỷ luật phòng thi công nghệ cao ExamGuard AI.
-          </p>
-        </div>
-
-        {canCreatePost && (
-          <button
-            onClick={() => setIsCreateModalOpen(true)}
-            className="eg-btn-gradient px-5 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md shrink-0 text-white rounded-xl"
-          >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            <span>Đăng thông báo mới</span>
-          </button>
-        )}
-      </motion.div>
+      <AceternityPageBanner
+        title="Bản tin"
+        description="Thông báo lịch thi, quy chế và hướng dẫn phòng thi."
+        icon={<Newspaper className="w-3.5 h-3.5 text-[var(--color-azure)]" />}
+        actions={
+          canCreatePost ? (
+            <button
+              type="button"
+              onClick={() => setIsCreateModalOpen(true)}
+              className="eg-btn-gradient px-5 py-2.5 flex items-center gap-2 text-xs font-bold cursor-pointer active:scale-95 shadow-md text-white rounded-xl"
+            >
+              <Plus className="w-4 h-4 stroke-[3]" />
+              <span>Đăng thông báo mới</span>
+            </button>
+          ) : undefined
+        }
+      />
 
       {/* ─── 2. PINNED ANNOUNCEMENT BANNER ─── */}
       {pinnedPosts.length > 0 && (
         <motion.div variants={itemVariants} className="space-y-3">
           <div className="flex items-center gap-2 text-xs font-black text-[var(--color-azure)] uppercase tracking-widest px-1">
-            <Pin className="w-4 h-4 fill-[var(--color-azure)] text-[var(--color-azure)]" /> Thông báo Ghim Nổi Bật ({pinnedPosts.length})
+            <Pin className="w-4 h-4 fill-[var(--color-azure)] text-[var(--color-azure)]" /> Thông báo Ghim Nổi Bật (<span className="tabular-nums">{pinnedPosts.length}</span>)
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {pinnedPosts.map(post => (
-              <div key={post._id} className="eg-cyber-card p-6 border-[var(--color-electric)]/40 flex flex-col justify-between">
+              <div key={post._id} className="relative eg-cyber-card p-6 border-[var(--color-electric)]/40 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-3">
-                    <span className="eg-glass-pill text-[10px] font-black uppercase px-3 py-1 rounded-full tracking-wider flex items-center gap-1 text-[var(--color-azure)]">
+                    <span className="eg-glass-pill text-[11px] font-black uppercase px-3 py-1 rounded-full tracking-wider flex items-center gap-1 text-[var(--color-azure)]">
                       <Pin className="w-3 h-3 fill-[var(--color-azure)]" /> TIN NỔI BẬT
                     </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400 font-bold font-mono">
+                    <span className="text-xs text-slate-500 dark:text-slate-400 font-bold font-mono tabular-nums">
                       {new Date(post.createdAt).toLocaleDateString('vi-VN')}
                     </span>
                   </div>
@@ -332,6 +321,7 @@ export default function Newsfeed() {
                 {post.actionLink && (
                   <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-white/10">
                     <button
+                      type="button"
                       onClick={() => navigate(post.actionLink)}
                       className="w-full eg-btn-gradient py-2 px-3 rounded-xl text-xs font-black text-white flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
                     >
@@ -349,6 +339,7 @@ export default function Newsfeed() {
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{post.author?.fullName || 'Hội đồng Khảo thí'}</span>
                   </div>
                   <button
+                    type="button"
                     onClick={() => {
                       setExpandedPostId(post._id);
                       setTimeout(() => {
@@ -371,18 +362,22 @@ export default function Newsfeed() {
       <motion.div variants={itemVariants} className="eg-cyber-card p-4 flex flex-col md:flex-row items-center justify-between gap-4">
         <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto pb-1 md:pb-0">
           <button
+            type="button"
+            aria-pressed={activeCategory === 'all'}
             onClick={() => setActiveCategory('all')}
             className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
               activeCategory === 'all' ? 'eg-glass-pill shadow-xs text-[var(--color-azure)]' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            Tất cả bài viết ({posts.length})
+            Tất cả bài viết (<span className="tabular-nums">{posts.length}</span>)
           </button>
           {Object.entries(CATEGORY_MAP).map(([key, item]) => {
             const Icon = item.icon;
             return (
               <button
                 key={key}
+                type="button"
+                aria-pressed={activeCategory === key}
                 onClick={() => setActiveCategory(key)}
                 className={`px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
                   activeCategory === key ? 'eg-glass-pill shadow-xs text-[var(--color-azure)]' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -399,6 +394,7 @@ export default function Newsfeed() {
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none" />
           <input
             type="text"
+            aria-label="Tìm kiếm thông báo"
             placeholder="Tìm kiếm thông báo, điểm thi..."
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
@@ -421,6 +417,7 @@ export default function Newsfeed() {
           </p>
           {canCreatePost && (
             <button
+              type="button"
               onClick={() => setIsCreateModalOpen(true)}
               className="eg-btn-gradient px-4 py-2 rounded-xl text-xs font-black text-white inline-flex items-center gap-1.5 shadow-md active:scale-95 cursor-pointer mt-2"
             >
@@ -458,12 +455,12 @@ export default function Newsfeed() {
                         <h4 className="font-black text-slate-900 dark:text-white text-sm leading-tight">
                           {post.author?.fullName || 'Hội đồng Khảo thí'}
                         </h4>
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase border ${cat.color} flex items-center gap-1`}>
+                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase border ${cat.color} flex items-center gap-1`}>
                           <CategoryIcon className="w-3 h-3" />
                           {cat.label}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-400 dark:text-slate-400 font-medium mt-0.5">
+                      <p className="text-[11px] text-slate-400 dark:text-slate-400 font-medium mt-0.5 tabular-nums">
                         {post.author?.email || 'khao-thi@examguard.edu.vn'} · {new Date(post.createdAt).toLocaleString('vi-VN')}
                       </p>
                     </div>
@@ -471,7 +468,7 @@ export default function Newsfeed() {
 
                   <div className="flex items-center gap-2">
                     {/* Target Audience Badge */}
-                    <span className="hidden sm:flex text-[10px] font-black text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-white/5 px-3 py-1 rounded-full border border-slate-200 dark:border-white/10 items-center gap-1">
+                    <span className="hidden sm:flex text-[11px] font-black text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-white/5 px-3 py-1 rounded-full border border-slate-200 dark:border-white/10 items-center gap-1">
                       {post.targetType === 'all' && <><Users className="w-3 h-3 text-emerald-500" /> Toàn trường</>}
                       {post.targetType === 'department' && <><Building2 className="w-3 h-3 text-indigo-500" /> Khoa CNTT</>}
                       {post.targetType === 'roles' && <><Shield className="w-3 h-3 text-amber-500" /> Theo vai trò</>}
@@ -481,6 +478,9 @@ export default function Newsfeed() {
                     {/* Pin/Unpin Button for Manager */}
                     {isManager && (
                       <button
+                        type="button"
+                        aria-label={post.isPinned ? 'Bỏ ghim bài viết' : 'Ghim bài viết'}
+                        aria-pressed={Boolean(post.isPinned)}
                         onClick={() => handleTogglePin(post._id, Boolean(post.isPinned))}
                         className={`p-2 rounded-xl border transition-all cursor-pointer ${
                           post.isPinned
@@ -496,7 +496,9 @@ export default function Newsfeed() {
                     {/* Delete button */}
                     {(isAuthor || hasRole('admin') || hasRole('superadmin')) && (
                       <button
-                        onClick={() => handleDeletePost(post._id)}
+                        type="button"
+                        aria-label="Xóa bài viết"
+                        onClick={() => setDeleteTargetId(post._id)}
                         className="text-slate-400 hover:text-rose-500 p-2 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-all cursor-pointer"
                         title="Xóa bài"
                       >
@@ -508,15 +510,19 @@ export default function Newsfeed() {
 
                 {/* POST CONTENT BODY (COLLAPSED PREVIEW VS EXPANDED) */}
                 <div className="px-6 pb-4 space-y-3">
-                  <h3
-                    onClick={() => toggleExpandPost(post._id)}
-                    className="text-lg font-black text-slate-900 dark:text-white leading-snug cursor-pointer hover:text-[var(--color-azure)] transition-colors"
-                  >
-                    {post.title}
+                  <h3 className="text-lg font-black text-slate-900 dark:text-white leading-snug">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleExpandPost(post._id)}
+                      className="text-left hover:text-[var(--color-azure)] transition-colors cursor-pointer"
+                    >
+                      {post.title}
+                    </button>
                   </h3>
 
                   {isExpanded ? (
-                    <div className="space-y-4 animate-in fade-in duration-300">
+                    <div className="space-y-4">
                       <div className="text-slate-700 dark:text-slate-200 text-sm leading-relaxed whitespace-pre-line font-medium bg-slate-50 dark:bg-white/[0.03] p-4 rounded-2xl border border-slate-200/60 dark:border-white/10">
                         {post.content}
                       </div>
@@ -539,19 +545,21 @@ export default function Newsfeed() {
                       )}
                     </div>
                   ) : (
-                    <div
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
                       onClick={() => toggleExpandPost(post._id)}
-                      className="text-slate-600 dark:text-slate-300 text-xs leading-relaxed font-medium line-clamp-2 cursor-pointer hover:text-slate-900 dark:hover:text-white"
+                      className="w-full text-left text-slate-600 dark:text-slate-300 text-xs leading-relaxed font-medium line-clamp-2 cursor-pointer hover:text-slate-900 dark:hover:text-white"
                     >
                       {post.content}
-                    </div>
+                    </button>
                   )}
 
                   {/* DIRECT ACTION CTA BUTTON FOR EXAM SESSIONS / GRADE LOOKUP */}
                   {post.actionLink && (
                     <div className="mt-3 p-3.5 rounded-2xl bg-gradient-to-r from-slate-100/90 to-slate-50/90 dark:from-white/[0.04] dark:to-white/[0.01] border border-slate-200 dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
-                        <Sparkles className="w-4 h-4 text-[var(--color-azure)] shrink-0" />
+                        <Megaphone className="w-4 h-4 text-[var(--color-azure)] shrink-0" />
                         <div>
                           <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
                             Hành động trực tiếp: {post.actionText || 'Tra cứu ngay'}
@@ -565,6 +573,7 @@ export default function Newsfeed() {
                       </div>
 
                       <button
+                        type="button"
                         onClick={() => navigate(post.actionLink)}
                         className="eg-btn-gradient px-4 py-2 rounded-xl text-xs font-black text-white flex items-center justify-center gap-2 shadow-md hover:scale-[1.02] active:scale-95 transition-all cursor-pointer shrink-0"
                       >
@@ -579,6 +588,8 @@ export default function Newsfeed() {
                 <div className="px-6 py-3 bg-slate-50/80 dark:bg-white/[0.02] border-t border-slate-200/60 dark:border-white/10 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <button
+                      type="button"
+                      aria-pressed={isLiked}
                       onClick={() => handleToggleLike(post._id)}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
                         isLiked
@@ -587,20 +598,24 @@ export default function Newsfeed() {
                       }`}
                     >
                       <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-rose-500 text-rose-500' : ''}`} />
-                      <span>{post.likes?.length || 0} Yêu thích</span>
+                      <span className="tabular-nums">{post.likes?.length || 0} Yêu thích</span>
                     </button>
 
                     <button
+                      type="button"
+                      aria-expanded={isExpanded}
                       onClick={() => toggleExpandPost(post._id)}
                       className="flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-black hover:bg-slate-100 dark:hover:bg-white/10 transition-all cursor-pointer"
                     >
                       <MessageSquare className="w-3.5 h-3.5 text-[var(--color-azure)]" />
-                      <span>{commentsList.length} Bình luận</span>
+                      <span className="tabular-nums">{commentsList.length} Bình luận</span>
                     </button>
                   </div>
 
                   {/* BUTTON XEM THÊM (READ MORE / COLLAPSE) */}
                   <button
+                    type="button"
+                    aria-expanded={isExpanded}
                     onClick={() => toggleExpandPost(post._id)}
                     className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 shadow-sm cursor-pointer ${
                       isExpanded
@@ -618,9 +633,9 @@ export default function Newsfeed() {
 
                 {/* COMMENTS THREAD (ONLY RENDERED WHEN EXPANDED) */}
                 {isExpanded && (
-                  <div className="bg-slate-50/80 dark:bg-white/[0.02] p-6 border-t border-slate-200 dark:border-white/10 space-y-4 animate-in fade-in duration-300">
+                  <div className="bg-slate-50/80 dark:bg-white/[0.02] p-6 border-t border-slate-200 dark:border-white/10 space-y-4">
                     <h4 className="text-xs font-black text-slate-600 dark:text-slate-300 uppercase tracking-widest flex items-center gap-2">
-                      <MessageSquare className="w-4 h-4 text-[var(--color-azure)]" /> Ý kiến trao đổi & giải đáp ({commentsList.length})
+                      <MessageSquare className="w-4 h-4 text-[var(--color-azure)]" /> Ý kiến trao đổi & giải đáp (<span className="tabular-nums">{commentsList.length}</span>)
                     </h4>
 
                     {/* Add Comment */}
@@ -631,13 +646,16 @@ export default function Newsfeed() {
                       <div className="flex-1 flex gap-2">
                         <input
                           type="text"
+                          aria-label="Viết thắc mắc hoặc phản hồi của bạn"
                           placeholder="Viết thắc mắc hoặc phản hồi của bạn..."
                           value={commentInputs[post._id] || ''}
                           onChange={e => setCommentInputs({ ...commentInputs, [post._id]: e.target.value })}
                           onKeyDown={e => { if (e.key === 'Enter') handleAddComment(post._id); }}
-                          className="flex-1 bg-white dark:bg-[#141527] border border-slate-200 dark:border-white/10 rounded-2xl px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-[var(--color-electric)] shadow-xs"
+                          className="flex-1 bg-white dark:bg-[var(--color-paper-2)] border border-slate-200 dark:border-white/10 rounded-2xl px-4 py-2.5 text-xs font-medium text-slate-900 dark:text-white placeholder-slate-400 outline-none focus:border-[var(--color-electric)] shadow-xs"
                         />
                         <button
+                          type="button"
+                          aria-label="Gửi bình luận"
                           onClick={() => handleAddComment(post._id)}
                           className="eg-btn-gradient text-white p-2.5 rounded-2xl transition-all shadow-md shrink-0 cursor-pointer"
                         >
@@ -649,14 +667,14 @@ export default function Newsfeed() {
                     {/* Comments Thread */}
                     <div className="space-y-3">
                       {commentsList.map((c: any, idx: number) => (
-                        <div key={idx} className="flex gap-3 bg-white dark:bg-[#141527] p-3.5 rounded-2xl border border-slate-200/80 dark:border-white/10 shadow-xs">
+                        <div key={idx} className="flex gap-3 bg-white dark:bg-[var(--color-paper-2)] p-3.5 rounded-2xl border border-slate-200/80 dark:border-white/10 shadow-xs">
                           <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-white/10 text-indigo-700 dark:text-indigo-300 font-bold flex items-center justify-center text-xs shrink-0">
                             {c.user?.fullName?.charAt(0) || 'U'}
                           </div>
                           <div className="flex-1">
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-xs text-slate-900 dark:text-white">{c.user?.fullName || 'Thành viên'}</span>
-                              <span className="text-[10px] text-slate-400 font-medium">{new Date(c.createdAt).toLocaleString('vi-VN')}</span>
+                              <span className="text-[11px] text-slate-400 font-medium tabular-nums">{new Date(c.createdAt).toLocaleString('vi-VN')}</span>
                             </div>
                             <p className="text-xs text-slate-700 dark:text-slate-300 mt-1 font-medium leading-relaxed">{c.content}</p>
                           </div>
@@ -676,11 +694,16 @@ export default function Newsfeed() {
 
       {/* ─── 5. CREATE POST MODAL (FOR LECTURER / ADMIN) ─── */}
       {isCreateModalOpen && (
-        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-[#0B0C1E] rounded-3xl shadow-2xl border border-slate-200 dark:border-white/10 max-w-2xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto animate-in zoom-in-95 duration-200">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="newsfeed-create-modal-title"
+          className="fixed inset-0 bg-slate-950/70 backdrop-blur-md z-50 flex items-center justify-center p-4"
+        >
+          <div className="bg-white dark:bg-[var(--color-paper)] rounded-2xl shadow-2xl border border-slate-200 dark:border-white/10 max-w-2xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-4">
               <div>
-                <h3 className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <h3 id="newsfeed-create-modal-title" className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
                   <Megaphone className="w-5 h-5 text-[var(--color-azure)]" /> Đăng Thông Báo Khảo Thí & Học Vụ
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -688,6 +711,8 @@ export default function Newsfeed() {
                 </p>
               </div>
               <button
+                type="button"
+                aria-label="Đóng hộp thoại đăng thông báo"
                 onClick={() => setIsCreateModalOpen(false)}
                 className="p-2 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl text-slate-500 dark:text-slate-400 cursor-pointer"
               >
@@ -697,9 +722,9 @@ export default function Newsfeed() {
 
             {/* QUICK TEMPLATE SELECTION FOR LECTURERS & ADMIN */}
             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-2">
-              <label className="text-xs font-black uppercase text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-[var(--color-azure)]" /> Chọn nhanh biểu mẫu thông báo:
-              </label>
+              <span className="text-xs font-black uppercase text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                <FileText className="w-3.5 h-3.5 text-[var(--color-azure)]" /> Chọn nhanh biểu mẫu thông báo:
+              </span>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
                   type="button"
@@ -707,7 +732,7 @@ export default function Newsfeed() {
                   className="p-2.5 rounded-xl text-left border border-amber-300 dark:border-amber-700/50 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-bold transition-all cursor-pointer flex items-center gap-2"
                 >
                   <Calendar className="w-4 h-4 shrink-0 text-amber-500" />
-                  <span>📢 Lịch Thi Học Kỳ</span>
+                  <span>Lịch Thi Học Kỳ</span>
                 </button>
                 <button
                   type="button"
@@ -715,7 +740,7 @@ export default function Newsfeed() {
                   className="p-2.5 rounded-xl text-left border border-rose-300 dark:border-rose-700/50 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-bold transition-all cursor-pointer flex items-center gap-2"
                 >
                   <Award className="w-4 h-4 shrink-0 text-rose-500" />
-                  <span>🎓 Công Bố Bảng Điểm</span>
+                  <span>Công Bố Bảng Điểm</span>
                 </button>
                 <button
                   type="button"
@@ -723,43 +748,46 @@ export default function Newsfeed() {
                   className="p-2.5 rounded-xl text-left border border-emerald-300 dark:border-emerald-700/50 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-bold transition-all cursor-pointer flex items-center gap-2"
                 >
                   <FileText className="w-4 h-4 shrink-0 text-emerald-500" />
-                  <span>📄 Quy Chế Phòng Thi</span>
+                  <span>Quy Chế Phòng Thi</span>
                 </button>
               </div>
             </div>
 
             <form onSubmit={handleCreatePost} className="space-y-4">
               <div>
-                <label className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">
+                <label htmlFor="post-title" className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">
                   Tiêu đề thông báo *
                 </label>
                 <input
+                  id="post-title"
                   required
                   type="text"
                   placeholder="Ví dụ: [KHẢO THÍ] Lịch Thi KTHP Kỹ thuật lập trình Học kỳ 1..."
                   value={newPost.title}
                   onChange={e => setNewPost({ ...newPost, title: e.target.value })}
-                  className="w-full bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-2xl px-4 py-3 text-xs sm:text-sm font-bold text-slate-900 dark:text-white outline-none focus:border-[var(--color-electric)]"
+                  className="w-full bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-2xl px-4 py-3 text-base sm:text-sm font-bold text-slate-900 dark:text-white outline-none focus:border-[var(--color-electric)]"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">Chuyên mục</label>
+                  <label htmlFor="post-category" className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">Chuyên mục</label>
                   <select
+                    id="post-category"
                     value={newPost.category}
                     onChange={e => setNewPost({ ...newPost, category: e.target.value })}
-                    className="w-full bg-slate-50 dark:bg-[#141527] border border-slate-200 dark:border-white/10 rounded-2xl px-4 py-3 text-xs font-bold text-slate-900 dark:text-white outline-none"
+                    className="w-full bg-slate-50 dark:bg-[var(--color-paper-2)] border border-slate-200 dark:border-white/10 rounded-2xl px-4 py-3 text-xs font-bold text-slate-900 dark:text-white outline-none"
                   >
                     {Object.entries(CATEGORY_MAP).map(([k, v]) => (
-                      <option key={k} value={k} className="dark:bg-[#141527]">{v.label}</option>
+                      <option key={k} value={k} className="dark:bg-[var(--color-paper-2)]">{v.label}</option>
                     ))}
                   </select>
                 </div>
 
                 <div className="flex items-center pt-6">
-                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                  <label htmlFor="post-pinned" className="flex items-center gap-2.5 cursor-pointer">
                     <input
+                      id="post-pinned"
                       type="checkbox"
                       checked={newPost.isPinned}
                       onChange={e => setNewPost({ ...newPost, isPinned: e.target.checked })}
@@ -774,13 +802,14 @@ export default function Newsfeed() {
 
               {/* ACTION LINK / EXAM SESSION INTEGRATION */}
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-3">
-                <label className="block text-xs font-black text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
-                  <ExternalLink className="w-4 h-4 text-[var(--color-azure)]" /> Nút Điều Hướng Trực Tiếp (Action CTA)
-                </label>
+                <span className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+                  <ExternalLink className="w-4 h-4 text-[var(--color-azure)]" /> Nút điều hướng
+                </span>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block mb-1">Đường dẫn liên kết:</span>
+                    <label htmlFor="post-action-link" className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block mb-1">Đường dẫn liên kết:</label>
                     <input
+                      id="post-action-link"
                       type="text"
                       placeholder="/exam-sessions hoặc /exam/result"
                       value={newPost.actionLink}
@@ -789,8 +818,9 @@ export default function Newsfeed() {
                     />
                   </div>
                   <div>
-                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block mb-1">Tên nút bấm:</span>
+                    <label htmlFor="post-action-text" className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block mb-1">Tên nút bấm:</label>
                     <input
+                      id="post-action-text"
                       type="text"
                       placeholder="Xem Lịch Thi / Tra Cứu Điểm"
                       value={newPost.actionText}
@@ -799,8 +829,9 @@ export default function Newsfeed() {
                     />
                   </div>
                   <div>
-                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block mb-1">Mã ca thi (nếu có):</span>
+                    <label htmlFor="post-session-code" className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block mb-1">Mã ca thi (nếu có):</label>
                     <input
+                      id="post-session-code"
                       type="text"
                       placeholder="CA-20261025-P302-300"
                       value={newPost.examSessionCode}
@@ -812,8 +843,9 @@ export default function Newsfeed() {
               </div>
 
               <div>
-                <label className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">Nội dung chi tiết *</label>
+                <label htmlFor="post-content" className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">Nội dung chi tiết *</label>
                 <textarea
+                  id="post-content"
                   required
                   rows={5}
                   placeholder="Nhập nội dung thông báo, thời gian, phòng thi hoặc hướng dẫn làm bài..."
@@ -824,8 +856,9 @@ export default function Newsfeed() {
               </div>
 
               <div>
-                <label className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">Link tài liệu đính kèm (nếu có)</label>
+                <label htmlFor="post-attachment-url" className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">Link tài liệu đính kèm (nếu có)</label>
                 <input
+                  id="post-attachment-url"
                   type="url"
                   placeholder="https://drive.google.com/file/d/..."
                   value={newPost.attachmentUrl}
@@ -854,6 +887,17 @@ export default function Newsfeed() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteTargetId)}
+        onClose={() => setDeleteTargetId(null)}
+        onConfirm={handleConfirmDeletePost}
+        title="Xóa thông báo"
+        description="Bạn có chắc chắn muốn xóa thông báo này khỏi bảng tin khảo thí? Hành động không thể hoàn tác."
+        confirmLabel="Xóa thông báo"
+        variant="danger"
+        loading={deletingPost}
+      />
     </motion.div>
   );
 }

@@ -5,35 +5,30 @@ import {
   ShieldCheck,
   CheckCircle2,
   XCircle,
-  HelpCircle,
   ArrowLeft,
   Calendar,
-  Clock,
   Send,
   Lock,
-  Sparkles,
   Lightbulb,
   FileText,
-  AlertCircle,
   Check,
   X,
   UserSquare2,
   GraduationCap,
   Award,
   Search,
-  ExternalLink,
   RotateCcw,
   Eye,
   SlidersHorizontal,
   ChevronRight,
-  BookOpen,
-  CheckCheck,
-  AlertTriangle
+  BookOpen
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
-import confetti from 'canvas-confetti';
 import { apiClient } from '../../api/apiClient';
+import { Tabs as AceternityTabs } from '@/components/ui/tabs';
 import { useAuth } from '../../context/AuthContext';
+import { Modal } from '../../components/Modal';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface QuestionFeedback {
   stt: number;
@@ -156,18 +151,31 @@ export default function ExamResult() {
 
   // ViewMode: 'lecturer' (Giảng viên / Ban Khảo thí) hoặc 'student' (Sinh viên)
   const [viewMode, setViewMode] = useState<'lecturer' | 'student'>(() => {
+    if (isStudentRole) return 'student';
     const qView = searchParams.get('view');
     if (qView === 'student') return 'student';
     if (qView === 'lecturer') return 'lecturer';
-    return isStudentRole ? 'student' : 'lecturer';
+    return 'lecturer';
   });
+
+  useEffect(() => {
+    if (isStudentRole && viewMode !== 'student') {
+      setViewMode('student');
+      setSearchParams(prev => {
+        const next = new URLSearchParams(prev);
+        next.set('view', 'student');
+        return next;
+      });
+    }
+  }, [isStudentRole, viewMode]);
 
   // Đồng bộ URL query param khi đổi viewMode
   const handleSwitchView = (mode: 'lecturer' | 'student') => {
-    setViewMode(mode);
+    const safeMode = isStudentRole ? 'student' : mode;
+    setViewMode(safeMode);
     setSearchParams(prev => {
       const next = new URLSearchParams(prev);
-      next.set('view', mode);
+      next.set('view', safeMode);
       return next;
     });
   };
@@ -193,6 +201,7 @@ export default function ExamResult() {
   const [lecturerSubTab, setLecturerSubTab] = useState<'GRADEBOOK' | 'ANSWER_KEY'>('GRADEBOOK');
   const [studentSearchTerm, setStudentSearchTerm] = useState('');
   const [isPublishing, setIsPublishing] = useState(false);
+  const [showPublishConfirm, setShowPublishConfirm] = useState(false);
 
   // ──────────────────────────────────────────────────────────
   // STATE HIGHLIGHT & DANH MỤC BẢNG ĐIỂM
@@ -227,7 +236,7 @@ export default function ExamResult() {
           row.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
       }, 100);
-      toast.success(`🎯 Đã định vị thí sinh: ${match.studentName} (${match.candidateCode})`);
+      toast.success(`Đã định vị thí sinh: ${match.studentName} (${match.candidateCode})`);
     } else {
       toast.error(`Không tìm thấy thí sinh nào khớp với "${term}"`);
     }
@@ -263,7 +272,7 @@ export default function ExamResult() {
           row.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
       }, 100);
-      toast.success(`🎯 Đã định vị thí sinh: ${match.studentName} - Hạng #${match.rank} (${match.score}đ)`);
+      toast.success(`Đã định vị thí sinh: ${match.studentName} - Hạng #${match.rank} (${match.score}đ)`);
     } else {
       toast.error(`Không tìm thấy thí sinh nào khớp với "${term}"`);
     }
@@ -428,15 +437,15 @@ export default function ExamResult() {
     };
   }, [studentAllExams]);
 
-  // Hành động Giảng viên: Công bố điểm cho Sinh viên
-  const handlePublishGrades = async () => {
+  // Hành động Giảng viên: Mở hộp thoại xác nhận Công bố / Niêm phong điểm cho Sinh viên
+  const handlePublishGrades = () => {
+    if (!workspaceData?.session?.id) return;
+    setShowPublishConfirm(true);
+  };
+
+  const executePublishGrades = async () => {
     if (!workspaceData?.session?.id) return;
     const isCurrentlyPublished = workspaceData.session.gradingStatus === 'PUBLISHED';
-    const confirmMsg = isCurrentlyPublished
-      ? 'Bạn có chắc chắn muốn TẠM ẨN kết quả để rà soát lại? Sinh viên sẽ tạm thời không xem được đáp án.'
-      : 'BẠN CÓ CHẮC CHẮN MUỐN CÔNG BỐ KẾT QUẢ? Toàn bộ thí sinh trong ca thi sẽ ngay lập tức được tra cứu điểm và xem đối chiếu đáp án chi tiết.';
-
-    if (!window.confirm(confirmMsg)) return;
 
     try {
       setIsPublishing(true);
@@ -444,8 +453,8 @@ export default function ExamResult() {
         appealDays: 7
       });
       if (res.data && res.data.success) {
+        setShowPublishConfirm(false);
         if (!isCurrentlyPublished) {
-          confetti({ particleCount: 90, spread: 60 });
           toast.success(`Đã công bố điểm & lời giải đáp án cho ${res.data.studentCount || 'toàn bộ'} thí sinh!`);
         } else {
           toast.success('Đã cập nhật trạng thái niêm phong rà soát');
@@ -470,18 +479,35 @@ export default function ExamResult() {
     });
     fetchStudentResult(st.examStudentId || st.id);
     handleSwitchView('student');
-    toast(`Đang xem trước bài thi của thí sinh ${candidateName}`, { icon: '🔍' });
+    toast(`Đang xem trước bài thi của thí sinh ${candidateName}`);
   };
 
-  // Hành động Sinh viên: Nộp đơn phúc khảo
-  const handleSendAppeal = () => {
+  // Hành động Sinh viên: Sao chép mẫu đơn phúc khảo để gửi Phòng Khảo thí / Giảng viên
+  const handleSendAppeal = async () => {
     if (!appealReason.trim()) {
       toast.error('Vui lòng nhập lý do phúc khảo chi tiết');
       return;
     }
-    toast.success('Đã gửi đơn phúc khảo thành công đến Hội đồng Chấm thi!');
-    setShowAppealModal(false);
-    setAppealReason('');
+    const templateText = [
+      'ĐƠN YÊU CẦU PHÚC KHẢO KẾT QUẢ THI',
+      `Thí sinh: ${studentResult?.student?.name || user?.fullName || 'Thí sinh'}`,
+      `Số báo danh: ${studentResult?.student?.candidateCode || '—'}`,
+      `Mã ca thi: ${studentResult?.session?.code || '—'}`,
+      `Học phần: ${studentResult?.session?.title || '—'}`,
+      `Điểm hiện tại: ${studentResult?.scores?.officialScore ?? '—'} / 10`,
+      `Lý do phúc khảo: ${appealReason.trim()}`
+    ].join('\n');
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(templateText);
+      }
+      toast.success('Đã sao chép mẫu đơn phúc khảo. Vui lòng gửi trực tiếp tới Giảng viên hoặc Phòng Khảo thí NTU.');
+      setShowAppealModal(false);
+      setAppealReason('');
+    } catch {
+      toast.error('Không thể tự động sao chép vào bộ nhớ tạm. Vui lòng sao chép nội dung thủ công.');
+    }
   };
 
   // State và hàm can thiệp sửa kết quả của Giảng viên
@@ -588,88 +614,85 @@ export default function ExamResult() {
   }, [studentResult, workspaceData]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8 font-sans select-none">
+    <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)] p-4 md:p-8 font-sans">
       <div className="max-w-6xl mx-auto space-y-6">
 
-        {/* ── TOP HEADER VÀ DUAL-MODE ROLE SWITCHER ── */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-800/80">
+        {/* ── TOP HEADER VÀ ROLE SWITCHER ── */}
+        <div className="rounded-2xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center space-x-3">
             <button
+              type="button"
               onClick={() => navigate('/')}
-              className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white transition border border-slate-800"
+              aria-label="Về Trang chủ"
+              className="min-w-[40px] min-h-[40px] p-2.5 flex items-center justify-center rounded-xl bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition border border-[var(--color-rule)] cursor-pointer shrink-0"
               title="Về Trang chủ"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
             <div>
               <div className="flex items-center space-x-2">
-                <Award className="w-5 h-5 text-amber-400" />
-                <h1 className="text-xl font-black text-white tracking-wide">
-                  HỆ THỐNG KẾT QUẢ & ĐÁP ÁN EXAMGUARD
+                <Award className="w-5 h-5 text-[var(--color-royal)] dark:text-[var(--color-azure)] shrink-0" />
+                <h1 className="text-lg sm:text-xl font-black text-[var(--color-ink)] tracking-wide">
+                  Kết quả thi & đáp án
                 </h1>
               </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Tra cứu bảng điểm ca thi, ma trận đáp án chuẩn và đối chiếu bài làm thí sinh
+              <p className="text-xs text-[var(--color-muted)] mt-0.5">
+                Tra cứu bảng điểm ca thi, đáp án chuẩn và đối chiếu bài làm thí sinh
               </p>
             </div>
           </div>
 
-          {/* DUAL-MODE SWITCHER NỔI BẬT: PHÂN BIỆT GIẢNG VIÊN VÀ SINH VIÊN */}
-          <div className="flex items-center bg-slate-900/90 p-1.5 rounded-2xl border border-slate-800/90 shadow-xl self-start md:self-auto">
-            <button
-              onClick={() => handleSwitchView('lecturer')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
-                viewMode === 'lecturer'
-                  ? 'eg-btn-gradient text-white shadow-md'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <UserSquare2 className="w-4 h-4 text-white" />
-              <span>{isStudentRole ? 'Chế độ Giảng viên (Ca thi)' : '📊 Bảng Điểm & Quản Lý Ca Thi'}</span>
-              <span className="px-1.5 py-0.5 rounded bg-white/20 text-white text-[10px] font-mono font-bold">
-                GV
+          <div className="self-start md:self-auto">
+            {!isStudentRole ? (
+              <AceternityTabs
+                showContent={false}
+                value={viewMode}
+                onValueChange={(v) => handleSwitchView(v as 'lecturer' | 'student')}
+                tabs={[
+                  {
+                    title: 'Bảng điểm ca thi',
+                    value: 'lecturer',
+                    icon: <UserSquare2 className="w-4 h-4" />,
+                  },
+                  {
+                    title: 'Bài làm thí sinh',
+                    value: 'student',
+                    icon: <GraduationCap className="w-4 h-4" />,
+                  },
+                ]}
+              />
+            ) : (
+              <span className="inline-flex items-center space-x-2 px-3.5 py-2 rounded-full border border-[var(--color-rule)] bg-[var(--color-paper-3)] text-xs font-bold text-[var(--color-royal)] dark:text-[var(--color-azure)]">
+                <GraduationCap className="w-4 h-4" />
+                <span>Kết quả thi của bạn</span>
               </span>
-            </button>
-
-            <button
-              onClick={() => handleSwitchView('student')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
-                viewMode === 'student'
-                  ? 'eg-btn-gradient text-white shadow-md'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <GraduationCap className="w-4 h-4 text-white" />
-              <span>{isStudentRole ? 'Chế độ Sinh viên (Cá nhân)' : '🔍 Thanh Tra & Bài Thi Thí Sinh'}</span>
-              <span className="px-1.5 py-0.5 rounded bg-white/20 text-white text-[10px] font-mono font-bold">
-                {isStudentRole ? 'SV' : 'AUDIT'}
-              </span>
-            </button>
+            )}
           </div>
         </div>
 
         {/* ══════════════════════════════════════════════════════════════════════════ */}
         {/* PHÂN HỆ 1: CHẾ ĐỘ GIẢNG VIÊN (LECTURER VIEW)                              */}
         {/* ══════════════════════════════════════════════════════════════════════════ */}
-        {viewMode === 'lecturer' && (
-          <div className="space-y-6 animate-in fade-in-50 duration-300">
+        {!isStudentRole && viewMode === 'lecturer' && (
+          <div className="space-y-6">
             {/* Header điều khiển Ca thi & Thao tác duyệt công bố */}
-            <div className="bg-slate-900/90 border border-slate-800/90 rounded-3xl p-5 shadow-2xl backdrop-blur space-y-4">
+            <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-5 shadow-sm space-y-4">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 {/* Bộ chọn Ca thi */}
                 <div className="flex-1 max-w-xl">
-                  <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-1.5 flex items-center space-x-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-purple-400" />
-                    <span>CHỌN CA THI ĐỂ XEM BẢNG ĐIỂM & ĐÁP ÁN:</span>
+                  <label htmlFor="lecturer-session-select" className="text-[11px] font-bold text-[var(--color-muted)] uppercase tracking-wider mb-1.5 flex items-center space-x-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
+                    <span>Chọn ca thi:</span>
                   </label>
                   <select
+                    id="lecturer-session-select"
                     value={selectedSessionId}
                     onChange={e => setSelectedSessionId(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700/80 rounded-2xl px-3.5 py-2.5 text-xs text-slate-200 font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/40"
+                    className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl px-3.5 py-2.5 text-base sm:text-xs text-[var(--color-ink)] font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--color-azure)]/40"
                   >
                     {sessionList.map(s => (
                       <option key={s._id} value={s._id}>
-                        [{s.code}] {s.title} — {s.subject?.name || 'Môn thi'} ({s.gradingStatus === 'PUBLISHED' ? '📢 Đã công bố' : '🔒 Đang rà soát'})
+                        [{s.code}] {s.title} — {s.subject?.name || 'Môn thi'} ({s.gradingStatus === 'PUBLISHED' ? 'Đã công bố' : 'Đang rà soát'})
                       </option>
                     ))}
                     {sessionList.length === 0 && (
@@ -683,18 +706,18 @@ export default function ExamResult() {
                   {workspaceData && (
                     <span className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center space-x-1.5 ${
                       workspaceData.session.gradingStatus === 'PUBLISHED'
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                        : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+                        : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
                     }`}>
                       {workspaceData.session.gradingStatus === 'PUBLISHED' ? (
                         <>
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>ĐÃ CÔNG BỐ CHO SINH VIÊN</span>
+                          <span>Đã công bố cho sinh viên</span>
                         </>
                       ) : (
                         <>
                           <Lock className="w-4 h-4" />
-                          <span>ĐANG NIÊM PHONG RÀ SOÁT</span>
+                          <span>Đang rà soát</span>
                         </>
                       )}
                     </span>
@@ -702,115 +725,130 @@ export default function ExamResult() {
 
                   {/* Nút Công bố kết quả */}
                   <button
+                    type="button"
                     onClick={handlePublishGrades}
                     disabled={isPublishing || !workspaceData}
-                    className={`px-4 py-2.5 rounded-full text-xs font-bold transition flex items-center space-x-2 shadow-lg active:scale-95 cursor-pointer ${
+                    className={`px-4 py-2.5 min-h-[38px] rounded-full text-xs font-bold transition flex items-center space-x-2 shadow-sm active:scale-95 cursor-pointer disabled:opacity-50 ${
                       workspaceData?.session?.gradingStatus === 'PUBLISHED'
-                        ? 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700'
+                        ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-500/35'
                         : 'eg-btn-gradient text-white shadow-md shadow-[var(--accent-glow)]'
                     }`}
                   >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>
-                      {workspaceData?.session?.gradingStatus === 'PUBLISHED'
-                        ? '🔒 Khóa / Rà soát lại'
-                        : '📢 Công bố kết quả cho SV'}
-                    </span>
+                    {workspaceData?.session?.gradingStatus === 'PUBLISHED' ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Khóa / Rà soát lại</span>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Công bố kết quả cho SV</span>
+                      </>
+                    )}
                   </button>
 
-                  {/* Nút Rà soát chuyên sâu 1 lần */}
+                  {/* Nút Rà soát chuyên sâu */}
                   <button
+                    type="button"
                     onClick={() => navigate(`/grading-review/${selectedSessionId}`)}
-                    className="px-4 py-2.5 rounded-full text-xs font-bold eg-glass-pill transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
+                    disabled={!selectedSessionId}
+                    className="px-4 py-2.5 min-h-[38px] rounded-full text-xs font-bold bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] text-[var(--color-ink)] border border-[var(--color-rule)] transition flex items-center space-x-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
                     title="Chuyển sang màn hình can thiệp đáp án và chấm lại tự động"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>Rà soát & Duyệt điểm 1 lần</span>
+                    <span>Rà soát & Duyệt điểm</span>
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
 
-              {/* Thống kê Tổng quan Ca thi (Overview Cards) */}
+              {/* Thống kê Tổng quan Ca thi */}
               {workspaceData && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-800/80">
-                  <div className="bg-slate-950/80 p-3 rounded-2xl border border-slate-800 text-center">
-                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Tổng Thí sinh</span>
-                    <span className="text-xl font-black text-white font-mono">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-[var(--color-rule)]">
+                  <div className="bg-[var(--color-paper)] p-3 rounded-2xl border border-[var(--color-rule)] text-center">
+                    <span className="text-[11px] text-[var(--color-muted)] block uppercase font-bold">Tổng Thí sinh</span>
+                    <span className="text-xl font-black text-[var(--color-ink)] font-mono tabular-nums">
                       {workspaceData.statistics?.totalStudents ?? workspaceData.students?.length ?? 0}
                     </span>
-                    <span className="text-[10px] text-slate-400 block">thí sinh dự thi</span>
+                    <span className="text-[11px] text-[var(--color-ink-2)] block">thí sinh dự thi</span>
                   </div>
 
-                  <div className="bg-slate-950/80 p-3 rounded-2xl border border-slate-800 text-center">
-                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Điểm Trung Bình</span>
-                    <span className="text-xl font-black text-[var(--color-azure)] font-mono">
+                  <div className="bg-[var(--color-paper)] p-3 rounded-2xl border border-[var(--color-rule)] text-center">
+                    <span className="text-[11px] text-[var(--color-muted)] block uppercase font-bold">Điểm Trung Bình</span>
+                    <span className="text-xl font-black text-[var(--color-royal)] dark:text-[var(--color-azure)] font-mono tabular-nums">
                       {workspaceData.statistics?.avgScore != null
                         ? Number(workspaceData.statistics.avgScore).toFixed(2)
                         : '0.00'}
                     </span>
-                    <span className="text-[10px] text-slate-400 block">thang điểm 10</span>
+                    <span className="text-[11px] text-[var(--color-ink-2)] block">thang điểm 10</span>
                   </div>
 
-                  <div className="bg-slate-950/80 p-3 rounded-2xl border border-slate-800 text-center">
-                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Điểm Cao Nhất</span>
-                    <span className="text-xl font-black text-emerald-400 font-mono">
+                  <div className="bg-[var(--color-paper)] p-3 rounded-2xl border border-[var(--color-rule)] text-center">
+                    <span className="text-[11px] text-[var(--color-muted)] block uppercase font-bold">Điểm Cao Nhất</span>
+                    <span className="text-xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
                       {workspaceData.statistics?.maxScore != null
                         ? Number(workspaceData.statistics.maxScore).toFixed(2)
                         : '0.00'}
                     </span>
-                    <span className="text-[10px] text-emerald-500/80 block font-semibold">
+                    <span className="text-[11px] text-emerald-700 dark:text-emerald-400 block font-semibold">
                       Tỷ lệ đạt {workspaceData.statistics?.passRate != null ? workspaceData.statistics.passRate : 0}%
                     </span>
                   </div>
 
-                  <div className="bg-slate-950/80 p-3 rounded-2xl border border-slate-800 text-center">
-                    <span className="text-[10px] text-slate-500 block uppercase font-bold">Uy Tín AI Trung Bình</span>
-                    <span className="text-xl font-black text-cyan-400 font-mono">
-                      {workspaceData.statistics?.avgTrustScore ?? 98}/100
+                  <div className="bg-[var(--color-paper)] p-3 rounded-2xl border border-[var(--color-rule)] text-center">
+                    <span className="text-[11px] text-[var(--color-muted)] block uppercase font-bold">Uy Tín AI Trung Bình</span>
+                    <span className="text-xl font-black text-cyan-700 dark:text-cyan-400 font-mono tabular-nums">
+                      {workspaceData.statistics?.avgTrustScore != null ? `${workspaceData.statistics.avgTrustScore}/100` : '—'}
                     </span>
-                    <span className="text-[10px] text-cyan-500/80 block font-semibold">Độ tin cậy cao</span>
+                    <span className="text-[11px] text-[var(--color-ink-2)] block font-medium">
+                      {workspaceData.statistics?.avgTrustScore != null ? 'Trên thang 100 điểm' : 'Chưa có dữ liệu'}
+                    </span>
                   </div>
                 </div>
               )}
             </div>
 
             {/* 2 Tab Giảng viên: Bảng điểm & Ma trận đáp án */}
-            <div className="flex items-center space-x-2 border-b border-slate-800 pb-2">
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-rule)] pb-2.5">
               <button
+                type="button"
+                aria-pressed={lecturerSubTab === 'GRADEBOOK'}
                 onClick={() => setLecturerSubTab('GRADEBOOK')}
-                className={`px-4 py-2 rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                className={`px-4 py-2 min-h-[36px] rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
                   lecturerSubTab === 'GRADEBOOK'
-                    ? 'eg-glass-pill shadow-xs'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-[var(--color-electric)] text-white shadow-xs'
+                    : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
                 }`}
               >
                 <FileText className="w-4 h-4" />
-                <span>📋 Bảng Điểm & Danh Sách Thí Sinh ({filteredStudents.length})</span>
+                <span>Bảng Điểm & Danh Sách Thí Sinh ({filteredStudents.length})</span>
               </button>
 
               <button
+                type="button"
+                aria-pressed={lecturerSubTab === 'ANSWER_KEY'}
                 onClick={() => setLecturerSubTab('ANSWER_KEY')}
-                className={`px-4 py-2 rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                className={`px-4 py-2 min-h-[36px] rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
                   lecturerSubTab === 'ANSWER_KEY'
-                    ? 'eg-glass-pill shadow-xs'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-[var(--color-electric)] text-white shadow-xs'
+                    : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
                 }`}
               >
                 <BookOpen className="w-4 h-4" />
-                <span>🔑 Ma Trận Đáp Án Chuẩn Đề Thi ({workspaceData?.session?.examPaper?.questions?.length || 0} câu)</span>
+                <span>Ma Trận Đáp Án Chuẩn Đề Thi ({workspaceData?.session?.examPaper?.questions?.length || 0} câu)</span>
               </button>
             </div>
 
             {/* TAB CON 1: BẢNG ĐIỂM THÍ SINH (GRADEBOOK) */}
             {lecturerSubTab === 'GRADEBOOK' && (
-              <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 shadow-2xl space-y-4">
+              <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-5 shadow-sm space-y-4">
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-2 flex-1 max-w-lg">
                     <div className="relative flex-1">
-                      <Search className="w-4 h-4 text-slate-500 absolute left-3 top-3 pointer-events-none" />
+                      <Search className="w-4 h-4 text-[var(--color-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
+                        aria-label="Tìm thí sinh theo Tên, MSSV hoặc SBD"
                         value={studentSearchTerm}
                         onChange={e => {
                           setStudentSearchTerm(e.target.value);
@@ -822,42 +860,43 @@ export default function ExamResult() {
                           if (e.key === 'Enter') handleHighlightLecturer();
                         }}
                         placeholder="Tìm theo Tên, MSSV hoặc SBD..."
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-[var(--color-azure)]"
+                        className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl pl-9 pr-3 py-2 text-base sm:text-xs text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:outline-none focus:border-[var(--color-azure)]"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => handleHighlightLecturer()}
-                      className="px-3.5 py-2 eg-btn-gradient text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shadow-md active:scale-95 cursor-pointer shrink-0"
+                      className="px-3.5 py-2 min-h-[36px] eg-btn-gradient text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer shrink-0"
                     >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Highlight Thí Sinh</span>
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Đánh dấu thí sinh</span>
                     </button>
                     {highlightedStudentId && (
                       <button
                         type="button"
                         onClick={() => setHighlightedStudentId(null)}
-                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs transition cursor-pointer shrink-0"
-                        title="Bỏ Highlight"
+                        aria-label="Bỏ đánh dấu thí sinh"
+                        className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center rounded-xl bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] text-xs transition cursor-pointer shrink-0"
+                        title="Bỏ đánh dấu"
                       >
                         <X className="w-4 h-4" />
                       </button>
                     )}
                   </div>
-                  <span className="text-xs text-slate-400 self-end sm:self-center">
-                    Bấm <b>"Highlight Thí Sinh"</b> để tự động định vị & làm nổi bật dòng của sinh viên
+                  <span className="text-xs text-[var(--color-muted)] self-end sm:self-center">
+                    Bấm <b>&quot;Đánh dấu thí sinh&quot;</b> để định vị và làm nổi bật dòng của sinh viên
                   </span>
                 </div>
 
                 {lecturerLoading ? (
-                  <div className="py-16 text-center text-slate-400">
-                    <RotateCcw className="w-8 h-8 animate-spin mx-auto mb-2 text-purple-400" />
+                  <div className="py-16 text-center text-[var(--color-muted)]">
+                    <RotateCcw className="w-8 h-8 animate-spin mx-auto mb-2 text-[var(--color-azure)]" />
                     <p className="text-xs font-medium">Đang tải bảng điểm ca thi...</p>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto rounded-2xl border border-slate-800">
-                    <table className="w-full text-left text-xs text-slate-300">
-                      <thead className="bg-slate-950 text-slate-400 font-bold uppercase text-[10px] tracking-wider border-b border-slate-800">
+                  <div className="overflow-x-auto rounded-2xl border border-[var(--color-rule)] bg-[var(--color-paper)]">
+                    <table className="w-full text-left text-xs text-[var(--color-ink)]">
+                      <thead className="bg-[var(--color-paper-3)] text-[var(--color-ink-2)] font-bold uppercase text-[11px] tracking-wider border-b border-[var(--color-rule)]">
                         <tr>
                           <th className="py-3 px-4">STT</th>
                           <th className="py-3 px-4">SBD</th>
@@ -869,7 +908,7 @@ export default function ExamResult() {
                           <th className="py-3 px-4 text-right">Chi Tiết Bài Làm</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/60 font-sans">
+                      <tbody className="divide-y divide-[var(--color-rule)] font-sans">
                         {filteredStudents.map((st, idx) => {
                           const rawScore = st.officialScore ?? st.adjustedScore ?? st.autoGradeScore;
                           const hasScore = rawScore !== null && rawScore !== undefined && !isNaN(Number(rawScore));
@@ -880,46 +919,52 @@ export default function ExamResult() {
                             <tr
                               id={`row-lecturer-${st.id}`}
                               key={st.id || idx}
-                              className={`transition-all duration-300 ${
+                              className={`transition-colors duration-200 ${
                                 isHighlighted
-                                  ? 'bg-[var(--color-electric)]/25 border-l-4 border-l-[var(--color-azure)] ring-2 ring-[var(--color-azure)]/50 shadow-xl'
-                                  : 'hover:bg-slate-800/40'
+                                  ? 'bg-[var(--color-electric)]/15 ring-1 ring-[var(--color-azure)]/50'
+                                  : 'hover:bg-[var(--color-paper-3)]/70'
                               }`}
                             >
-                              <td className="py-3 px-4 font-mono text-slate-500">{idx + 1}</td>
-                              <td className="py-3 px-4 font-mono font-bold text-cyan-400">{st.candidateCode}</td>
-                              <td className="py-3 px-4 font-mono text-slate-300">{st.studentCode}</td>
-                              <td className="py-3 px-4 font-bold text-white">
+                              <td className="py-3 px-4 font-mono text-[var(--color-muted)] tabular-nums">{idx + 1}</td>
+                              <td className="py-3 px-4 font-mono font-bold text-cyan-700 dark:text-cyan-400">{st.candidateCode}</td>
+                              <td className="py-3 px-4 font-mono text-[var(--color-ink-2)]">{st.studentCode}</td>
+                              <td className="py-3 px-4 font-bold text-[var(--color-ink)]">
                                 <div className="flex items-center gap-2">
                                   <span>{st.studentName}</span>
                                   {isHighlighted && (
-                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-[var(--color-azure)] text-white shadow-sm flex items-center gap-1 animate-pulse">
-                                      🎯 ĐANG CHỌN
+                                    <span className="px-2 py-0.5 rounded-full text-[11px] font-black uppercase bg-[var(--color-royal)] text-white shadow-xs">
+                                      ĐANG CHỌN
                                     </span>
                                   )}
                                 </div>
                               </td>
-                              <td className="py-3 px-4 text-center font-mono font-black text-sm">
-                                <span className={scoreNum !== null && scoreNum >= 5.0 ? 'text-emerald-400' : 'text-red-400'}>
+                              <td className="py-3 px-4 text-center font-mono font-black text-sm tabular-nums">
+                                <span className={scoreNum !== null && scoreNum >= 5.0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}>
                                   {scoreNum !== null ? scoreNum.toFixed(2) : '—'}
                                 </span>
                               </td>
                               <td className="py-3 px-4 text-center">
-                                <span className={`px-2 py-0.5 rounded-full font-mono text-[11px] font-bold ${
-                                  st.trustScore >= 80 ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400'
+                                <span className={`px-2 py-0.5 rounded-full font-mono text-[11px] font-bold tabular-nums ${
+                                  st.trustScore >= 80
+                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                                    : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
                                 }`}>
                                   {st.trustScore} / 100
                                 </span>
                               </td>
                               <td className="py-3 px-4 text-center">
-                                <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-medium">
+                                <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-ink-2)] font-medium">
                                   {st.status === 'SUBMITTED' ? 'Đã nộp bài' : st.status === 'GRADED' ? 'Đã chấm' : st.status}
                                 </span>
                               </td>
                               <td className="py-3 px-4 text-right">
                                 <button
-                                  onClick={() => handleInspectCandidate(st)}
-                                  className="px-3.5 py-1.5 rounded-full eg-btn-gradient text-white font-bold text-[11px] transition flex items-center space-x-1 ml-auto shadow-xs cursor-pointer"
+                                  type="button"
+                                  onClick={() => {
+                                    handleInspectCandidate(st);
+                                    setStudentSubTab('PERSONAL');
+                                  }}
+                                  className="px-3.5 py-1.5 min-h-[34px] rounded-full eg-btn-gradient text-white font-bold text-[11px] transition flex items-center space-x-1 ml-auto shadow-2xs cursor-pointer"
                                 >
                                   <Eye className="w-3.5 h-3.5" />
                                   <span>Xem bài làm</span>
@@ -930,7 +975,7 @@ export default function ExamResult() {
                         })}
                         {filteredStudents.length === 0 && (
                           <tr>
-                            <td colSpan={8} className="py-8 text-center text-slate-500 text-xs">
+                            <td colSpan={8} className="py-8 text-center text-[var(--color-muted)] text-xs">
                               Không tìm thấy thí sinh nào phù hợp
                             </td>
                           </tr>
@@ -944,14 +989,14 @@ export default function ExamResult() {
 
             {/* TAB CON 2: MA TRẬN ĐÁP ÁN CHUẨN CỦA ĐỀ THI (ANSWER KEY MATRIX) */}
             {lecturerSubTab === 'ANSWER_KEY' && (
-              <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-6 shadow-sm space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-[var(--color-rule)]">
                   <div>
-                    <h2 className="text-base font-bold text-white flex items-center space-x-2">
-                      <BookOpen className="w-5 h-5 text-purple-400" />
-                      <span>MA TRẬN ĐÁP ÁN CHÍNH THỨC & LỜI GIẢI ĐỀ THI</span>
+                    <h2 className="text-base font-bold text-[var(--color-ink)] flex items-center space-x-2">
+                      <BookOpen className="w-5 h-5 text-purple-600 dark:text-purple-400" />
+                      <span>Ma trận đáp án & lời giải</span>
                     </h2>
-                    <p className="text-xs text-slate-400 mt-1">
+                    <p className="text-xs text-[var(--color-ink-2)] mt-1">
                       Đề thi: <b>{workspaceData?.session?.examPaper?.title || 'Đề thi trắc nghiệm'}</b> ({workspaceData?.session?.examPaper?.questions?.length || 0} câu hỏi)
                     </p>
                   </div>
@@ -961,17 +1006,17 @@ export default function ExamResult() {
                   {(workspaceData?.session?.examPaper?.questions || []).map((q: any, qIdx: number) => {
                     const stt = q.stt || qIdx + 1;
                     return (
-                      <div key={q._id || qIdx} className="bg-slate-950/70 border border-slate-800/90 rounded-2xl p-4 space-y-3">
+                      <div key={q._id || qIdx} className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-4 space-y-3">
                         <div className="flex items-center justify-between">
-                          <span className="font-bold text-xs text-purple-300 uppercase tracking-wider">
+                          <span className="font-bold text-xs text-purple-700 dark:text-purple-300 uppercase tracking-wider">
                             CÂU {stt} • {q.score || 0.25} ĐIỂM
                           </span>
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-ink-2)] font-mono">
                             {q.type || 'MULTIPLE_CHOICE'}
                           </span>
                         </div>
 
-                        <p className="text-xs text-slate-200 font-medium leading-relaxed whitespace-pre-line">
+                        <p className="text-xs text-[var(--color-ink)] font-medium leading-relaxed whitespace-pre-line">
                           {q.content}
                         </p>
 
@@ -989,20 +1034,20 @@ export default function ExamResult() {
                                   key={optIdx}
                                   className={`p-2.5 rounded-xl border text-xs flex items-center space-x-2 ${
                                     isCorrect
-                                      ? 'bg-emerald-950/30 border-emerald-500/50 text-emerald-300 font-semibold'
-                                      : 'bg-slate-900/60 border-slate-800 text-slate-400'
+                                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300 font-semibold'
+                                      : 'bg-[var(--color-paper-2)] border-[var(--color-rule)] text-[var(--color-ink-2)]'
                                   }`}
                                 >
-                                  <span className={`w-5 h-5 rounded flex items-center justify-center font-bold text-[10px] ${
-                                    isCorrect ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-400'
+                                  <span className={`w-5 h-5 rounded flex items-center justify-center font-bold text-[11px] shrink-0 ${
+                                    isCorrect ? 'bg-emerald-700 text-white' : 'bg-[var(--color-paper-3)] text-[var(--color-ink-2)]'
                                   }`}>
                                     {letter}
                                   </span>
                                   <span className="flex-1 truncate">{opt}</span>
                                   {isCorrect && (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold flex items-center space-x-1">
+                                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold flex items-center space-x-1 shrink-0">
                                       <Check className="w-3 h-3" />
-                                      <span>ĐÁP ÁN ĐÚNG</span>
+                                      <span>Đáp án đúng</span>
                                     </span>
                                   )}
                                 </div>
@@ -1013,12 +1058,12 @@ export default function ExamResult() {
 
                         {/* Lời giải thích chuẩn */}
                         {q.explanation && (
-                          <div className="bg-indigo-950/20 border border-indigo-500/20 rounded-xl p-3 text-xs text-indigo-300 space-y-1">
-                            <span className="font-bold flex items-center space-x-1 text-indigo-400 text-[11px]">
+                          <div className="bg-indigo-500/10 border border-indigo-500/25 rounded-xl p-3 text-xs text-indigo-900 dark:text-indigo-200 space-y-1">
+                            <span className="font-bold flex items-center space-x-1 text-indigo-700 dark:text-indigo-300 text-[11px]">
                               <Lightbulb className="w-3.5 h-3.5" />
                               <span>Lời giải thích chuẩn:</span>
                             </span>
-                            <p className="text-slate-300 leading-relaxed">{q.explanation}</p>
+                            <p className="text-[var(--color-ink-2)] leading-relaxed">{q.explanation}</p>
                           </div>
                         )}
                       </div>
@@ -1026,7 +1071,7 @@ export default function ExamResult() {
                   })}
 
                   {(!workspaceData?.session?.examPaper?.questions || workspaceData.session.examPaper.questions.length === 0) && (
-                    <div className="py-12 text-center text-slate-500 text-xs">
+                    <div className="py-12 text-center text-[var(--color-muted)] text-xs">
                       Chưa có câu hỏi trắc nghiệm nào được nạp cho đề thi ca này.
                     </div>
                   )}
@@ -1040,44 +1085,41 @@ export default function ExamResult() {
         {/* PHÂN HỆ 2: CHẾ ĐỘ SINH VIÊN HOẶC THANH TRA BÀI THI THÍ SINH (STUDENT/AUDIT VIEW) */}
         {/* ══════════════════════════════════════════════════════════════════════════ */}
         {viewMode === 'student' && (
-          <div className="space-y-6 animate-in fade-in-50 duration-300">
+          <div className="space-y-6">
             {/* THANH ĐIỀU HÀNH DÀNH CHO CÁN BỘ KHẢO THÍ / ADMIN KHI THANH TRA BÀI THI */}
             {isAdminOrLecturer && (
-              <div className="bg-gradient-to-r from-purple-950/40 via-slate-900 to-indigo-950/40 border border-purple-500/30 rounded-3xl p-5 shadow-2xl backdrop-blur space-y-3">
+              <div className="bg-[var(--color-paper-2)] border border-[var(--color-azure)]/30 rounded-2xl p-5 shadow-sm space-y-3">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="flex items-center space-x-3">
-                    <div className="w-10 h-10 rounded-2xl bg-purple-500/20 border border-purple-500/40 text-purple-300 flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-2xl bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/30 text-[var(--color-royal)] dark:text-[var(--color-azure)] flex items-center justify-center shrink-0">
                       <ShieldCheck className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="flex items-center space-x-2">
-                        <span className="text-sm font-black text-white">TRẠM THANH TRA & TRA CỨU BÀI THI THÍ SINH</span>
-                        <span className="px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 text-[10px] font-mono font-bold uppercase border border-purple-500/30">
-                          AUDIT WORKSPACE
-                        </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-[var(--color-ink)]">Tra cứu bài làm thí sinh</span>
                       </div>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        Cán bộ Khảo thí & Giảng viên kiểm tra bài làm, ma trận đáp án và xử lý đơn phúc khảo cho từng thí sinh
+                      <p className="text-xs text-[var(--color-muted)] mt-0.5">
+                        Kiểm tra bài làm, đáp án và xử lý phúc khảo cho từng thí sinh
                       </p>
                     </div>
                   </div>
 
                   {/* Bộ chọn Ca thi & Thí sinh */}
                   <div className="flex flex-wrap items-center gap-3">
-                    {/* Chọn Ca thi */}
                     <div className="flex items-center space-x-2">
-                      <span className="text-xs text-slate-400 font-semibold flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5 text-purple-400" />
+                      <label htmlFor="audit-session-select" className="text-xs text-[var(--color-ink-2)] font-semibold flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
                         <span>Ca thi:</span>
-                      </span>
+                      </label>
                       <select
+                        id="audit-session-select"
                         value={selectedSessionId}
                         onChange={(e) => {
                           const newSid = e.target.value;
                           setSelectedSessionId(newSid);
                           fetchLecturerWorkspace(newSid);
                         }}
-                        className="bg-slate-950 border border-slate-700/80 rounded-xl px-3 py-1.5 text-xs text-slate-200 font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500/40 max-w-[200px] truncate"
+                        className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl px-3 py-1.5 min-h-[36px] text-base sm:text-xs text-[var(--color-ink)] font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--color-azure)]/40 max-w-[210px] truncate"
                       >
                         {sessionList.map(s => (
                           <option key={s._id} value={s._id}>
@@ -1087,13 +1129,13 @@ export default function ExamResult() {
                       </select>
                     </div>
 
-                    {/* Chọn Thí sinh */}
                     <div className="flex items-center space-x-2">
-                      <span className="text-xs text-slate-400 font-semibold flex items-center gap-1">
-                        <UserSquare2 className="w-3.5 h-3.5 text-cyan-400" />
+                      <label htmlFor="audit-student-select" className="text-xs text-[var(--color-ink-2)] font-semibold flex items-center gap-1">
+                        <UserSquare2 className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400" />
                         <span>Thí sinh:</span>
-                      </span>
+                      </label>
                       <select
+                        id="audit-student-select"
                         value={previewStudentInfo?.id || ''}
                         onChange={(e) => {
                           const targetId = e.target.value;
@@ -1103,7 +1145,7 @@ export default function ExamResult() {
                             setStudentSubTab('PERSONAL');
                           }
                         }}
-                        className="bg-slate-950 border border-slate-700/80 rounded-xl px-3 py-1.5 text-xs text-white font-semibold focus:outline-none focus:ring-2 focus:ring-cyan-500/40 max-w-[240px] truncate"
+                        className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl px-3 py-1.5 min-h-[36px] text-base sm:text-xs text-[var(--color-ink)] font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--color-azure)]/40 max-w-[240px] truncate"
                       >
                         {(workspaceData?.students || []).map(st => (
                           <option key={st.id || st.examStudentId} value={st.examStudentId || st.id}>
@@ -1117,26 +1159,27 @@ export default function ExamResult() {
               </div>
             )}
 
-            {/* Banner nếu Giảng viên / Admin đang xem trước bài của thí sinh */}
-            {previewStudentInfo && !isAdminOrLecturer && (
-              <div className="bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/30 rounded-2xl p-4 flex items-center justify-between shadow-lg">
+            {/* Banner khi Giảng viên / Admin đang xem trước bài của thí sinh */}
+            {previewStudentInfo && isAdminOrLecturer && (
+              <div className="bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
                 <div className="flex items-center space-x-3 text-xs">
-                  <Eye className="w-5 h-5 text-[var(--color-azure)]" />
+                  <Eye className="w-5 h-5 text-[var(--color-royal)] dark:text-[var(--color-azure)] shrink-0" />
                   <div>
-                    <span className="text-[var(--color-azure)] font-bold block">
-                      ĐANG XEM TRƯỚC BÀI THI CỦA THÍ SINH: {previewStudentInfo.name && previewStudentInfo.name !== 'undefined' ? previewStudentInfo.name : (studentResult?.student?.name || 'Lục Văn Sơn')}
+                    <span className="text-[var(--color-royal)] dark:text-[var(--color-azure)] font-bold block">
+                      Đang xem bài thi của thí sinh: {previewStudentInfo.name && previewStudentInfo.name !== 'undefined' ? previewStudentInfo.name : (studentResult?.student?.name || 'Thí sinh')}
                     </span>
-                    <span className="text-slate-400 font-mono text-[11px]">
+                    <span className="text-[var(--color-muted)] font-mono text-[11px]">
                       Mã SV: {previewStudentInfo.code}
                     </span>
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => {
                     setPreviewStudentInfo(null);
                     handleSwitchView('lecturer');
                   }}
-                  className="px-3.5 py-1.5 eg-btn-gradient text-white rounded-full text-xs font-bold transition flex items-center space-x-1 shadow-md cursor-pointer"
+                  className="px-3.5 py-2 min-h-[36px] eg-btn-gradient text-white rounded-full text-xs font-bold transition flex items-center space-x-1 shadow-sm cursor-pointer shrink-0"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Quay lại Bảng Điểm Giảng Viên</span>
@@ -1145,106 +1188,107 @@ export default function ExamResult() {
             )}
 
             {/* ── BỘ CHUYỂN TAB CHÍNH CỦA SINH VIÊN / KHẢO THÍ ── */}
-            <div className="flex items-center space-x-2 border-b border-slate-800 pb-3 overflow-x-auto">
-              {/* Tab Bảng điểm tổng hợp chỉ dành cho sinh viên thật (Admin không đi thi nên không có bảng điểm cá nhân) */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-rule)] pb-3">
               {isStudentRole && (
                 <button
                   type="button"
+                  aria-pressed={studentSubTab === 'TRANSCRIPT'}
                   onClick={() => setStudentSubTab('TRANSCRIPT')}
-                  className={`px-4 py-2 rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer shrink-0 ${
+                  className={`px-4 py-2 min-h-[36px] rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer shrink-0 ${
                     studentSubTab === 'TRANSCRIPT'
-                      ? 'eg-glass-pill shadow-xs text-white'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-[var(--color-electric)] text-white shadow-xs'
+                      : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
                   }`}
                 >
-                  <BookOpen className="w-4 h-4 text-[var(--color-azure)]" />
-                  <span>📊 Bảng Điểm Cá Nhân & GPA ({studentAllExams.length} Môn Thi)</span>
+                  <BookOpen className="w-4 h-4" />
+                  <span>Bảng Điểm Cá Nhân & GPA ({studentAllExams.length} Môn Thi)</span>
                 </button>
               )}
 
               <button
                 type="button"
+                aria-pressed={studentSubTab === 'PERSONAL'}
                 onClick={() => setStudentSubTab('PERSONAL')}
-                className={`px-4 py-2 rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer shrink-0 ${
+                className={`px-4 py-2 min-h-[36px] rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer shrink-0 ${
                   studentSubTab === 'PERSONAL'
-                    ? 'eg-glass-pill shadow-xs text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-[var(--color-electric)] text-white shadow-xs'
+                    : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
                 }`}
               >
-                <FileText className="w-4 h-4 text-emerald-400" />
+                <FileText className="w-4 h-4" />
                 <span>
                   {isStudentRole
-                    ? '📝 Chi Tiết Bài Làm & Đối Chiếu Đáp Án'
-                    : `📝 Bài Làm Thí Sinh (${previewStudentInfo?.name || studentResult?.student?.name || 'Đang chọn'})`}
+                    ? 'Chi Tiết Bài Làm & Đối Chiếu Đáp Án'
+                    : `Bài Làm Thí Sinh (${previewStudentInfo?.name || studentResult?.student?.name || 'Đang chọn'})`}
                 </span>
               </button>
 
               <button
                 type="button"
+                aria-pressed={studentSubTab === 'CLASS_GRADEBOOK'}
                 onClick={() => {
                   setStudentSubTab('CLASS_GRADEBOOK');
                   if (!workspaceData?.students && (studentResult?.session?.code || selectedSessionId)) {
                     fetchLecturerWorkspace(selectedSessionId || studentResult?.session?.code);
                   }
                 }}
-                className={`px-4 py-2 rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer shrink-0 ${
+                className={`px-4 py-2 min-h-[36px] rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer shrink-0 ${
                   studentSubTab === 'CLASS_GRADEBOOK'
-                    ? 'eg-glass-pill shadow-xs text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-[var(--color-electric)] text-white shadow-xs'
+                    : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
                 }`}
               >
-                <Award className="w-4 h-4 text-amber-400" />
-                <span>📋 Bảng Điểm Ca Thi ({classStudentsList.length} Thí Sinh)</span>
+                <Award className="w-4 h-4" />
+                <span>Bảng Điểm Ca Thi ({classStudentsList.length} Thí Sinh)</span>
               </button>
             </div>
 
             {/* TAB CON 1: BẢNG ĐIỂM TỔNG HỢP CÁC MÔN THI ĐÃ HOÀN THÀNH */}
             {studentSubTab === 'TRANSCRIPT' && !previewStudentInfo && (
               <div className="space-y-6">
-                {/* KPI Tổng Quan Kết Quả Học Kỳ */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                  <div className="p-4 rounded-2xl eg-cyber-card text-center">
-                    <div className="text-[11px] font-bold text-slate-400 uppercase">Điểm Trung Bình (GPA)</div>
-                    <div className="text-2xl font-black text-emerald-400 font-mono mt-1">
+                  <div className="p-4 rounded-2xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] shadow-2xs text-center">
+                    <div className="text-[11px] font-bold text-[var(--color-muted)] uppercase">Điểm trung bình</div>
+                    <div className="text-2xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums mt-1">
                       {transcriptStats.gpa.toFixed(2)} / 10
                     </div>
                   </div>
-                  <div className="p-4 rounded-2xl eg-cyber-card text-center">
-                    <div className="text-[11px] font-bold text-slate-400 uppercase">Môn Đã Thi</div>
-                    <div className="text-2xl font-black text-[var(--color-azure)] font-mono mt-1">
+                  <div className="p-4 rounded-2xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] shadow-2xs text-center">
+                    <div className="text-[11px] font-bold text-[var(--color-muted)] uppercase">Môn Đã Thi</div>
+                    <div className="text-2xl font-black text-[var(--color-royal)] dark:text-[var(--color-azure)] font-mono tabular-nums mt-1">
                       {studentAllExams.length}
                     </div>
                   </div>
-                  <div className="p-4 rounded-2xl eg-cyber-card text-center">
-                    <div className="text-[11px] font-bold text-slate-400 uppercase">Môn Đạt (≥ 5.0)</div>
-                    <div className="text-2xl font-black text-cyan-400 font-mono mt-1">
+                  <div className="p-4 rounded-2xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] shadow-2xs text-center">
+                    <div className="text-[11px] font-bold text-[var(--color-muted)] uppercase">Môn Đạt (≥ 5.0)</div>
+                    <div className="text-2xl font-black text-cyan-700 dark:text-cyan-400 font-mono tabular-nums mt-1">
                       {transcriptStats.passed} / {studentAllExams.length}
                     </div>
                   </div>
-                  <div className="p-4 rounded-2xl eg-cyber-card text-center">
-                    <div className="text-[11px] font-bold text-slate-400 uppercase">Uy Tín AI Trung Bình</div>
-                    <div className="text-2xl font-black text-emerald-400 font-mono mt-1">
+                  <div className="p-4 rounded-2xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] shadow-2xs text-center">
+                    <div className="text-[11px] font-bold text-[var(--color-muted)] uppercase">Uy Tín AI Trung Bình</div>
+                    <div className="text-2xl font-black text-emerald-700 dark:text-emerald-400 font-mono tabular-nums mt-1">
                       {transcriptStats.avgTrust}%
                     </div>
                   </div>
                 </div>
 
                 {/* Bảng Danh Sách Môn Thi & Kết Quả */}
-                <div className="rounded-2xl border border-slate-800 overflow-hidden">
-                  <div className="p-4 bg-slate-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800">
+                <div className="rounded-2xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] overflow-hidden shadow-sm">
+                  <div className="p-4 bg-[var(--color-paper-3)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--color-rule)]">
                     <div>
-                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                        <GraduationCap className="w-4 h-4 text-[var(--color-azure)]" />
-                        <span>DANH SÁCH HỌC PHẦN ĐÃ HOÀN THÀNH & KẾT QUẢ THI</span>
+                      <h3 className="text-sm font-bold text-[var(--color-ink)] flex items-center gap-2">
+                        <GraduationCap className="w-4 h-4 text-[var(--color-royal)] dark:text-[var(--color-azure)]" />
+                        <span>Kết quả các học phần đã thi</span>
                       </h3>
-                      <p className="text-xs text-slate-400 mt-0.5">Bấm vào bất kỳ môn thi nào để xem đối chiếu lời giải hoặc bảng điểm ca thi.</p>
+                      <p className="text-xs text-[var(--color-muted)] mt-0.5">Chọn một học phần để xem đáp án đối chiếu hoặc bảng điểm.</p>
                     </div>
-                    <span className="text-xs font-mono text-slate-400">Học kỳ Khảo thí 2026/2027</span>
+                    <span className="text-xs font-mono text-[var(--color-muted)]">Học kỳ 2026/2027</span>
                   </div>
 
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs text-slate-300">
-                      <thead className="bg-slate-900/90 text-slate-400 font-bold uppercase text-[10px] tracking-wider border-b border-slate-800">
+                  <div className="overflow-x-auto bg-[var(--color-paper)]">
+                    <table className="w-full text-left text-xs text-[var(--color-ink)]">
+                      <thead className="bg-[var(--color-paper-3)] text-[var(--color-ink-2)] font-bold uppercase text-[11px] tracking-wider border-b border-[var(--color-rule)]">
                         <tr>
                           <th className="py-3 px-4">#</th>
                           <th className="py-3 px-4">Môn Học / Học Phần</th>
@@ -1257,7 +1301,7 @@ export default function ExamResult() {
                           <th className="py-3 px-4 text-right">Chi Tiết</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/60 font-sans">
+                      <tbody className="divide-y divide-[var(--color-rule)] font-sans">
                         {studentAllExams.map((exam, idx) => {
                           const score = exam.officialScore !== null && exam.officialScore !== undefined ? Number(exam.officialScore) : null;
                           const isSelected = studentResult?.session?.code === exam.session?.code;
@@ -1266,52 +1310,52 @@ export default function ExamResult() {
                             <tr
                               key={exam.id || idx}
                               className={`transition-colors ${
-                                isSelected ? 'bg-[var(--color-electric)]/10 border-l-2 border-l-[var(--color-azure)]' : 'hover:bg-slate-800/40'
+                                isSelected ? 'bg-[var(--color-electric)]/10 ring-1 ring-inset ring-[var(--color-azure)]/35' : 'hover:bg-[var(--color-paper-3)]/70'
                               }`}
                             >
-                              <td className="py-3 px-4 font-mono text-slate-500">{idx + 1}</td>
+                              <td className="py-3 px-4 font-mono text-[var(--color-muted)] tabular-nums">{idx + 1}</td>
                               <td className="py-3 px-4">
-                                <div className="font-bold text-white">{exam.session?.title || exam.session?.subjectName}</div>
-                                <div className="text-[10px] font-mono text-slate-400">{exam.session?.code}</div>
+                                <div className="font-bold text-[var(--color-ink)]">{exam.session?.title || exam.session?.subjectName}</div>
+                                <div className="text-[11px] font-mono text-[var(--color-muted)]">{exam.session?.code}</div>
                               </td>
-                              <td className="py-3 px-4 font-mono text-slate-400">
-                                <div>{exam.session?.roomName || 'Phòng Lab P302'}</div>
-                                <div className="text-[10px] text-cyan-400">SBD: {exam.candidateCode}</div>
+                              <td className="py-3 px-4 font-mono text-[var(--color-ink-2)]">
+                                <div>{exam.session?.roomName || 'Chưa xếp phòng'}</div>
+                                <div className="text-[11px] text-cyan-700 dark:text-cyan-400">SBD: {exam.candidateCode}</div>
                               </td>
-                              <td className="py-3 px-4 font-mono text-slate-300">
-                                {new Date(exam.session?.startTime).toLocaleDateString('vi-VN')}
+                              <td className="py-3 px-4 font-mono text-[var(--color-ink-2)]">
+                                {exam.session?.startTime ? new Date(exam.session.startTime).toLocaleDateString('vi-VN') : '—'}
                               </td>
-                              <td className="py-3 px-4 text-center font-mono font-black text-sm">
+                              <td className="py-3 px-4 text-center font-mono font-black text-sm tabular-nums">
                                 {score !== null ? (
-                                  <span className={score >= 8.5 ? 'text-emerald-400' : score >= 5.0 ? 'text-cyan-400' : 'text-red-400'}>
+                                  <span className={score >= 8.5 ? 'text-emerald-700 dark:text-emerald-400' : score >= 5.0 ? 'text-cyan-700 dark:text-cyan-400' : 'text-rose-700 dark:text-rose-400'}>
                                     {score.toFixed(2)}
                                   </span>
                                 ) : (
-                                  <span className="text-amber-400 text-xs">Đang chấm</span>
+                                  <span className="text-amber-700 dark:text-amber-400 text-xs">Đang chấm</span>
                                 )}
                               </td>
                               <td className="py-3 px-4 text-center">
                                 {score !== null ? (
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    score >= 9.0 ? 'bg-indigo-500/10 text-indigo-400' :
-                                    score >= 8.0 ? 'bg-emerald-500/10 text-emerald-400' :
-                                    score >= 6.5 ? 'bg-cyan-500/10 text-cyan-400' :
-                                    score >= 5.0 ? 'bg-amber-500/10 text-amber-400' : 'bg-red-500/10 text-red-400'
+                                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                    score >= 9.0 ? 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300' :
+                                    score >= 8.0 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' :
+                                    score >= 6.5 ? 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400' :
+                                    score >= 5.0 ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300' : 'bg-rose-500/10 text-rose-700 dark:text-rose-400'
                                   }`}>
                                     {score >= 9.0 ? 'Xuất sắc' : score >= 8.0 ? 'Giỏi' : score >= 6.5 ? 'Khá' : score >= 5.0 ? 'Trung bình' : 'Chưa đạt'}
                                   </span>
                                 ) : '—'}
                               </td>
                               <td className="py-3 px-4 text-center">
-                                <span className="px-2 py-0.5 rounded-full font-mono text-[11px] font-bold bg-emerald-500/10 text-emerald-400">
+                                <span className="px-2 py-0.5 rounded-full font-mono text-[11px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 tabular-nums">
                                   {exam.trustScore || 100}%
                                 </span>
                               </td>
                               <td className="py-3 px-4 text-center">
-                                <span className={`text-[10px] px-2 py-0.5 rounded font-medium ${
+                                <span className={`text-[11px] px-2 py-0.5 rounded font-medium ${
                                   exam.session?.gradingStatus === 'PUBLISHED'
-                                    ? 'bg-emerald-500/15 text-emerald-400'
-                                    : 'bg-amber-500/15 text-amber-400'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
                                 }`}>
                                   {exam.session?.gradingStatus === 'PUBLISHED' ? 'Đã công bố điểm' : 'Đang rà soát'}
                                 </span>
@@ -1319,22 +1363,24 @@ export default function ExamResult() {
                               <td className="py-3 px-4 text-right">
                                 <div className="flex items-center justify-end space-x-1.5">
                                   <button
+                                    type="button"
                                     onClick={() => {
                                       fetchStudentResult(exam.id);
                                       setStudentSubTab('PERSONAL');
                                     }}
-                                    className="px-2.5 py-1 rounded-lg eg-btn-gradient text-white text-[11px] font-bold transition flex items-center space-x-1 cursor-pointer"
+                                    className="px-2.5 py-1.5 min-h-[32px] rounded-lg eg-btn-gradient text-white text-[11px] font-bold transition flex items-center space-x-1 cursor-pointer"
                                     title="Xem đáp án và lời giải chi tiết"
                                   >
                                     <Eye className="w-3 h-3" />
                                     <span>Bài làm</span>
                                   </button>
                                   <button
+                                    type="button"
                                     onClick={() => {
                                       fetchStudentResult(exam.id);
                                       setStudentSubTab('CLASS_GRADEBOOK');
                                     }}
-                                    className="px-2.5 py-1 rounded-lg eg-glass-pill text-[var(--color-azure)] text-[11px] font-bold transition flex items-center space-x-1 cursor-pointer"
+                                    className="px-2.5 py-1.5 min-h-[32px] rounded-lg bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-royal)] dark:text-[var(--color-azure)] text-[11px] font-bold transition flex items-center space-x-1 cursor-pointer"
                                     title="Xem bảng điểm và thứ hạng toàn ca thi"
                                   >
                                     <Award className="w-3 h-3" />
@@ -1347,7 +1393,7 @@ export default function ExamResult() {
                         })}
                         {studentAllExams.length === 0 && (
                           <tr>
-                            <td colSpan={9} className="py-8 text-center text-slate-500 text-xs">
+                            <td colSpan={9} className="py-8 text-center text-[var(--color-muted)] text-xs">
                               {transcriptLoading ? 'Đang tải danh sách môn thi...' : 'Chưa có dữ liệu môn thi hoàn thành.'}
                             </td>
                           </tr>
@@ -1363,74 +1409,74 @@ export default function ExamResult() {
             {(studentSubTab !== 'TRANSCRIPT' || previewStudentInfo) && (
               <>
             {studentLoading ? (
-              <div className="py-24 text-center text-slate-400">
-                <div className="w-10 h-10 border-4 border-cyan-500/20 border-t-cyan-500 rounded-full animate-spin mx-auto mb-3" />
+              <div className="py-24 text-center text-[var(--color-muted)]">
+                <div className="w-10 h-10 border-4 border-[var(--color-azure)]/20 border-t-[var(--color-azure)] rounded-full animate-spin mx-auto mb-3" />
                 <p className="text-xs font-medium">Đang nạp dữ liệu bài thi...</p>
               </div>
             ) : (!isPublished && !previewStudentInfo) ? (
               /* TRƯỜNG HỢP 1: CHƯA CÔNG BỐ ĐIỂM (BẢO MẬT KHẢO THÍ) */
-              <div className="max-w-lg mx-auto bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center shadow-2xl">
+              <div className="max-w-lg mx-auto bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-8 text-center shadow-sm">
                 <div className="relative w-20 h-20 mx-auto mb-5">
-                  <div className="w-20 h-20 rounded-3xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shadow-lg">
+                  <div className="w-20 h-20 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shadow-sm">
                     <CheckCircle2 className="w-10 h-10" />
                   </div>
-                  <div className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center">
+                  <div className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-400 flex items-center justify-center bg-[var(--color-paper-2)]">
                     <Lock className="w-4 h-4" />
                   </div>
                 </div>
 
-                <div className="inline-block px-3 py-1 bg-amber-500/10 border border-amber-500/30 text-amber-400 rounded-full text-[11px] font-bold uppercase tracking-wider mb-3">
-                  BẢO MẬT KHẢO THÍ • CHỜ CÔNG BỐ KẾT QUẢ
+                <div className="inline-block px-3 py-1 bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 rounded-full text-[11px] font-bold mb-3">
+                  Chờ công bố kết quả
                 </div>
 
-                <h2 className="text-2xl font-bold text-white mb-2">Bài Thi Đã Nộp Thành Công!</h2>
-                <p className="text-xs text-slate-400 leading-relaxed mb-6">
-                  Hệ thống ExamGuard AI đã ghi nhận bài làm của bạn an toàn trên máy chủ. Theo quy chế khảo thí, <b>điểm số chính thức và đáp án chi tiết chỉ được hiển thị sau khi Giảng viên / Hội đồng Khảo thí phê duyệt và CÔNG BỐ KẾT QUẢ</b>.
+                <h2 className="text-2xl font-bold text-[var(--color-ink)] mb-2">Đã nộp bài thi</h2>
+                <p className="text-xs text-[var(--color-ink-2)] leading-relaxed mb-6">
+                  Bài làm đã được ghi nhận trên hệ thống. <b>Điểm số và đáp án chỉ hiển thị sau khi giảng viên công bố kết quả.</b>
                 </p>
 
-                {/* Phiếu Biên Nhận Nộp Bài (Official Verified Receipt) */}
-                <div className="bg-slate-950 rounded-2xl p-4 text-xs text-left space-y-2.5 mb-6 border border-slate-800">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-800/80 pb-1.5 flex items-center justify-between">
-                    <span>Xác nhận Nộp Bài Thi Trực Tuyến</span>
-                    <span className="text-emerald-400 font-mono">ExamGuard Verified</span>
+                {/* Phiếu Biên Nhận Nộp Bài */}
+                <div className="bg-[var(--color-paper)] rounded-2xl p-4 text-xs text-left space-y-2.5 mb-6 border border-[var(--color-rule)]">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--color-muted)] border-b border-[var(--color-rule)] pb-1.5 flex items-center justify-between">
+                    <span>Biên nhận nộp bài</span>
+                    <span className="text-emerald-700 dark:text-emerald-400 font-mono">Đã niêm phong</span>
                   </div>
 
-                  <div className="flex justify-between items-center">
-                    <span className="text-slate-400">Học phần:</span>
-                    <span className="text-slate-200 font-semibold text-right max-w-[240px] truncate">
-                      {studentResult?.session?.title || 'Kỹ thuật lập trình'}
+                  <div className="flex justify-between items-center gap-2">
+                    <span className="text-[var(--color-ink-2)]">Học phần:</span>
+                    <span className="text-[var(--color-ink)] font-semibold text-right max-w-[240px] truncate">
+                      {studentResult?.session?.title || 'Học phần thi'}
                     </span>
                   </div>
 
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-400">Mã ca thi:</span>
-                    <span className="text-slate-300 font-mono font-medium">
-                      {studentResult?.session?.code || 'CA-THI'}
+                    <span className="text-[var(--color-ink-2)]">Mã ca thi:</span>
+                    <span className="text-[var(--color-ink)] font-mono font-medium">
+                      {studentResult?.session?.code || '—'}
                     </span>
                   </div>
 
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-400">Thí sinh:</span>
-                    <span className="text-white font-bold">{studentResult?.student?.name || user?.fullName || 'Thí sinh'}</span>
+                    <span className="text-[var(--color-ink-2)]">Thí sinh:</span>
+                    <span className="text-[var(--color-ink)] font-bold">{studentResult?.student?.name || user?.fullName || 'Thí sinh'}</span>
                   </div>
 
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-400">Số báo danh (SBD):</span>
-                    <span className="px-2 py-0.5 bg-[var(--color-electric)]/15 border border-[var(--color-azure)]/30 text-[var(--color-azure)] font-mono font-bold rounded">
-                      {studentResult?.student?.candidateCode || 'SBD-001'}
+                    <span className="text-[var(--color-ink-2)]">Số báo danh (SBD):</span>
+                    <span className="px-2 py-0.5 bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/30 text-[var(--color-royal)] dark:text-[var(--color-azure)] font-mono font-bold rounded">
+                      {studentResult?.student?.candidateCode || '—'}
                     </span>
                   </div>
 
-                  <div className="flex justify-between items-center border-t border-slate-800/80 pt-2">
-                    <span className="text-slate-400">Điểm uy tín ca thi:</span>
-                    <span className="text-emerald-400 font-bold">
+                  <div className="flex justify-between items-center border-t border-[var(--color-rule)] pt-2">
+                    <span className="text-[var(--color-ink-2)]">Điểm uy tín ca thi:</span>
+                    <span className="text-emerald-700 dark:text-emerald-400 font-bold tabular-nums">
                       {studentResult?.student?.trustScore ?? 100} / 100 • Đạt chuẩn
                     </span>
                   </div>
 
                   <div className="flex justify-between items-center">
-                    <span className="text-slate-400">Trạng thái chấm:</span>
-                    <span className="text-amber-400 font-medium">
+                    <span className="text-[var(--color-ink-2)]">Trạng thái chấm:</span>
+                    <span className="text-amber-700 dark:text-amber-400 font-medium">
                       Đã nộp • Chờ Giảng viên duyệt & công bố
                     </span>
                   </div>
@@ -1438,24 +1484,30 @@ export default function ExamResult() {
 
                 <div className="flex flex-col sm:flex-row items-center gap-3">
                   <button
+                    type="button"
                     onClick={() => fetchStudentResult()}
-                    className="w-full sm:flex-1 py-3 eg-btn-gradient text-white text-xs font-bold rounded-xl transition shadow-md flex items-center justify-center space-x-1.5 cursor-pointer"
+                    className="w-full sm:flex-1 py-3 min-h-[40px] eg-btn-gradient text-white text-xs font-bold rounded-xl transition shadow-sm flex items-center justify-center space-x-1.5 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Kiểm tra Trạng thái Công bố</span>
+                    <span>Cập nhật kết quả</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => navigate('/')}
-                    className="w-full sm:flex-1 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl transition cursor-pointer"
+                    className="w-full sm:flex-1 py-3 min-h-[40px] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink)] text-xs font-semibold rounded-xl transition cursor-pointer"
                   >
                     Trở về Trang chủ
                   </button>
                 </div>
               </div>
             ) : !studentResult || !studentResult.scores ? (
-              <div className="py-16 text-center text-slate-400">
+              <div className="py-16 text-center text-[var(--color-muted)]">
                 <p>Không có dữ liệu bài thi để hiển thị</p>
-                <button onClick={() => navigate('/')} className="mt-4 px-4 py-2 eg-btn-gradient text-white rounded-lg text-xs font-bold cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => navigate('/')}
+                  className="mt-4 px-4 py-2 min-h-[38px] eg-btn-gradient text-white rounded-lg text-xs font-bold cursor-pointer"
+                >
                   Về trang chủ
                 </button>
               </div>
@@ -1463,33 +1515,41 @@ export default function ExamResult() {
               /* TRƯỜNG HỢP 2: ĐÃ CÔNG BỐ ĐIỂM (XEM ĐÁP ÁN ĐỐI CHIẾU & GIẢI THÍCH) */
               <div className="space-y-6">
                 {/* Banner Điểm Số Sinh Viên */}
-                <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-[var(--color-royal)]/20 border border-slate-800 rounded-3xl p-6 md:p-8 shadow-2xl relative overflow-hidden">
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
+                <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-6 md:p-8 shadow-sm">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
                     <div>
-                      <span className="text-xs font-bold text-[var(--color-azure)] uppercase tracking-wider">
-                        {isStudentRole ? 'HỌC KỲ HIỆN TẠI' : '🛡️ THANH TRA KHẢO THÍ: BÀI LÀM THÍ SINH'}
+                      <span className="text-xs font-bold text-[var(--color-royal)] dark:text-[var(--color-azure)] uppercase tracking-wider flex items-center gap-1.5">
+                        {isStudentRole ? (
+                          <span>Học kỳ hiện tại</span>
+                        ) : (
+                          <>
+                            <ShieldCheck className="w-4 h-4" />
+                            <span>Bài làm thí sinh</span>
+                          </>
+                        )}
                       </span>
-                      <h2 className="text-2xl md:text-3xl font-extrabold text-white mt-1">
+                      <h2 className="text-2xl md:text-3xl font-extrabold text-[var(--color-ink)] mt-1">
                         {studentResult.session.title}
                       </h2>
-                      <p className="text-xs text-slate-400 mt-2 flex items-center space-x-4">
-                        <span>Thí sinh: <b className="text-white font-bold">{studentResult.student.name}</b></span>
+                      <p className="text-xs text-[var(--color-ink-2)] mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span>Thí sinh: <b className="text-[var(--color-ink)] font-bold">{studentResult.student.name}</b></span>
                         <span>•</span>
-                        <span>SBD: <b className="text-cyan-400 font-mono font-bold">{studentResult.student.candidateCode}</b></span>
+                        <span>SBD: <b className="text-cyan-700 dark:text-cyan-400 font-mono font-bold">{studentResult.student.candidateCode}</b></span>
                         {(studentResult.student as any).studentCode && (
                           <>
                             <span>•</span>
-                            <span>MSSV: <b className="text-slate-200 font-mono">{(studentResult.student as any).studentCode}</b></span>
+                            <span>MSSV: <b className="text-[var(--color-ink)] font-mono">{(studentResult.student as any).studentCode}</b></span>
                           </>
                         )}
                       </p>
 
-                      {/* Bộ chuyển nhanh môn thi & Nút quay lại Bảng điểm tổng hợp / Bảng điểm ca thi */}
+                      {/* Bộ chuyển nhanh môn thi & Nút quay lại Bảng điểm */}
                       <div className="mt-3 flex items-center flex-wrap gap-2 text-xs">
                         {isStudentRole && studentAllExams.length > 1 && (
                           <div className="flex items-center space-x-1.5">
-                            <span className="text-slate-400">Đổi môn thi:</span>
+                            <label htmlFor="student-exam-switcher" className="text-[var(--color-ink-2)]">Đổi môn thi:</label>
                             <select
+                              id="student-exam-switcher"
                               value={studentResult?.session?.code || ''}
                               onChange={(e) => {
                                 const found = studentAllExams.find(ex => ex.session?.code === e.target.value);
@@ -1497,7 +1557,7 @@ export default function ExamResult() {
                                   fetchStudentResult(found.id);
                                 }
                               }}
-                              className="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1 text-xs text-white focus:outline-none focus:border-[var(--color-azure)] font-medium"
+                              className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl px-2.5 py-1.5 min-h-[34px] text-base sm:text-xs text-[var(--color-ink)] focus:outline-none focus:border-[var(--color-azure)] font-medium"
                             >
                               {studentAllExams.map((ex) => (
                                 <option key={ex.id} value={ex.session?.code}>
@@ -1511,7 +1571,7 @@ export default function ExamResult() {
                           <button
                             type="button"
                             onClick={() => setStudentSubTab('TRANSCRIPT')}
-                            className="px-3 py-1 rounded-xl eg-glass-pill text-xs font-semibold text-slate-300 hover:text-white transition cursor-pointer"
+                            className="px-3 py-1.5 min-h-[34px] rounded-xl bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs font-semibold text-[var(--color-ink)] transition cursor-pointer"
                           >
                             ← Bảng điểm tổng hợp ({studentAllExams.length} môn)
                           </button>
@@ -1519,9 +1579,9 @@ export default function ExamResult() {
                           <button
                             type="button"
                             onClick={() => setStudentSubTab('CLASS_GRADEBOOK')}
-                            className="px-3 py-1.5 rounded-xl eg-glass-pill text-xs font-semibold text-amber-300 hover:text-white transition cursor-pointer flex items-center space-x-1.5"
+                            className="px-3 py-1.5 min-h-[34px] rounded-xl bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs font-semibold text-amber-800 dark:text-amber-300 transition cursor-pointer flex items-center space-x-1.5"
                           >
-                            <Award className="w-3.5 h-3.5 text-amber-400" />
+                            <Award className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                             <span>← Bảng điểm ca thi ({classStudentsList.length} thí sinh)</span>
                           </button>
                         )}
@@ -1529,41 +1589,44 @@ export default function ExamResult() {
                     </div>
 
                     {/* Điểm chính thức & Uy tín */}
-                    <div className="flex items-center space-x-4">
-                      <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 text-center min-w-[120px] shadow-lg">
-                        <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 flex items-center justify-center space-x-1">
-                          <Trophy className="w-3.5 h-3.5 text-amber-400" />
-                          <span>ĐIỂM CHÍNH THỨC</span>
+                    <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+                      <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-4 text-center min-w-[125px] shadow-2xs">
+                        <div className="text-[11px] font-bold text-[var(--color-muted)] uppercase tracking-wider mb-1 flex items-center justify-center space-x-1">
+                          <Trophy className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                          <span>Điểm chính thức</span>
                         </div>
-                        <div className="text-3xl font-black font-mono text-emerald-400">
+                        <div className="text-3xl font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
                           {studentResult.scores.officialScore}
-                          <span className="text-xs text-slate-500 font-normal"> / 10</span>
+                          <span className="text-xs text-[var(--color-muted)] font-normal"> / 10</span>
                         </div>
-                        <span className="text-[10px] text-slate-400 mt-1 block">
+                        <span className="text-[11px] text-[var(--color-ink-2)] mt-1 block">
                           Đúng {studentResult.scores.totalCorrect}/{studentResult.scores.totalQuestions} câu
                         </span>
                       </div>
 
-                      <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 text-center min-w-[120px] shadow-lg">
-                        <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1 flex items-center justify-center space-x-1">
-                          <ShieldCheck className="w-3.5 h-3.5 text-[var(--color-azure)]" />
-                          <span>ĐIỂM UY TÍN</span>
+                      <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-4 text-center min-w-[125px] shadow-2xs">
+                        <div className="text-[11px] font-bold text-[var(--color-muted)] uppercase tracking-wider mb-1 flex items-center justify-center space-x-1">
+                          <ShieldCheck className="w-3.5 h-3.5 text-[var(--color-royal)] dark:text-[var(--color-azure)]" />
+                          <span>Điểm uy tín</span>
                         </div>
-                        <div className="text-3xl font-black font-mono text-[var(--color-azure)]">
+                        <div className="text-3xl font-black font-mono tabular-nums text-[var(--color-royal)] dark:text-[var(--color-azure)]">
                           {studentResult.scores.trustScore}
-                          <span className="text-xs text-slate-500 font-normal"> / 100</span>
+                          <span className="text-xs text-[var(--color-muted)] font-normal"> / 100</span>
                         </div>
-                        <span className="text-[10px] text-emerald-400 font-semibold mt-1 block">XUẤT SẮC</span>
+                        <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold mt-1 block">
+                          {studentResult.scores.trustScore >= 80 ? 'ĐẠT CHUẨN' : 'CẦN LƯU Ý'}
+                        </span>
                       </div>
 
                       {(!isStudentRole || previewStudentInfo) && (
                         <div className="flex flex-col justify-center">
                           <button
+                            type="button"
                             onClick={() => {
                               setOverrideScoreInput(String(studentResult.scores.officialScore ?? 0));
                               setShowOverrideModal(true);
                             }}
-                            className="px-4 py-3 eg-btn-gradient text-white rounded-2xl text-xs font-bold shadow-md transition flex items-center space-x-2 cursor-pointer"
+                            className="px-4 py-3 min-h-[42px] eg-btn-gradient text-white rounded-2xl text-xs font-bold shadow-sm transition flex items-center space-x-2 cursor-pointer"
                             title="Giảng viên / Admin duyệt phúc khảo điều chỉnh điểm chính thức"
                           >
                             <SlidersHorizontal className="w-4 h-4" />
@@ -1576,29 +1639,31 @@ export default function ExamResult() {
                 </div>
 
                 {/* Hạn phúc khảo Notice */}
-                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between">
-                  <div className="flex items-center space-x-3 text-xs text-slate-300">
-                    <Calendar className="w-4 h-4 text-[var(--color-azure)]" />
+                <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center space-x-3 text-xs text-[var(--color-ink)]">
+                    <Calendar className="w-4 h-4 text-[var(--color-royal)] dark:text-[var(--color-azure)] shrink-0" />
                     <span>Hạn chót nộp đơn phúc khảo: <b>{new Date(studentResult.session.appealDeadline || Date.now() + 7 * 86400000).toLocaleDateString('vi-VN')}</b></span>
                   </div>
 
                   {isStudentRole ? (
                     <button
+                      type="button"
                       onClick={() => setShowAppealModal(true)}
-                      className="px-4 py-2 eg-glass-pill text-xs font-bold transition shadow-xs cursor-pointer"
+                      className="px-4 py-2 min-h-[38px] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink)] rounded-xl text-xs font-bold transition shadow-2xs cursor-pointer shrink-0"
                     >
-                      Gửi yêu cầu phúc khảo
+                      Tạo mẫu đơn phúc khảo
                     </button>
                   ) : (
                     <button
+                      type="button"
                       onClick={() => {
                         setOverrideScoreInput(String(studentResult.scores.officialScore ?? 0));
                         setShowOverrideModal(true);
                       }}
-                      className="px-4 py-2 eg-btn-gradient text-white text-xs font-bold rounded-xl transition shadow-md flex items-center space-x-1.5 cursor-pointer"
+                      className="px-4 py-2 min-h-[38px] eg-btn-gradient text-white text-xs font-bold rounded-xl transition shadow-sm flex items-center space-x-1.5 cursor-pointer shrink-0"
                     >
                       <SlidersHorizontal className="w-3.5 h-3.5" />
-                      <span>⚖️ Duyệt & Sửa Điểm Phúc Khảo</span>
+                      <span>Duyệt & Sửa Điểm Phúc Khảo</span>
                     </button>
                   )}
                 </div>
@@ -1608,9 +1673,9 @@ export default function ExamResult() {
                 {/* PHÂN HỆ CON 1: BÀI LÀM CÁ NHÂN */}
                 {studentSubTab === 'PERSONAL' && (
                 <div className="space-y-4">
-                  <h3 className="text-base font-bold text-white flex items-center space-x-2 pt-2">
-                    <FileText className="w-5 h-5 text-[var(--color-azure)]" />
-                    <span>{isStudentRole ? 'CHI TIẾT BÀI LÀM & ĐỐI CHIẾU ĐÁP ÁN:' : `CHI TIẾT BÀI LÀM CỦA THÍ SINH ${studentResult.student.name?.toUpperCase()}:`}</span>
+                  <h3 className="text-base font-bold text-[var(--color-ink)] flex items-center space-x-2 pt-2">
+                    <FileText className="w-5 h-5 text-[var(--color-royal)] dark:text-[var(--color-azure)]" />
+                    <span>{isStudentRole ? 'Chi tiết bài làm & đáp án:' : `Bài làm của thí sinh ${studentResult.student.name}:`}</span>
                   </h3>
 
                   {studentResult.questions.map((q, idx) => {
@@ -1631,44 +1696,44 @@ export default function ExamResult() {
                     return (
                       <div
                         key={q.stt || idx}
-                        className={`bg-slate-900 border rounded-2xl p-5 shadow-lg transition-all ${
+                        className={`bg-[var(--color-paper-2)] border rounded-2xl p-5 shadow-2xs transition-colors ${
                           isCorrect
-                            ? 'border-emerald-500/20 bg-slate-900/90'
+                            ? 'border-emerald-500/35'
                             : isCorrect === false
-                            ? 'border-red-500/20 bg-slate-900/90'
-                            : 'border-slate-800'
+                            ? 'border-rose-500/35'
+                            : 'border-[var(--color-rule)]'
                         }`}
                       >
-                        <div className="flex items-center justify-between pb-3 border-b border-slate-800/80 mb-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--color-rule)] mb-3">
                           <div className="flex items-center space-x-3">
-                            <span className="font-bold text-xs text-white">CÂU {q.stt}:</span>
+                            <span className="font-bold text-xs text-[var(--color-ink)]">CÂU {q.stt}:</span>
                             {isCorrect ? (
-                              <span className="flex items-center space-x-1 text-emerald-400 text-xs font-semibold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                              <span className="flex items-center space-x-1 text-emerald-700 dark:text-emerald-400 text-xs font-semibold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/25">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>Đúng (+{q.scoreEarned}đ)</span>
                               </span>
                             ) : isCorrect === false ? (
-                              <span className="flex items-center space-x-1 text-red-400 text-xs font-semibold bg-red-500/10 px-2 py-0.5 rounded border border-red-500/20">
+                              <span className="flex items-center space-x-1 text-rose-700 dark:text-rose-400 text-xs font-semibold bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/25">
                                 <XCircle className="w-3.5 h-3.5" />
                                 <span>Sai (0đ / {q.maxScore}đ)</span>
                               </span>
                             ) : (
-                              <span className="text-slate-400 text-xs bg-slate-800 px-2 py-0.5 rounded">Tự luận / Đang chấm</span>
+                              <span className="text-[var(--color-ink-2)] text-xs bg-[var(--color-paper-3)] border border-[var(--color-rule)] px-2 py-0.5 rounded">Tự luận / Đang chấm</span>
                             )}
                           </div>
 
                           <div className="flex items-center space-x-2">
                             {(!isStudentRole || previewStudentInfo) && (
-                              <div className="flex items-center space-x-1.5 bg-slate-950/80 px-2 py-1 rounded-lg border border-slate-800">
-                                <span className="text-[10px] text-slate-400 font-medium">GV sửa:</span>
+                              <div className="flex items-center space-x-1.5 bg-[var(--color-paper-3)] px-2 py-1 rounded-lg border border-[var(--color-rule)]">
+                                <span className="text-[11px] text-[var(--color-ink-2)] font-medium">GV sửa:</span>
                                 <button
                                   type="button"
                                   onClick={() => handleOverrideQuestion(q.stt, true)}
                                   title="Chấm câu này thành ĐÚNG"
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center space-x-1 transition ${
+                                  className={`px-2 py-1 min-h-[28px] rounded text-[11px] font-bold flex items-center space-x-1 transition ${
                                     isCorrect
-                                      ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 cursor-default'
-                                      : 'bg-emerald-950/50 hover:bg-emerald-600/30 text-emerald-400 border border-emerald-500/20'
+                                      ? 'bg-emerald-700 text-white cursor-default'
+                                      : 'bg-[var(--color-paper)] hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 cursor-pointer'
                                   }`}
                                 >
                                   <Check className="w-3 h-3" />
@@ -1678,10 +1743,10 @@ export default function ExamResult() {
                                   type="button"
                                   onClick={() => handleOverrideQuestion(q.stt, false)}
                                   title="Chấm câu này thành SAI"
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center space-x-1 transition ${
+                                  className={`px-2 py-1 min-h-[28px] rounded text-[11px] font-bold flex items-center space-x-1 transition ${
                                     isCorrect === false
-                                      ? 'bg-red-600/30 text-red-300 border border-red-500/40 cursor-default'
-                                      : 'bg-red-950/50 hover:bg-red-600/30 text-red-400 border border-red-500/20'
+                                      ? 'bg-rose-700 text-white cursor-default'
+                                      : 'bg-[var(--color-paper)] hover:bg-rose-500/15 text-rose-700 dark:text-rose-400 border border-rose-500/30 cursor-pointer'
                                   }`}
                                 >
                                   <X className="w-3 h-3" />
@@ -1689,11 +1754,11 @@ export default function ExamResult() {
                                 </button>
                               </div>
                             )}
-                            <span className="text-[11px] text-slate-500 uppercase tracking-wider">{q.type}</span>
+                            <span className="text-[11px] text-[var(--color-muted)] uppercase tracking-wider">{q.type}</span>
                           </div>
                         </div>
 
-                        <p className="text-sm text-slate-200 font-medium leading-relaxed mb-4 whitespace-pre-line">
+                        <p className="text-sm text-[var(--color-ink)] font-medium leading-relaxed mb-4 whitespace-pre-line">
                           {q.content}
                         </p>
 
@@ -1706,26 +1771,26 @@ export default function ExamResult() {
                                 ? q.correctAnswer.includes(optIdx)
                                 : Number(q.correctAnswer) === optIdx;
 
-                              let badgeClass = 'bg-slate-950/40 border-slate-800/80 text-slate-400';
+                              let badgeClass = 'bg-[var(--color-paper)] border-[var(--color-rule)] text-[var(--color-ink-2)]';
                               if (isActualCorrect) {
-                                badgeClass = 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300 font-medium';
+                                badgeClass = 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300 font-medium';
                               } else if (isUserPicked && !isActualCorrect) {
-                                badgeClass = 'bg-red-950/40 border-red-500/40 text-red-300';
+                                badgeClass = 'bg-rose-500/10 border-rose-500/40 text-rose-800 dark:text-rose-300';
                               }
 
                               return (
                                 <div key={optIdx} className={`p-2.5 rounded-xl border text-xs flex items-center space-x-2 ${badgeClass}`}>
-                                  <span className="font-bold w-5 h-5 rounded flex items-center justify-center bg-slate-800/80 text-[10px]">
+                                  <span className="font-bold w-5 h-5 rounded flex items-center justify-center bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[11px] shrink-0">
                                     {optLetter}
                                   </span>
                                   <span className="flex-1 truncate">{opt}</span>
                                   {isUserPicked && (
-                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 shrink-0">
                                       {(!isStudentRole || previewStudentInfo) ? 'Thí sinh chọn' : 'Lựa chọn của bạn'}
                                     </span>
                                   )}
                                   {isActualCorrect && (
-                                    <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                                    <Check className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                                   )}
                                 </div>
                               );
@@ -1733,26 +1798,26 @@ export default function ExamResult() {
                           </div>
                         )}
 
-                        <div className="bg-slate-950/80 rounded-xl p-3 text-xs space-y-1.5 border border-slate-800/60 mt-3">
+                        <div className="bg-[var(--color-paper)] rounded-xl p-3 text-xs space-y-1.5 border border-[var(--color-rule)] mt-3">
                           <div className="flex justify-between">
-                            <span className="text-slate-400">{(!isStudentRole || previewStudentInfo) ? 'Lựa chọn của thí sinh:' : 'Lựa chọn của bạn:'}</span>
-                            <span className={`font-bold ${isCorrect ? 'text-emerald-400' : 'text-red-400'}`}>
+                            <span className="text-[var(--color-ink-2)]">{(!isStudentRole || previewStudentInfo) ? 'Lựa chọn của thí sinh:' : 'Lựa chọn của bạn:'}</span>
+                            <span className={`font-bold ${isCorrect ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
                               {letterStudent}
                             </span>
                           </div>
                           <div className="flex justify-between">
-                            <span className="text-slate-400">Đáp án chính thức:</span>
-                            <span className="font-bold text-cyan-400">{officialDisplay}</span>
+                            <span className="text-[var(--color-ink-2)]">Đáp án chính thức:</span>
+                            <span className="font-bold text-cyan-700 dark:text-cyan-400">{officialDisplay}</span>
                           </div>
                         </div>
 
                         {q.explanation && (
-                          <div className="mt-3 p-3.5 bg-indigo-950/20 border border-indigo-500/20 rounded-xl text-xs">
-                            <div className="flex items-center space-x-1.5 text-indigo-400 font-bold mb-1">
+                          <div className="mt-3 p-3.5 bg-indigo-500/10 border border-indigo-500/25 rounded-xl text-xs">
+                            <div className="flex items-center space-x-1.5 text-indigo-700 dark:text-indigo-300 font-bold mb-1">
                               <Lightbulb className="w-4 h-4" />
                               <span>Lời giải thích chi tiết:</span>
                             </div>
-                            <p className="text-slate-300 leading-relaxed font-sans">{q.explanation}</p>
+                            <p className="text-[var(--color-ink)] leading-relaxed font-sans">{q.explanation}</p>
                           </div>
                         )}
                       </div>
@@ -1761,16 +1826,17 @@ export default function ExamResult() {
                 </div>
                 )}
 
-                {/* PHÂN HỆ CON 2: DANH MỤC BẢNG ĐIỂM TOÀN CA THI (CHO SINH VIÊN TRA CỨU & HIGHLIGHT) */}
+                {/* PHÂN HỆ CON 2: DANH MỤC BẢNG ĐIỂM TOÀN CA THI */}
                 {studentSubTab === 'CLASS_GRADEBOOK' && (
-                  <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 shadow-2xl space-y-4">
+                  <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-5 shadow-sm space-y-4">
                     {/* Toolbar tìm kiếm & Nút Highlight */}
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-2 flex-1 max-w-xl">
                         <div className="relative flex-1">
-                          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-3 pointer-events-none" />
+                          <Search className="w-4 h-4 text-[var(--color-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
                             type="text"
+                            aria-label="Tìm thí sinh theo tên, MSSV hoặc SBD trong ca thi"
                             value={studentClassSearch}
                             onChange={e => {
                               setStudentClassSearch(e.target.value);
@@ -1782,7 +1848,7 @@ export default function ExamResult() {
                               if (e.key === 'Enter') handleHighlightStudent();
                             }}
                             placeholder={isStudentRole ? "Tìm tên bạn, MSSV hoặc SBD trong ca thi..." : "Tìm tên thí sinh, MSSV hoặc SBD..."}
-                            className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-[var(--color-azure)]"
+                            className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl pl-9 pr-3 py-2 text-base sm:text-xs text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:outline-none focus:border-[var(--color-azure)]"
                           />
                         </div>
 
@@ -1794,44 +1860,45 @@ export default function ExamResult() {
                               setStudentClassSearch(myTerm);
                               handleHighlightStudent(myTerm);
                             }}
-                            className="px-3 py-2 eg-glass-pill text-[var(--color-azure)] rounded-xl text-xs font-bold transition flex items-center space-x-1.5 active:scale-95 cursor-pointer shrink-0"
-                            title="Tự động tìm kiếm và highlight vị trí của bạn trong bảng điểm"
+                            className="px-3 py-2 min-h-[36px] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-royal)] dark:text-[var(--color-azure)] rounded-xl text-xs font-bold transition flex items-center space-x-1.5 active:scale-95 cursor-pointer shrink-0"
+                            title="Tìm và đánh dấu bài của bạn trong bảng điểm"
                           >
                             <UserSquare2 className="w-3.5 h-3.5" />
-                            <span>Định Vị Bài Của Tôi</span>
+                            <span>Bài của tôi</span>
                           </button>
                         )}
 
                         <button
                           type="button"
                           onClick={() => handleHighlightStudent()}
-                          className="px-3.5 py-2 eg-btn-gradient text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shadow-md active:scale-95 cursor-pointer shrink-0"
+                          className="px-3.5 py-2 min-h-[36px] eg-btn-gradient text-white rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shadow-sm active:scale-95 cursor-pointer shrink-0"
                         >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Highlight Thí Sinh</span>
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Đánh dấu thí sinh</span>
                         </button>
 
                         {highlightedStudentId && (
                           <button
                             type="button"
                             onClick={() => setHighlightedStudentId(null)}
-                            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs transition cursor-pointer shrink-0"
-                            title="Bỏ Highlight"
+                            aria-label="Bỏ đánh dấu thí sinh"
+                            className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center rounded-xl bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] text-xs transition cursor-pointer shrink-0"
+                            title="Bỏ đánh dấu"
                           >
                             <X className="w-4 h-4" />
                           </button>
                         )}
                       </div>
 
-                      <span className="text-xs text-slate-400 self-end sm:self-center">
-                        Bấm <b>"Highlight Thí Sinh"</b> để cuộn đến & làm nổi bật dòng của sinh viên
+                      <span className="text-xs text-[var(--color-muted)] self-end sm:self-center">
+                        Bấm <b>&quot;Đánh dấu thí sinh&quot;</b> để cuộn đến và làm nổi bật dòng sinh viên
                       </span>
                     </div>
 
                     {/* Bảng Danh mục Điểm Thi */}
-                    <div className="overflow-x-auto rounded-2xl border border-slate-800">
-                      <table className="w-full text-left text-xs text-slate-300">
-                        <thead className="bg-slate-950 text-slate-400 font-bold uppercase text-[10px] tracking-wider border-b border-slate-800">
+                    <div className="overflow-x-auto rounded-2xl border border-[var(--color-rule)] bg-[var(--color-paper)]">
+                      <table className="w-full text-left text-xs text-[var(--color-ink)]">
+                        <thead className="bg-[var(--color-paper-3)] text-[var(--color-ink-2)] font-bold uppercase text-[11px] tracking-wider border-b border-[var(--color-rule)]">
                           <tr>
                             <th className="py-3 px-4">Hạng</th>
                             <th className="py-3 px-4">SBD</th>
@@ -1844,14 +1911,13 @@ export default function ExamResult() {
                             {!isStudentRole && <th className="py-3 px-4 text-right">Xem Bài Làm</th>}
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800/60 font-sans">
+                        <tbody className="divide-y divide-[var(--color-rule)] font-sans">
                           {classStudentsList.map((st, idx) => {
                             const isHighlighted = highlightedStudentId === st.id;
                             const currentUserName = user?.fullName?.trim().toLowerCase();
                             const currentCandidateCode = studentResult?.student?.candidateCode?.trim().toLowerCase();
                             const currentStudentCode = (studentResult?.student as any)?.studentCode?.trim().toLowerCase();
 
-                            // Nhận diện dòng bài thi của sinh viên hiện tại chính xác duy nhất (chỉ áp dụng cho sinh viên)
                             const isMe = isStudentRole && (currentUserName
                               ? (st.studentName?.trim().toLowerCase() === currentUserName)
                               : (currentCandidateCode
@@ -1864,52 +1930,64 @@ export default function ExamResult() {
                               <tr
                                 id={`row-student-${st.id}`}
                                 key={st.id || idx}
-                                className={`transition-all duration-300 ${
+                                className={`transition-colors duration-200 ${
                                   isHighlighted
-                                    ? 'bg-[var(--color-electric)]/25 border-l-4 border-l-[var(--color-azure)] ring-2 ring-[var(--color-azure)]/50 shadow-xl'
+                                    ? 'bg-[var(--color-electric)]/15 ring-1 ring-[var(--color-azure)]/50'
                                     : isMe
-                                    ? 'bg-slate-800/35 border-l-2 border-l-cyan-500/60'
-                                    : 'hover:bg-slate-800/40'
+                                    ? 'bg-[var(--color-paper-3)]/80'
+                                    : 'hover:bg-[var(--color-paper-3)]/60'
                                 }`}
                               >
-                                <td className="py-3 px-4 font-mono font-bold">
-                                  {st.rank === 1 ? '🥇 Top 1' : st.rank === 2 ? '🥈 Top 2' : st.rank === 3 ? '🥉 Top 3' : `#${st.rank}`}
+                                <td className="py-3 px-4 font-mono font-bold tabular-nums">
+                                  {st.rank <= 3 ? (
+                                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                      st.rank === 1
+                                        ? 'bg-amber-400 text-slate-950'
+                                        : st.rank === 2
+                                        ? 'bg-[var(--color-paper-3)] text-[var(--color-ink)] border border-[var(--color-rule)]'
+                                        : 'bg-orange-500/15 text-orange-800 dark:text-orange-300 border border-orange-500/30'
+                                    }`}>
+                                      Top {st.rank}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[var(--color-muted)]">#{st.rank}</span>
+                                  )}
                                 </td>
-                                <td className="py-3 px-4 font-mono font-bold text-cyan-400">{st.candidateCode}</td>
-                                <td className="py-3 px-4 font-mono text-slate-300">{st.studentCode}</td>
+                                <td className="py-3 px-4 font-mono font-bold text-cyan-700 dark:text-cyan-400">{st.candidateCode}</td>
+                                <td className="py-3 px-4 font-mono text-[var(--color-ink-2)]">{st.studentCode}</td>
                                 <td className="py-3 px-4">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-bold text-white">{st.studentName}</span>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-[var(--color-ink)]">{st.studentName}</span>
                                     {isHighlighted && (
-                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-[var(--color-azure)] text-white shadow-sm flex items-center gap-1 animate-pulse">
-                                        {isMe ? '🎯 BÀI CỦA BẠN' : '🎯 ĐANG CHỌN'}
+                                      <span className="px-2 py-0.5 rounded-full text-[11px] font-black uppercase bg-[var(--color-royal)] text-white shadow-2xs">
+                                        {isMe ? 'BÀI CỦA BẠN' : 'ĐANG CHỌN'}
                                       </span>
                                     )}
                                     {!isHighlighted && isMe && (
-                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 flex items-center gap-1">
+                                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">
                                         (Bạn)
                                       </span>
                                     )}
                                   </div>
                                 </td>
-                                <td className="py-3 px-4 text-center font-mono font-black text-sm">
-                                  <span className={scoreNum >= 9.0 ? 'text-indigo-400 font-extrabold' : scoreNum >= 8.0 ? 'text-cyan-400' : scoreNum >= 5.0 ? 'text-emerald-400' : 'text-red-400'}>
+                                <td className="py-3 px-4 text-center font-mono font-black text-sm tabular-nums">
+                                  <span className={scoreNum >= 9.0 ? 'text-indigo-700 dark:text-indigo-400 font-extrabold' : scoreNum >= 8.0 ? 'text-cyan-700 dark:text-cyan-400' : scoreNum >= 5.0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}>
                                     {scoreNum.toFixed(2)}
                                   </span>
                                 </td>
                                 <td className="py-3 px-4 text-center">
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    scoreNum >= 9.0 ? 'bg-indigo-500/10 text-indigo-400' : scoreNum >= 8.0 ? 'bg-cyan-500/10 text-cyan-400' : scoreNum >= 6.5 ? 'bg-emerald-500/10 text-emerald-400' : scoreNum >= 5.0 ? 'bg-amber-500/10 text-amber-400' : 'bg-rose-500/10 text-rose-400'
+                                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                                    scoreNum >= 9.0 ? 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300' : scoreNum >= 8.0 ? 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400' : scoreNum >= 6.5 ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : scoreNum >= 5.0 ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300' : 'bg-rose-500/10 text-rose-700 dark:text-rose-400'
                                   }`}>
                                     {scoreNum >= 9.0 ? 'Xuất sắc' : scoreNum >= 8.0 ? 'Giỏi' : scoreNum >= 6.5 ? 'Khá' : scoreNum >= 5.0 ? 'Trung bình' : 'Chưa đạt'}
                                   </span>
                                 </td>
                                 <td className="py-3 px-4 text-center">
-                                  <span className="px-2 py-0.5 rounded-full font-mono text-[11px] font-bold bg-emerald-500/10 text-emerald-400">
+                                  <span className="px-2 py-0.5 rounded-full font-mono text-[11px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 tabular-nums">
                                     {st.trustScore} / 100
                                   </span>
                                 </td>
-                                <td className="py-3 px-4 text-center text-slate-400 text-xs">
+                                <td className="py-3 px-4 text-center text-[var(--color-ink-2)] text-xs">
                                   {st.status}
                                 </td>
                                 {!isStudentRole && (
@@ -1920,7 +1998,7 @@ export default function ExamResult() {
                                         handleInspectCandidate(st);
                                         setStudentSubTab('PERSONAL');
                                       }}
-                                      className="px-3 py-1.5 rounded-full eg-btn-gradient text-white font-bold text-[11px] transition inline-flex items-center space-x-1 cursor-pointer shadow-xs active:scale-95"
+                                      className="px-3 py-1.5 min-h-[34px] rounded-full eg-btn-gradient text-white font-bold text-[11px] transition inline-flex items-center space-x-1 cursor-pointer shadow-2xs active:scale-95"
                                     >
                                       <Eye className="w-3.5 h-3.5" />
                                       <span>Xem bài</span>
@@ -1932,7 +2010,7 @@ export default function ExamResult() {
                           })}
                           {classStudentsList.length === 0 && (
                             <tr>
-                              <td colSpan={8} className="py-8 text-center text-slate-500 text-xs">
+                              <td colSpan={isStudentRole ? 8 : 9} className="py-8 text-center text-[var(--color-muted)] text-xs">
                                 Đang tải danh sách thí sinh ca thi...
                               </td>
                             </tr>
@@ -1949,115 +2027,132 @@ export default function ExamResult() {
           </div>
         )}
 
-        {/* ── MODAL PHÚC KHẢO (APPEAL MODAL) ── */}
-        {showAppealModal && (
-          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl animate-in zoom-in-95">
-              <h3 className="text-base font-bold text-white mb-2">Đơn Yêu Cầu Phúc Khảo</h3>
-              <p className="text-xs text-slate-400 mb-4 leading-relaxed">
-                Vui lòng nêu rõ số thứ tự câu hỏi và lý do bạn muốn Hội đồng Chấm thi rà soát lại bài làm.
-              </p>
+        {/* ── MODAL TẠO MẪU ĐƠN PHÚC KHẢO ── */}
+        <Modal
+          isOpen={showAppealModal}
+          onClose={() => setShowAppealModal(false)}
+          title="Tạo mẫu đơn yêu cầu phúc khảo"
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-4">
+            <p className="text-xs text-[var(--color-ink-2)] leading-relaxed">
+              Vui lòng nêu rõ số thứ tự câu hỏi và lý do bạn muốn Hội đồng Chấm thi rà soát lại. Hệ thống sẽ tạo và sao chép mẫu đơn để bạn gửi trực tiếp tới Giảng viên hoặc Phòng Khảo thí.
+            </p>
 
+            <div>
+              <label htmlFor="appeal-reason" className="block text-xs font-semibold text-[var(--color-ink)] mb-1.5">
+                Nội dung lý do phúc khảo:
+              </label>
               <textarea
+                id="appeal-reason"
                 rows={4}
                 value={appealReason}
                 onChange={e => setAppealReason(e.target.value)}
                 placeholder="VD: Em xin phép phúc khảo câu số 14, lý do theo giáo trình trang 112 thì..."
-                className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl p-3 text-base sm:text-xs text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-azure)]/40"
               />
+            </div>
 
-              <div className="flex items-center space-x-3 mt-4">
-                <button
-                  onClick={() => setShowAppealModal(false)}
-                  className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-xl transition"
-                >
-                  Hủy bỏ
-                </button>
-                <button
-                  onClick={handleSendAppeal}
-                  className="flex-1 py-2 eg-btn-gradient text-white font-bold text-xs rounded-xl shadow-md transition cursor-pointer"
-                >
-                  Gửi đơn phúc khảo
-                </button>
-              </div>
+            <div className="flex items-center space-x-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAppealModal(false)}
+                className="flex-1 py-2.5 min-h-[40px] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink)] text-xs font-medium rounded-xl transition"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                onClick={handleSendAppeal}
+                className="flex-1 py-2.5 min-h-[40px] eg-btn-gradient text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer"
+              >
+                Sao chép mẫu đơn phúc khảo
+              </button>
             </div>
           </div>
-        )}
+        </Modal>
 
         {/* ── MODAL ĐIỀU CHỈNH ĐIỂM CHÍNH THỨC DÀNH CHO GIẢNG VIÊN ── */}
-        {showOverrideModal && (
-          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-slate-900 border border-[var(--color-azure)]/30 rounded-2xl max-w-md w-full p-6 shadow-2xl animate-in zoom-in-95">
-              <div className="flex items-center justify-between mb-3">
-                <div className="flex items-center space-x-2">
-                  <div className="w-8 h-8 rounded-lg bg-[var(--color-electric)]/20 text-[var(--color-azure)] flex items-center justify-center">
-                    <SlidersHorizontal className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-white">Điều chỉnh Điểm Thí Sinh</h3>
-                    <p className="text-[11px] text-slate-400">Can thiệp điểm tổng kết của Giảng viên</p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setShowOverrideModal(false)}
-                  className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+        <Modal
+          isOpen={showOverrideModal}
+          onClose={() => setShowOverrideModal(false)}
+          title="Điều chỉnh điểm thí sinh"
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-4">
+            <div className="flex items-center space-x-2 text-xs text-[var(--color-ink-2)]">
+              <div className="w-8 h-8 rounded-lg bg-[var(--color-electric)]/15 text-[var(--color-royal)] dark:text-[var(--color-azure)] flex items-center justify-center shrink-0">
+                <SlidersHorizontal className="w-4 h-4" />
               </div>
+              <span>Can thiệp điểm tổng kết chính thức của Giảng viên</span>
+            </div>
 
-              <div className="space-y-4 my-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Điểm số chính thức mới (Thang 10):
-                  </label>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0"
-                    max="10"
-                    value={overrideScoreInput}
-                    onChange={e => setOverrideScoreInput(e.target.value)}
-                    placeholder="VD: 8.5"
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-cyan-400 font-bold focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                  />
-                </div>
+            <div>
+              <label htmlFor="override-score" className="block text-xs font-semibold text-[var(--color-ink)] mb-1.5">
+                Điểm số chính thức mới (Thang 10):
+              </label>
+              <input
+                id="override-score"
+                type="number"
+                step="0.05"
+                min="0"
+                max="10"
+                value={overrideScoreInput}
+                onChange={e => setOverrideScoreInput(e.target.value)}
+                placeholder="VD: 8.5"
+                className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-[var(--color-royal)] dark:text-[var(--color-azure)] font-bold font-mono focus:outline-none focus:ring-2 focus:ring-[var(--color-azure)]/40"
+              />
+            </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Lý do điều chỉnh điểm:
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={overrideScoreReason}
-                    onChange={e => setOverrideScoreReason(e.target.value)}
-                    placeholder="VD: Chấp nhận phúc khảo câu 14 do tài liệu tham khảo đúng; hoặc cộng 0.5 điểm chuyên cần..."
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-cyan-500"
-                  />
-                </div>
-              </div>
+            <div>
+              <label htmlFor="override-reason" className="block text-xs font-semibold text-[var(--color-ink)] mb-1.5">
+                Lý do điều chỉnh điểm:
+              </label>
+              <textarea
+                id="override-reason"
+                rows={3}
+                value={overrideScoreReason}
+                onChange={e => setOverrideScoreReason(e.target.value)}
+                placeholder="VD: Chấp nhận phúc khảo câu 14 do tài liệu tham khảo đúng; hoặc cộng 0.5 điểm chuyên cần..."
+                className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl p-3 text-base sm:text-xs text-[var(--color-ink)] placeholder:text-[var(--color-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--color-azure)]/40"
+              />
+            </div>
 
-              <div className="flex items-center space-x-3 mt-6">
-                <button
-                  type="button"
-                  onClick={() => setShowOverrideModal(false)}
-                  disabled={isOverridingScore}
-                  className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium rounded-xl transition"
-                >
-                  Đóng
-                </button>
-                <button
-                  type="button"
-                  onClick={handleConfirmOverrideTotalScore}
-                  disabled={isOverridingScore}
-                  className="flex-1 py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-indigo-600/30 transition disabled:opacity-50"
-                >
-                  {isOverridingScore ? 'Đang lưu...' : 'Lưu Điểm Mới'}
-                </button>
-              </div>
+            <div className="flex items-center space-x-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowOverrideModal(false)}
+                disabled={isOverridingScore}
+                className="flex-1 py-2.5 min-h-[40px] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink)] text-xs font-medium rounded-xl transition disabled:opacity-50"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmOverrideTotalScore}
+                disabled={isOverridingScore}
+                className="flex-1 py-2.5 min-h-[40px] bg-[var(--color-accent)] hover:opacity-90 text-white font-bold text-xs rounded-xl shadow-sm transition disabled:opacity-50 cursor-pointer"
+              >
+                {isOverridingScore ? 'Đang lưu…' : 'Lưu Điểm Mới'}
+              </button>
             </div>
           </div>
-        )}
+        </Modal>
+
+        {/* ── XÁC NHẬN CÔNG BỐ HOẶC NIÊM PHONG KẾT QUẢ CA THI ── */}
+        <ConfirmDialog
+          isOpen={showPublishConfirm}
+          onClose={() => setShowPublishConfirm(false)}
+          onConfirm={executePublishGrades}
+          loading={isPublishing}
+          title={workspaceData?.session?.gradingStatus === 'PUBLISHED' ? 'Tạm ẩn kết quả ca thi?' : 'Công bố kết quả cho thí sinh?'}
+          description={workspaceData?.session?.gradingStatus === 'PUBLISHED'
+            ? 'Sinh viên sẽ tạm thời không xem được điểm số và đáp án chi tiết trong thời gian rà soát.'
+            : 'Toàn bộ thí sinh trong ca thi sẽ ngay lập tức được tra cứu điểm chính thức và đối chiếu đáp án chi tiết.'}
+          confirmLabel={workspaceData?.session?.gradingStatus === 'PUBLISHED' ? 'Khóa để rà soát' : 'Công bố kết quả'}
+          cancelLabel="Hủy bỏ"
+          variant={workspaceData?.session?.gradingStatus === 'PUBLISHED' ? 'warning' : 'primary'}
+        />
 
       </div>
     </div>

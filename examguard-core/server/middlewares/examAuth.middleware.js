@@ -1,0 +1,209 @@
+const ExamSession = require('../models/examSession.model');
+const ExamStudent = require('../models/examStudent.model');
+const ExamViolation = require('../models/examViolation.model');
+
+const ADMIN_ROLES = new Set(['admin', 'superadmin', 'system_admin', 'administrator']);
+const STAFF_OR_ADMIN_ROLES = new Set([
+  'admin',
+  'superadmin',
+  'system_admin',
+  'administrator',
+  'teacher',
+  'lecturer',
+  'giang_vien',
+  'proctor',
+  'giam_thi',
+  'staff',
+  'academic_staff',
+  'inspector',
+  'thanh_tra',
+  'dean',
+  'department_head',
+  'truong_khoa',
+]);
+
+function extractUserRoles(user) {
+  if (!user) return [];
+  const raw = [];
+  if (typeof user.role === 'string') raw.push(user.role);
+  if (user.role && typeof user.role === 'object' && user.role.name) raw.push(user.role.name);
+  if (typeof user.roleName === 'string') raw.push(user.roleName);
+  if (Array.isArray(user.roles)) {
+    for (const r of user.roles) {
+      if (typeof r === 'string') raw.push(r);
+      else if (r && r.name) raw.push(r.name);
+    }
+  }
+  return raw.map((r) => String(r).trim().toLowerCase()).filter(Boolean);
+}
+
+function isAdminUser(user) {
+  const roles = extractUserRoles(user);
+  return roles.some((r) => ADMIN_ROLES.has(r));
+}
+
+function isStaffOrAdminUser(user) {
+  const roles = extractUserRoles(user);
+  return roles.some((r) => STAFF_OR_ADMIN_ROLES.has(r));
+}
+
+/**
+ * RBAC Guard: Chặn thí sinh / người dùng không phải Cán bộ, Giảng viên hoặc Admin.
+ */
+function requireStaffOrAdmin(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Yêu cầu xác thực danh tính để truy cập chức năng này.'
+    });
+  }
+  if (!isStaffOrAdminUser(req.user)) {
+    return res.status(403).json({
+      success: false,
+      code: 'FORBIDDEN_ROLE',
+      message: 'Truy cập bị từ chối: Chỉ Giảng viên, Giám thị hoặc Quản trị viên mới có quyền thực hiện.'
+    });
+  }
+  return next();
+}
+
+/**
+ * RULE-SEC-03: Khóa quyền can thiệp phòng thi của Giám thị/Giảng viên
+ * ngoài khung giờ [startTime - 15 phút, endTime + 15 phút]. Chỉ Admin được miễn trừ.
+ */
+async function enforceProctorTimeWindow(req, res, next) {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, message: 'Chưa xác thực tài khoản.' });
+    }
+    if (isAdminUser(req.user)) {
+      return next();
+    }
+
+    let session = null;
+    const directSessionId = req.params.sessionId || req.body?.sessionId || req.query?.sessionId;
+    if (directSessionId) {
+      session = await ExamSession.findById(directSessionId).select('startTime endTime status code title proctorConfig');
+    } else if (req.params.examStudentId) {
+      const es = await ExamStudent.findById(req.params.examStudentId).populate('session', 'startTime endTime status code title proctorConfig');
+      session = es?.session || null;
+    } else if (req.params.violationId) {
+      const v = await ExamViolation.findById(req.params.violationId).populate('session', 'startTime endTime status code title proctorConfig');
+      session = v?.session || null;
+    } else if (req.params.id) {
+      // Thử tìm theo ExamSession trước, nếu không thấy thì thử ExamStudent hoặc ExamViolation
+      session = await ExamSession.findById(req.params.id).select('startTime endTime status code title proctorConfig');
+      if (!session) {
+        const es = await ExamStudent.findById(req.params.id).populate('session', 'startTime endTime status code title proctorConfig');
+        if (es?.session) session = es.session;
+      }
+      if (!session) {
+        const v = await ExamViolation.findById(req.params.id).populate('session', 'startTime endTime status code title proctorConfig');
+        if (v?.session) session = v.session;
+      }
+    }
+
+    if (!session || !session.startTime || !session.endTime) {
+      return next();
+    }
+
+    const { resolveEffectiveSessionConfig } = require('../utils/proctorConfig.helper');
+    const effCfg = await resolveEffectiveSessionConfig(session);
+    const rawEarly =
+      effCfg.earlyCheckInMinutes !== undefined && Number.isFinite(Number(effCfg.earlyCheckInMinutes))
+        ? Number(effCfg.earlyCheckInMinutes)
+        : 30;
+    const preMin = effCfg.enableEarlyEntryLimit !== false && rawEarly > 0 ? Math.max(15, rawEarly) : 30;
+    const postMin = Math.max(15, Number(effCfg.lateLockMinutes || 15));
+
+    const nowMs = Date.now();
+    const startMs = new Date(session.startTime).getTime() - preMin * 60 * 1000;
+    const endMs = new Date(session.endTime).getTime() + postMin * 60 * 1000;
+
+    if (nowMs < startMs || nowMs > endMs) {
+      return res.status(403).json({
+        success: false,
+        code: 'PROCTOR_WINDOW_CLOSED',
+        message: `RULE-SEC-03: Cán bộ coi thi không được phép can thiệp ngoài khung giờ [startTime - ${preMin} phút, endTime + ${postMin} phút]. Liên hệ Quản trị viên nếu cần đặc cách.`
+      });
+    }
+
+    return next();
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi kiểm tra khung giờ coi thi: ' + err.message
+    });
+  }
+}
+
+/**
+ * RBAC Guard: Chỉ cho phép Quản trị viên (Admin).
+ */
+function requireAdmin(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Yêu cầu xác thực danh tính để truy cập chức năng này.'
+    });
+  }
+  if (!isAdminUser(req.user)) {
+    return res.status(403).json({
+      success: false,
+      code: 'ADMIN_ONLY',
+      message: 'Truy cập bị từ chối: Chỉ Quản trị viên (Admin) mới được phép thay đổi cấu hình hệ thống.'
+    });
+  }
+  return next();
+}
+
+/**
+ * Chống IDOR: Kiểm tra req.user có phải chính chủ của examStudent hoặc là Cán bộ/Admin không.
+ */
+function verifyCandidateOwnership(user, examStudent) {
+  if (!user || !examStudent) return false;
+  if (isStaffOrAdminUser(user)) return true;
+
+  const reqUserId = user._id ? String(user._id) : null;
+  const reqEmail = user.email ? String(user.email).trim().toLowerCase() : null;
+  const studentDoc = examStudent.student;
+
+  const ownerIds = new Set(
+    [
+      examStudent.user ? String(examStudent.user) : null,
+      studentDoc && typeof studentDoc === 'object' ? (studentDoc.user ? String(studentDoc.user) : null) : null,
+      studentDoc && typeof studentDoc === 'object' ? (studentDoc.userId ? String(studentDoc.userId) : null) : null,
+      studentDoc && typeof studentDoc === 'object' ? (studentDoc._id ? String(studentDoc._id) : null) : null,
+      typeof studentDoc === 'string' || studentDoc?._bsontype ? String(studentDoc) : null,
+    ].filter(Boolean)
+  );
+
+  if (reqUserId && ownerIds.has(reqUserId)) {
+    return true;
+  }
+
+  const studentEmail =
+    studentDoc && typeof studentDoc === 'object' && studentDoc.email
+      ? String(studentDoc.email).trim().toLowerCase()
+      : null;
+  if (reqEmail && studentEmail && reqEmail === studentEmail) {
+    return true;
+  }
+
+  if (user.studentCode && studentDoc && typeof studentDoc === 'object' && studentDoc.studentCode) {
+    if (String(user.studentCode).trim().toUpperCase() === String(studentDoc.studentCode).trim().toUpperCase()) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+module.exports = {
+  isAdminUser,
+  isStaffOrAdminUser,
+  requireStaffOrAdmin,
+  requireAdmin,
+  verifyCandidateOwnership,
+  enforceProctorTimeWindow,
+};

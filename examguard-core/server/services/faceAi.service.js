@@ -8,7 +8,7 @@ const FACE_AI_URL = (process.env.FACE_AI_URL || 'http://127.0.0.1:8000').replace
 const INTERNAL_AI_SECRET = process.env.INTERNAL_AI_SECRET || (
   process.env.NODE_ENV === 'production'
     ? (() => { throw new Error('❌ BẢO MẬT: Bắt buộc cấu hình biến INTERNAL_AI_SECRET trong file .env trên Production!'); })()
-    : 'FaceAI_Internal_Microservice_Secret_Key_999'
+    : 'ExamGuard_AI_Internal_Microservice_Secret_Key_999'
 );
 
 /**
@@ -97,12 +97,23 @@ async function enrollMultiAngle({
   fullName,
   department,
   checkQuality = true,
+  requireStraight = true,
+  minAngles = 5,
+  rejectOcclusion = true,
+  checkCrossAngle = true,
+  crossAngleMinSim = 0.45,
+  preventDuplicate = true,
+  duplicateThreshold = 0.70,
+  excludeIds = [],
 }) {
   const path = '/v1/face/enroll-multi-angle';
   const formData = new FormData();
   formData.append('employee_id', String(employeeId));
   if (fullName) formData.append('full_name', String(fullName));
   if (department) formData.append('department', String(department));
+  if (Array.isArray(excludeIds) && excludeIds.length > 0) {
+    formData.append('exclude_ids', JSON.stringify([...new Set(excludeIds.filter(Boolean).map(String))]));
+  }
 
   const angles = ['straight', 'left', 'right', 'up', 'down'];
   for (const ang of angles) {
@@ -115,12 +126,22 @@ async function enrollMultiAngle({
     }
   }
 
-  const url = `${FACE_AI_URL}${path}?check_quality=${checkQuality ? 'true' : 'false'}`;
+  const qs = new URLSearchParams({
+    check_quality: checkQuality ? 'true' : 'false',
+    require_straight: requireStraight ? 'true' : 'false',
+    min_angles: String(Math.max(1, Math.min(5, Number(minAngles) || 5))),
+    reject_occlusion: rejectOcclusion ? 'true' : 'false',
+    check_cross_angle: checkCrossAngle ? 'true' : 'false',
+    cross_angle_min_sim: String(Number(crossAngleMinSim) || 0.45),
+    prevent_duplicate: preventDuplicate ? 'true' : 'false',
+    duplicate_threshold: String(Number(duplicateThreshold) || 0.70),
+  });
+  const url = `${FACE_AI_URL}${path}?${qs.toString()}`;
   const res = await fetch(url, {
     method: 'POST',
     headers: { ...getHmacHeaders('POST', path) },
     body: formData,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(18000),
   });
 
   if (!res.ok) {
@@ -229,19 +250,75 @@ async function clearAllFaces() {
 /**
  * Phân tích chuyên sâu frame phòng thi (Face count, Pose, Gian lận, Phone detection)
  */
-async function inspectProctorFrame(imageBuffer, studentId = null, filename = 'frame.jpg') {
+async function extractEmbedding(imageBuffer, filename = 'anchor.jpg') {
+  const path = '/v1/face/extract-embedding';
+  const formData = new FormData();
+  formData.append('image', new Blob([imageBuffer], { type: 'image/jpeg' }), filename);
+
+  const res = await fetch(`${FACE_AI_URL}${path}`, {
+    method: 'POST',
+    headers: { ...getHmacHeaders('POST', path) },
+    body: formData,
+    signal: AbortSignal.timeout(8000),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Face AI extract-embedding failed: ${res.status} ${errText}`);
+  }
+
+  return await res.json();
+}
+
+/**
+ * Phân tích chuyên sâu frame phòng thi (Face count, Pose, Gian lận, Phone detection)
+ */
+async function inspectProctorFrame(imageBuffer, studentId = null, filename = 'frame.jpg', options = {}) {
   const path = '/v1/proctor/inspect-frame';
   const formData = new FormData();
   formData.append('image', new Blob([imageBuffer], { type: 'image/jpeg' }), filename);
   if (studentId) {
-    formData.append('student_id', studentId);
+    formData.append('student_id', String(studentId));
+  }
+  if (Array.isArray(options.candidateIds) && options.candidateIds.length > 0) {
+    formData.append('candidate_ids', JSON.stringify(options.candidateIds));
+  }
+  if (Array.isArray(options.staffIds) && options.staffIds.length > 0) {
+    formData.append('staff_ids', JSON.stringify(options.staffIds));
+  }
+  if (options.deploymentMode) {
+    formData.append('deployment_mode', String(options.deploymentMode));
+  }
+  if (options.enableLiveness !== undefined) {
+    formData.append('enable_liveness', String(Boolean(options.enableLiveness)));
+  }
+  if (options.livenessMode) {
+    formData.append('liveness_mode', String(options.livenessMode));
+  }
+  if (options.enablePose !== undefined) {
+    formData.append('enable_pose', String(Boolean(options.enablePose)));
+  }
+  if (options.enableFaceVerify !== undefined) {
+    formData.append('enable_face_verify', String(Boolean(options.enableFaceVerify)));
+  }
+  if (options.enableOcclusion !== undefined) {
+    formData.append('enable_occlusion', String(Boolean(options.enableOcclusion)));
+  }
+  if (options.enableEyeGaze !== undefined) {
+    formData.append('enable_eye_gaze', String(Boolean(options.enableEyeGaze)));
+  }
+  if (options.configOverrides && typeof options.configOverrides === 'object') {
+    formData.append('config_json', JSON.stringify(options.configOverrides));
+  }
+  if (Array.isArray(options.anchorEmbedding) && options.anchorEmbedding.length > 0) {
+    formData.append('anchor_embedding', JSON.stringify(options.anchorEmbedding));
   }
 
   const res = await fetch(`${FACE_AI_URL}${path}`, {
     method: 'POST',
     headers: { ...getHmacHeaders('POST', path) },
     body: formData,
-    signal: AbortSignal.timeout(6000),
+    signal: AbortSignal.timeout(8000),
   });
 
   if (!res.ok) {
@@ -303,6 +380,28 @@ async function evaluateAntiCheat({ sessionId, studentId, eventType, details = {}
   return await res.json();
 }
 
+/**
+ * Đồng bộ ngưỡng cấu hình Admin sang bộ nhớ của Python Face AI Microservice
+ */
+async function syncRuntimeConfig(configPayload = {}) {
+  const path = '/v1/proctor/runtime-config';
+  try {
+    const res = await fetch(`${FACE_AI_URL}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getHmacHeaders('POST', path),
+      },
+      body: JSON.stringify(configPayload),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return { success: false, status: res.status };
+    return await res.json();
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
 module.exports = {
   getHmacHeaders,
   checkHealth,
@@ -314,6 +413,8 @@ module.exports = {
   listFaces,
   clearAllFaces,
   inspectProctorFrame,
+  extractEmbedding,
   analyzeBatch,
   evaluateAntiCheat,
+  syncRuntimeConfig,
 };

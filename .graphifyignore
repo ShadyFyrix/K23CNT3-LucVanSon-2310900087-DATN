@@ -1,0 +1,99 @@
+# ==============================================================================
+# Graphify Exclusion Rules (.graphifyignore) — ExamGuard AI (DATN)
+# ==============================================================================
+# Root-anchored patterns (/dir/) prevent dropping legitimate nested modules
+# such as examguard-core/server/scratch/link_campus_room.js or
+# examguard-core/server/models/*.js.
+
+# --- 1. VCS & Agent / Tooling Metadata ---
+.git/
+.agents/
+.hallmark/
+.impeccable/
+.codegraph/
+.graphify/
+graphify-out/
+.vscode/
+.idea/
+
+# --- 2. Dependencies, Virtual Environments & Build Outputs ---
+node_modules/
+venv/
+.venv/
+/env/
+/ENV/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+coverage/
+
+# --- 3. Vendored Third-Party Skills & Root Ad-Hoc Scratch ---
+# Root-anchored so examguard-core/server/scratch/link_campus_room.js is kept!
+/skills/
+/scratch/
+
+# --- 4. Secrets & Environment Files (Keep Templates) ---
+.env
+.env.*
+!.env.example
+
+# --- 5. Runtime Uploads, AI Binary Weights & Biometric Data ---
+uploads/
+registered_faces/
+/examguard-ai/data/models/
+/examguard-ai/data/registered_faces/
+/examguard-ai/data/faces_vector_db.json
+*.onnx
+
+# --- 6. OS Metadata, Runtime Logs, PIDs & Binary Media ---
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.examguard_pids
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.ico
+*.mp4
+*.mov
+*.webm
+*.mkv
+*.avi
+*.m4v
+*.mp3
+*.wav
+*.m4a
+*.ogg
+
+# --- 7. Graduation Thesis Reports, UML Exports & Report Helper Scripts ---
+2310900087-*
+*BaoCao*
+*BAO_CAO*
+*De_cuong*
+PL03_*
+/HUONG_DAN_CHUAN_HOA_BAO_CAO_DATN.md
+/CHUYEN_GIA_PHAN_TICH_KHAO_SAT_HE_THONG.md
+/CHUYEN_GIA_PHAN_TICH_KHAO_SAT_HE_THONG.html
+/KHẢO SÁT VÀ PHÂN TÍCH HỆ THỐNG.md
+/PHAN_TICH_HE_THONG*
+/PLANTUML_*
+/t_i_li_u_*
+/build_full_report_html.py
+/generate_vp_projects.py
+*.puml
+*.vpp
+*.vpp.bak*
+*.lck
+/VP_Diagrams/
+/VP_Diagrams_Chuan/
+/VP_Diagrams_V3/

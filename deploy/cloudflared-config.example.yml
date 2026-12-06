@@ -1,0 +1,14 @@
+# Mẫu cấu hình Cloudflare Tunnel (cloudflared)
+# Dùng khi chạy ExamGuard AI trên máy local / server nội bộ mà không cần mở port router.
+# Lưu thành: ~/.cloudflared/config.yml (hoặc cấu hình trực tiếp trên Cloudflare Zero Trust Dashboard)
+
+tunnel: <YOUR_TUNNEL_ID>
+credentials-file: /root/.cloudflared/<YOUR_TUNNEL_ID>.json
+
+ingress:
+  - hostname: examguard.shadyfyrix.id.vn
+    service: http://127.0.0.1:3011
+    originRequest:
+      connectTimeout: 30s
+      noTLSVerify: true
+  - service: http_status:404
