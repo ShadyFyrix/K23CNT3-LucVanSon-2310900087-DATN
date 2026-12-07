@@ -94,7 +94,19 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'x-device-session-id', 'x-internal-ai-key']
+  allowedHeaders: [
+    'Content-Type',
+    'Authorization',
+    'X-Requested-With',
+    'Accept',
+    'x-device-session-id',
+    'x-internal-ai-key',
+    'x-api-key',
+    'x-integration-key',
+    'x-integration-signature',
+    'x-integration-timestamp',
+    'x-client-system'
+  ]
 };
 
 app.set('trust proxy', 1);

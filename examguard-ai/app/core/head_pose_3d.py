@@ -76,10 +76,11 @@ class HeadPose3DEstimator:
         eye_to_nose = max(0.1, nose.y - mid_eye_y)
         nose_to_mouth = max(0.1, mid_mouth_y - nose.y)
         vert_ratio = float(eye_to_nose / nose_to_mouth)
-        if vert_ratio < 1.40:
-            pitch_deg = float((1.40 - vert_ratio) / 1.40 * 45.0)
+        # Baseline straight ratio for YuNet 5-point landmarks is ~1.12
+        if vert_ratio < 1.12:
+            pitch_deg = float((1.12 - vert_ratio) / 1.12 * 45.0)
         else:
-            pitch_deg = float(-min(1.0, (vert_ratio - 1.40) / 2.5) * 45.0)
+            pitch_deg = float(-min(1.0, (vert_ratio - 1.12) / 1.25) * 45.0)
 
         return {
             "yaw_deg": yaw_deg,

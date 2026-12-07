@@ -233,6 +233,16 @@ exports.getSanitizedQuestions = async (req, res) => {
       const secondsUntilGateOpen = isTooEarlyToEnter
         ? Math.max(0, Math.floor((openEntryTime.getTime() - now.getTime()) / 1000))
         : 0;
+      const requireCheckInEnabledPre = config.enableFaceCheckIn !== false;
+      const studentHasKycPre = Boolean(
+        examStudent.student &&
+        (examStudent.student.isFaceKyc || (Array.isArray(examStudent.student.faceEmbedding) && examStudent.student.faceEmbedding.length > 0))
+      );
+      const requireFaceCheckInPre = Boolean(
+        !isTooEarlyToEnter &&
+        requireCheckInEnabledPre &&
+        examStudent.status === 'ASSIGNED'
+      );
 
       return res.json({
         success: true,
@@ -244,6 +254,13 @@ exports.getSanitizedQuestions = async (req, res) => {
           lateLimitMinutes,
           openEntryAt: openEntryTime ? openEntryTime.toISOString() : null,
           secondsUntilGateOpen,
+          requireFaceCheckIn: requireFaceCheckInPre,
+          isCheckInLocked: Boolean(examStudent.isCheckInLocked),
+          checkInAttemptCount: examStudent.checkInAttemptCount || 0,
+          maxCheckInAttempts: config.maxCheckInAttempts || 3,
+          checkInLockReason: examStudent.checkInLockReason || '',
+          studentHasKyc: studentHasKycPre,
+          biometricMonitorMode: examStudent.biometricMonitorMode || 'KYC_1_TO_1',
           proctorConfig: config,
           todaySessions,
           nextSession,
@@ -260,6 +277,10 @@ exports.getSanitizedQuestions = async (req, res) => {
             seatPin: examStudent.seatPin,
             trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
             status: examStudent.status,
+            checkinAt: examStudent.checkinAt || null,
+            checkinFaceSimilarity: examStudent.checkinFaceSimilarity ?? null,
+            isCheckInLocked: Boolean(examStudent.isCheckInLocked),
+            checkInAttemptCount: examStudent.checkInAttemptCount || 0,
             isLateUnlocked: examStudent.isLateUnlocked || false
           },
           student: {
@@ -267,7 +288,8 @@ exports.getSanitizedQuestions = async (req, res) => {
             name: examStudent.student.fullName || examStudent.student.name || 'Lục Văn Sơn',
             studentCode: examStudent.student.studentCode,
             email: examStudent.student.email,
-            className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3'
+            className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3',
+            isFaceKyc: studentHasKycPre
           },
           session: {
             id: session._id,
@@ -302,7 +324,11 @@ exports.getSanitizedQuestions = async (req, res) => {
     // 2. KIỂM TRA CHẶN VÀO THI KHI ĐI MUỘN QUÁ THỜI GIAN CHO PHÉP
     const lateThresholdMs = lateLimitMin * 60 * 1000;
     const isPast15Minutes = now.getTime() > (startTime.getTime() + lateThresholdMs);
-    const hasStartedBefore = examStudent.status === 'IN_EXAM' || examStudent.status === 'SUSPICIOUS' || examStudent.status === 'SUBMITTED';
+    const hasStartedBefore =
+      examStudent.status === 'CHECKED_IN' ||
+      examStudent.status === 'IN_EXAM' ||
+      examStudent.status === 'SUSPICIOUS' ||
+      examStudent.status === 'SUBMITTED';
 
     if (enableLateLock15m && isPast15Minutes && !hasStartedBefore && !examStudent.isLateUnlocked) {
       const lateMinutes = Math.floor((now.getTime() - startTime.getTime()) / 60000);
@@ -667,11 +693,19 @@ exports.saveProgress = async (req, res) => {
   }
 };
 
+const { emitMasterEventAsync } = require('../services/masterWebhook.service');
+
 // Nộp bài thi & Kích hoạt Chấm Tự Động Trắc Nghiệm Tức Thì (Ủy quyền cho ExamService - SRP & Strategy Pattern)
 exports.submitExam = async (req, res) => {
   try {
     const { sessionStudentId, answers } = req.body;
     const result = await examService.submitExam(sessionStudentId, answers);
+    emitMasterEventAsync('exam.submitted', {
+      sessionStudentId: String(sessionStudentId || ''),
+      submittedAt: new Date().toISOString(),
+      autoGradeScore: result?.autoGradeScore ?? result?.score ?? null,
+      status: result?.status || 'SUBMITTED'
+    });
     return res.json(result);
   } catch (error) {
     console.error('Lỗi submitExam:', error);

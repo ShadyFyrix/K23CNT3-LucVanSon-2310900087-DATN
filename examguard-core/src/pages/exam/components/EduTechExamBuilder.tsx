@@ -52,6 +52,7 @@ import { useQuizSound } from '../hooks/useQuizSound';
 import { useTheme } from '../../../context/ThemeContext';
 import { Modal } from '../../../components/Modal';
 import { GeometryDiagramCanvas, computeGeometryMetrics } from './GeometryDiagramCanvas';
+import { extractQuestionImagesFromPdf } from '../../../utils/pdfQuestionImageExtractor';
 
 export type QuestionBlockType = 
   | 'MULTIPLE_CHOICE' 
@@ -1610,11 +1611,12 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
         }
 
         if (parsed?.questions?.length > 0) {
-          const newBuilderList: BuilderQuestion[] = parsed.questions.map((pq: any, i: number) => ({
-            stt: i + 1,
+          let newBuilderList: BuilderQuestion[] = parsed.questions.map((pq: any, i: number) => ({
+            stt: pq.stt || i + 1,
             type: pq.type === 'ESSAY' ? 'ESSAY' : 'MULTIPLE_CHOICE',
             score: pq.score || (pq.type === 'ESSAY' ? 1.5 : 0.5),
             prompt: pq.content || pq.prompt || `Câu hỏi ${i + 1}`,
+            imageUrl: pq.image || pq.imageUrl || undefined,
             options: pq.type === 'ESSAY' ? [] : (pq.options && pq.options.length > 0 ? pq.options : ['A', 'B', 'C', 'D']),
             correctAnswers: pq.correctAnswers && pq.correctAnswers.length > 0 ? pq.correctAnswers : [0],
             selectionMode: pq.selectionMode || 'SINGLE',
@@ -1623,12 +1625,29 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
             minWords: pq.minWords || (pq.type === 'ESSAY' ? 50 : 0)
           }));
 
-          setQuestions(newBuilderList);
+          // Tự động cắt & gắn hình vẽ / sơ đồ mạch từ trang PDF (hỗ trợ cả ảnh nhúng lẫn vector)
+          let extractedDiagramCount = newBuilderList.filter((q) => Boolean(q.imageUrl)).length;
+          if (file.name.toLowerCase().endsWith('.pdf')) {
+            const pdfImgMap = await extractQuestionImagesFromPdf(file, newBuilderList, {
+              stopAtFirstHet: true
+            });
+            if (pdfImgMap.size > 0) {
+              newBuilderList = newBuilderList.map((q) => {
+                const foundUrl = pdfImgMap.get(q.stt);
+                return foundUrl && !q.imageUrl ? { ...q, imageUrl: foundUrl } : q;
+              });
+              extractedDiagramCount = newBuilderList.filter((q) => Boolean(q.imageUrl)).length;
+            }
+          }
+
+          setQuestions(newBuilderList.map((q, idx) => ({ ...q, stt: idx + 1 })));
           setSelectedQuestionStt(1);
+          const diagramSuffix =
+            extractedDiagramCount > 0 ? ` (tự động trích xuất ${extractedDiagramCount} hình vẽ/sơ đồ)` : '';
           toast.success(
             d.containsEmbeddedAnswers
-              ? `Đã bóc tách ${newBuilderList.length} câu hỏi, tách sạch lời giải & tự động khóa file gốc!`
-              : `Đã bóc tách thành công ${newBuilderList.length} câu hỏi từ tệp!`,
+              ? `Đã bóc tách ${newBuilderList.length} câu hỏi${diagramSuffix}, tách sạch lời giải & tự động khóa file gốc!`
+              : `Đã bóc tách thành công ${newBuilderList.length} câu hỏi từ tệp${diagramSuffix}!`,
             { id: toastId, duration: 5000 }
           );
         } else if (parsed?.isScanOrImage) {
@@ -3153,8 +3172,11 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                   </div>
                 )}
 
-                {/* Special Block: Image MCQ */}
-                {currentSelectedQuestion.type === 'IMAGE_MCQ' && (
+                {/* Hình Ảnh / Sơ Đồ Minh Họa (hỗ trợ IMAGE_MCQ, ESSAY, MULTIPLE_CHOICE hoặc bất kỳ câu nào có hình) */}
+                {(currentSelectedQuestion.type === 'IMAGE_MCQ' ||
+                  currentSelectedQuestion.type === 'ESSAY' ||
+                  currentSelectedQuestion.type === 'MULTIPLE_CHOICE' ||
+                  Boolean(currentSelectedQuestion.imageUrl)) && (
                   <div className="bg-[var(--color-paper)] p-4 rounded-xl border border-blue-500/40 space-y-3">
                     <div className="flex items-center justify-between text-xs font-bold text-blue-800 dark:text-blue-300">
                       <div className="flex items-center gap-1.5">

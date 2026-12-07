@@ -66,7 +66,7 @@ const ExamSessionSchema = new mongoose.Schema({
     enableLateLock15m: { type: Boolean, default: true },
     lateLockMinutes: { type: Number, default: 15 },
     webcamCaptureFps: { type: Number, default: 15 },
-    proctorLiveFeedFps: { type: Number, default: 2 },
+    proctorLiveFeedFps: { type: Number, default: 15 },
     cctvAiTargetFps: { type: Number, default: 3 },
     maxCheckInAttempts: { type: Number, default: 3 },
     consecutiveNoFaceLimit: { type: Number, default: 3 },

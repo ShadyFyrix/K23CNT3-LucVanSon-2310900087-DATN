@@ -423,60 +423,56 @@ export default function ExamSessions() {
           }
         />
 
-        {/* ── 2. ASYMMETRIC BENTO OVERVIEW ── */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Card 1: Tiêu điểm ca thi */}
-          <div className="lg:col-span-2 relative overflow-hidden eg-cyber-card border border-[var(--color-azure)]/30 p-5 shadow-md flex flex-col justify-between group">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-rose-600 dark:bg-rose-400" aria-hidden="true" />
-                <span className="text-xs font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300">
-                  Ca thi tiêu điểm
-                </span>
+        {/* ── 2. TỔNG QUAN ĐIỀU PHỐI (ARCHIVAL FOLIO STRIP) ── */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Ca thi nổi bật / gần nhất */}
+          <div className="lg:col-span-7 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-base sm:text-lg font-bold tracking-[-0.015em] text-[var(--color-ink)] truncate">
+                  {activeSession?.subject?.name || activeSession?.title || 'Chưa có ca thi đang mở'}
+                </h3>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1 text-xs text-[var(--color-ink-2)]">
+                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink)]">
+                    <Monitor className="w-3.5 h-3.5 text-[var(--color-electric)]" aria-hidden="true" />
+                    {activeSession
+                      ? activeSession.room?.code
+                        ? `${activeSession.room.code} (${activeSession.room.capacity ?? 0} máy thi)`
+                        : 'Thi Trực Tuyến (Online)'
+                      : 'Chưa gán phòng thi'}
+                  </span>
+                  {activeSession && (
+                    <>
+                      <span className="text-[var(--color-rule)]">·</span>
+                      <span className="font-mono tabular-nums">
+                        {new Date(activeSession.startTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}–
+                        {new Date(activeSession.endTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} ({activeSession.durationMinutes || 60} phút)
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-blue-700 dark:text-[var(--color-azure)]">
-                {activeSession?.code || 'Chưa có ca thi'}
+
+              <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold tabular-nums bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[var(--color-ink-2)] shrink-0">
+                {activeSession?.code || 'Chưa có mã ca'}
               </span>
             </div>
 
-            <div className="my-1">
-              <h3 className="text-base sm:text-lg font-extrabold text-[var(--color-ink)] line-clamp-1">
-                {activeSession?.subject?.name || activeSession?.title || 'Chưa có ca thi đang mở'}
-              </h3>
-              <div className="flex flex-wrap items-center gap-2.5 mt-1 text-xs text-[var(--color-ink-2)]">
-                <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-ink)]">
-                  <Monitor className="w-3.5 h-3.5 text-blue-700 dark:text-[var(--color-azure)]" aria-hidden="true" />
-                  {activeSession
-                    ? activeSession.room?.code
-                      ? `${activeSession.room.code} (${activeSession.room.capacity ?? 0} máy thi)`
-                      : 'Thi Trực Tuyến (Online)'
-                    : 'Chưa gán phòng thi'}
-                </span>
-                {activeSession && (
-                  <>
-                    <span className="text-[var(--color-rule)]">•</span>
-                    <span className="text-[var(--color-ink-2)]">
-                      {new Date(activeSession.startTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} -{' '}
-                      {new Date(activeSession.endTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} ({activeSession.durationMinutes || 60} phút)
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="mt-3 pt-3 border-t border-[var(--color-rule)] flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-emerald-700 dark:text-emerald-400 font-bold font-mono">
+            <div className="pt-3 border-t border-[var(--color-rule)] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                <span className="text-[#15803d] dark:text-emerald-400 font-semibold font-mono tabular-nums">
                   {activeSession?.studentCount ?? 0} thí sinh
                 </span>
-                <span className="text-[var(--color-rule)]">•</span>
-                <span className="text-[var(--color-ink-2)]">Giám thị: {activeSession?.proctor1?.fullName || 'Chưa phân công'}</span>
+                <span className="text-[var(--color-rule)]">·</span>
+                <span className="text-[var(--color-ink-2)]">
+                  Giám thị: <strong className="font-medium text-[var(--color-ink)]">{activeSession?.proctor1?.fullName || 'Chưa phân công'}</strong>
+                </span>
               </div>
               <button
                 type="button"
                 disabled={!activeSession?._id}
                 onClick={() => activeSession?._id && navigate(`/live-proctor/${activeSession._id}`)}
-                className="px-4 py-1.5 rounded-full eg-btn-gradient text-white text-xs font-bold shadow-md hover:shadow-lg transition flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                className="px-3.5 py-1.5 rounded-lg border border-[var(--color-electric)]/40 bg-[var(--color-frosted-ice)]/55 hover:bg-[var(--color-frosted-ice)] text-[var(--color-royal)] dark:text-rose-200 text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
               >
                 <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Vào Phòng 3D</span>
@@ -484,126 +480,138 @@ export default function ExamSessions() {
             </div>
           </div>
 
-          {/* Card 2: Thống kê lịch thi hôm nay & tổng */}
-          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-5 shadow-sm flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[var(--color-ink-2)] uppercase tracking-wider">Ca thi hôm nay</span>
-              <div className="p-2 rounded-full eg-glass-pill">
-                <CalendarRange className="w-4 h-4" aria-hidden="true" />
+          {/* Bảng chỉ số gọn 2 cột chia bởi đường kẻ 1px */}
+          <div className="lg:col-span-5 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl grid grid-cols-2 divide-x divide-[var(--color-rule)]">
+            <div className="p-4 sm:p-5 flex flex-col justify-between">
+              <span className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-2)]">
+                Ca thi hôm nay
+              </span>
+              <div className="my-2">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-2xl font-bold font-mono tabular-nums text-[var(--color-ink)] leading-none">
+                    {stats.todayCount}
+                  </span>
+                  <span className="text-xs font-mono tabular-nums text-[var(--color-ink-2)]">/ {sessions.length} ca</span>
+                </div>
+                <p className="text-xs text-[var(--color-ink-2)] mt-1">{stats.scheduledCount} ca sắp diễn ra</p>
+              </div>
+              <div className="pt-2 border-t border-[var(--color-rule)] flex items-center justify-between text-[11px] font-medium tabular-nums">
+                <span className="text-[#15803d] dark:text-emerald-400 font-semibold">{stats.inProgressCount} đang thi</span>
+                <span className="text-[var(--color-ink-2)]">{stats.completedCount} đã xong</span>
               </div>
             </div>
-            <div className="my-2">
-              <div className="flex items-baseline gap-2">
-                <span className="text-3xl font-black font-mono text-[var(--color-ink)] tracking-tight">
-                  {stats.todayCount}
-                </span>
-                <span className="text-xs font-semibold text-[var(--color-ink-2)]">/ {sessions.length} tổng ca</span>
-              </div>
-              <p className="text-xs text-[var(--color-ink-2)] mt-0.5">{stats.scheduledCount} ca sắp diễn ra</p>
-            </div>
-            <div className="pt-2 border-t border-[var(--color-rule)] flex items-center justify-between text-xs font-semibold">
-              <span className="text-emerald-700 dark:text-emerald-400">{stats.inProgressCount} Đang thi</span>
-              <span className="text-[var(--color-ink-2)]">{stats.completedCount} Đã xong</span>
-            </div>
-          </div>
 
-          {/* Card 3: Phân bổ hình thức & tỷ lệ AI */}
-          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-5 shadow-sm flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[var(--color-ink-2)] uppercase tracking-wider">Giám sát AI & Hình thức</span>
-              <div className="p-2 rounded-full eg-glass-pill">
-                <Zap className="w-4 h-4" aria-hidden="true" />
+            <div className="p-4 sm:p-5 flex flex-col justify-between">
+              <span className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-[var(--color-ink-2)]">
+                Giám sát AI
+              </span>
+              <div className="my-2">
+                <div className="text-2xl font-bold font-mono tabular-nums text-[var(--color-ink)] leading-none">
+                  {stats.aiRatio}%
+                </div>
+                <p className="text-xs text-[var(--color-ink-2)] mt-1">Bật xác thực khuôn mặt</p>
               </div>
-            </div>
-            <div className="my-2">
-              <div className="text-3xl font-black font-mono text-[var(--color-ink)] tracking-tight">
-                {stats.aiRatio}%
+              <div className="pt-2 border-t border-[var(--color-rule)] flex items-center justify-between text-[11px] font-medium tabular-nums text-[var(--color-ink-2)]">
+                <span className="text-[var(--color-ink)] font-semibold">{stats.offlineRoomCount} phòng máy</span>
+                <span>{stats.onlineCount} trực tuyến</span>
               </div>
-              <p className="text-xs text-[var(--color-ink-2)] mt-0.5">Ca bật xác thực khuôn mặt AI</p>
-            </div>
-            <div className="pt-2 border-t border-[var(--color-rule)] flex items-center justify-between text-xs text-[var(--color-ink-2)]">
-              <span className="text-blue-700 dark:text-[var(--color-azure)] font-bold">{stats.offlineRoomCount} Phòng máy</span>
-              <span className="font-semibold">{stats.onlineCount} Trực tuyến</span>
             </div>
           </div>
         </div>
 
-        {/* ── 3. TOOLBAR ĐIỀU KHIỂN ── */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 eg-cyber-card p-3 px-5 shadow-sm flow-root">
-          <div className="flex flex-wrap items-center gap-3 flex-1">
-            <AceternityTabs
-              showContent={false}
-              value={viewMode}
-              onValueChange={(v) => setViewMode(v as 'TIMELINE' | 'CARDS')}
-              tabs={[
-                { title: 'Biểu đồ lịch', value: 'TIMELINE', icon: <CalendarRange className="w-3.5 h-3.5" /> },
-                { title: 'Lưới Thẻ', value: 'CARDS', icon: <LayoutGrid className="w-3.5 h-3.5" />, badge: filtered.length },
-              ]}
-            />
+        {/* ── 3. THANH LỌC & CHUYỂN CHẾ ĐỘ XEM (1 HÀNG GỌN) ── */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 flex-1">
+            {/* Chuyển chế độ xem */}
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)]">
+              <button
+                type="button"
+                aria-pressed={viewMode === 'TIMELINE'}
+                onClick={() => setViewMode('TIMELINE')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  viewMode === 'TIMELINE'
+                    ? 'bg-[var(--color-electric)] text-white'
+                    : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
+                }`}
+              >
+                <CalendarRange className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Biểu đồ lịch</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === 'CARDS'}
+                onClick={() => setViewMode('CARDS')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  viewMode === 'CARDS'
+                    ? 'bg-[var(--color-electric)] text-white'
+                    : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Lưới thẻ</span>
+                <span className={`px-1.5 py-0.5 rounded text-[11px] font-mono tabular-nums leading-none ${
+                  viewMode === 'CARDS' ? 'bg-white/20 text-white' : 'bg-[var(--color-paper)] text-[var(--color-ink-2)]'
+                }`}>
+                  {filtered.length}
+                </span>
+              </button>
+            </div>
 
-            <div className="relative flex-1 max-w-xs hidden sm:block">
-              <Search className="w-3.5 h-3.5 text-[var(--color-ink-2)] absolute left-3.5 top-3 pointer-events-none" aria-hidden="true" />
+            {/* Ô tìm kiếm */}
+            <div className="relative flex-1 min-w-[200px] max-w-xs">
+              <Search className="w-3.5 h-3.5 text-[var(--color-ink-2)] absolute left-3 top-2.5 pointer-events-none" aria-hidden="true" />
               <input
                 type="text"
                 aria-label="Lọc ca thi hoặc môn học"
                 placeholder="Lọc mã ca, tên ca, môn học..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-full pl-9 pr-4 py-2 text-base sm:text-xs text-[var(--color-ink)] placeholder-[var(--color-ink-2)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)] transition-all"
+                className="w-full bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--color-ink)] placeholder-[var(--color-ink-2)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-electric)]/40 transition"
               />
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Bộ lọc loại thi */}
-            <div className="flex items-center space-x-1 p-1 rounded-full bg-[var(--color-paper-2)] border border-[var(--color-rule)]">
-              {[
-                { id: 'ALL', label: 'Tất cả' },
-                { id: 'LAB_PC', label: 'Lab PC' },
-                { id: 'BYOD_LAPTOP', label: 'BYOD' },
-                { id: 'ONLINE_EXAM', label: 'Thi Online' },
-                { id: 'ONLINE_QUIZ', label: 'Đấu trường', icon: Zap },
-              ].map((tp) => {
-                const Icon = tp.icon;
-                return (
-                  <button
-                    key={tp.id}
-                    type="button"
-                    aria-pressed={typeFilter === tp.id}
-                    onClick={() => setTypeFilter(tp.id)}
-                    className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all flex items-center space-x-1 cursor-pointer ${
-                      typeFilter === tp.id ? 'eg-glass-pill shadow-sm' : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
-                    }`}
-                  >
-                    {Icon && <Icon className="w-3 h-3" aria-hidden="true" />}
-                    <span>{tp.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Bộ lọc gọn bằng dropdown đồng nhất */}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Lọc theo hình thức thi"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              className="rounded-lg px-2.5 py-1.5 text-xs font-medium bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[var(--color-ink)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-electric)]/40"
+            >
+              <option value="ALL">Hình thức: Tất cả</option>
+              <option value="LAB_PC">Phòng máy Lab PC</option>
+              <option value="BYOD_LAPTOP">Laptop cá nhân (BYOD)</option>
+              <option value="ONLINE_EXAM">Thi trực tuyến (Online)</option>
+              <option value="ONLINE_QUIZ">Đấu trường Quiz</option>
+            </select>
 
-            {/* Bộ lọc trạng thái */}
-            <div className="flex items-center space-x-1 p-1 rounded-full bg-[var(--color-paper-2)] border border-[var(--color-rule)]">
-              {[
-                { id: 'ALL', label: 'Tất cả' },
-                { id: 'IN_PROGRESS', label: 'Đang thi' },
-                { id: 'SCHEDULED', label: 'Lên lịch' },
-                { id: 'COMPLETED', label: 'Đã xong' },
-                { id: 'CANCELLED', label: 'Đã hủy' },
-              ].map((st) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  aria-pressed={statusFilter === st.id}
-                  onClick={() => setStatusFilter(st.id)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
-                    statusFilter === st.id ? 'eg-glass-pill shadow-sm' : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
-                  }`}
-                >
-                  {st.label}
-                </button>
-              ))}
-            </div>
+            <select
+              aria-label="Lọc theo trạng thái ca thi"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-lg px-2.5 py-1.5 text-xs font-medium bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[var(--color-ink)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-electric)]/40"
+            >
+              <option value="ALL">Trạng thái: Tất cả</option>
+              <option value="IN_PROGRESS">Đang thi</option>
+              <option value="SCHEDULED">Lên lịch / Sắp thi</option>
+              <option value="COMPLETED">Đã kết thúc</option>
+              <option value="CANCELLED">Đã hủy</option>
+            </select>
+
+            {(searchTerm || typeFilter !== 'ALL' || statusFilter !== 'ALL') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  setTypeFilter('ALL');
+                  setStatusFilter('ALL');
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--color-electric)] hover:bg-[var(--color-frosted-ice)]/50 transition cursor-pointer"
+              >
+                Xóa lọc
+              </button>
+            )}
           </div>
         </div>
 

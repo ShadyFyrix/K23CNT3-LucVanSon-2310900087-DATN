@@ -129,6 +129,11 @@ services:
       FACE_DATA_DIR: ./face_data
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      INTEGRATION_API_KEY: ${INTEGRATION_API_KEY:-}
+      INTEGRATION_REQUIRE_HMAC: ${INTEGRATION_REQUIRE_HMAC:-false}
+      MASTER_WEBHOOK_ENABLED: ${MASTER_WEBHOOK_ENABLED:-true}
+      MASTER_WEBHOOK_URL: ${MASTER_WEBHOOK_URL:-}
+      MASTER_WEBHOOK_SECRET: ${MASTER_WEBHOOK_SECRET:-}
     volumes:
       - core_uploads:/app/uploads
     depends_on:

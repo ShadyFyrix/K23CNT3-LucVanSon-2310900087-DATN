@@ -51,7 +51,7 @@ function buildProctorConfig(examType = 'LAB_PC', customConfig = {}) {
     enableLateLock15m: true,
     lateLockMinutes: 15,
     webcamCaptureFps: 15,
-    proctorLiveFeedFps: 2,
+    proctorLiveFeedFps: 15,
     cctvAiTargetFps: 3,
     maxCheckInAttempts: 3,
     consecutiveNoFaceLimit: 3,
@@ -1291,6 +1291,18 @@ exports.endExamSession = async (req, res) => {
     } catch (sockErr) {
       console.warn('Lỗi emit socket session:ended:', sockErr.message);
     }
+
+    try {
+      const { emitMasterEventAsync } = require('../services/masterWebhook.service');
+      emitMasterEventAsync('session.completed', {
+        sessionId: String(session._id),
+        sessionCode: session.code,
+        title: session.title,
+        status: 'COMPLETED',
+        gradingStatus: session.gradingStatus,
+        endedAt: now.toISOString()
+      });
+    } catch (_) {}
 
     return res.json({
       success: true,

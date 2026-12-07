@@ -15,6 +15,13 @@ const mongoose = require('mongoose');
 exports.autoGradeSession = async (req, res) => {
   try {
     const result = await gradingService.autoGradeSession(req.params.sessionId);
+    emitMasterEventAsync('grade.published', {
+      sessionId: String(sessionId),
+      gradingStatus: 'PUBLISHED',
+      publishedAt: new Date().toISOString(),
+      result
+    });
+
     return res.json({ success: true, ...result });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, message: error.message });
@@ -43,6 +50,13 @@ exports.adjustQuestion = async (req, res) => {
       reason,
       userId: req.user ? req.user._id : null
     });
+    emitMasterEventAsync('grade.published', {
+      sessionId: String(sessionId),
+      gradingStatus: 'PUBLISHED',
+      publishedAt: new Date().toISOString(),
+      result
+    });
+
     return res.json({ success: true, ...result });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, message: error.message });
@@ -53,11 +67,20 @@ exports.adjustQuestion = async (req, res) => {
 exports.recalculateSession = async (req, res) => {
   try {
     const result = await gradingService.recalculateSession(req.params.sessionId);
+    emitMasterEventAsync('grade.published', {
+      sessionId: String(sessionId),
+      gradingStatus: 'PUBLISHED',
+      publishedAt: new Date().toISOString(),
+      result
+    });
+
     return res.json({ success: true, ...result });
   } catch (error) {
     return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 };
+
+const { emitMasterEventAsync } = require('../services/masterWebhook.service');
 
 // 5. Giảng viên Phê duyệt Bảng điểm (Khóa Sửa Điểm)
 exports.approveGrades = async (req, res) => {
@@ -84,6 +107,14 @@ exports.approveGrades = async (req, res) => {
       await st.save();
     }
 
+    emitMasterEventAsync('grade.approved', {
+      sessionId: String(session._id),
+      sessionCode: session.code,
+      gradingStatus: 'APPROVED',
+      approvedAt: session.approvedAt,
+      totalStudents: sessionStudents.length
+    });
+
     return res.json({
       success: true,
       message: 'Đã phê duyệt và khóa bảng điểm chính thức của ca thi!',
@@ -106,6 +137,13 @@ exports.publishGrades = async (req, res) => {
       appealDeadlineHours: appealDeadlineHours || (appealDays ? appealDays * 24 : 48),
       reviewNotes,
       approvedBy: req.user ? req.user._id : null
+    });
+
+    emitMasterEventAsync('grade.published', {
+      sessionId: String(sessionId),
+      gradingStatus: 'PUBLISHED',
+      publishedAt: new Date().toISOString(),
+      result
     });
 
     return res.json({ success: true, ...result });

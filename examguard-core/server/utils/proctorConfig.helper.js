@@ -336,7 +336,7 @@ function sanitizeProctorSettingsPayload(raw = {}, base = DEFAULT_PROCTOR_SETTING
       clampNum(src.webcamInspectIntervalSec ?? base.webcamInspectIntervalSec, 5, 60, 20)
     ),
     webcamCaptureFps: Math.round(clampNum(src.webcamCaptureFps ?? base.webcamCaptureFps, 5, 30, 15)),
-    proctorLiveFeedFps: Math.round(clampNum(src.proctorLiveFeedFps ?? base.proctorLiveFeedFps, 1, 10, 2)),
+    proctorLiveFeedFps: Math.round(clampNum(src.proctorLiveFeedFps ?? base.proctorLiveFeedFps, 1, 30, 15)),
     cctvAiTargetFps: Number(clampNum(src.cctvAiTargetFps ?? base.cctvAiTargetFps, 0.5, 10, 3).toFixed(1)),
     cctvPreviewFps: Math.round(clampNum(src.cctvPreviewFps ?? base.cctvPreviewFps, 5, 25, 12)),
     suspiciousScoreThreshold: Math.round(
@@ -468,7 +468,7 @@ function mergeSessionWithGlobalConfig(globalSettings, sessionDoc) {
     enableLateLock15m: pickSessionOverride('enableLateLock15m'),
     lateLockMinutes: Math.round(pickSessionNum('lateLockMinutes', 1, 120, globalCfg.lateLockMinutes || 15)),
     webcamCaptureFps: Math.round(pickSessionNum('webcamCaptureFps', 5, 30, globalCfg.webcamCaptureFps || 15)),
-    proctorLiveFeedFps: Math.round(pickSessionNum('proctorLiveFeedFps', 1, 10, globalCfg.proctorLiveFeedFps || 2)),
+    proctorLiveFeedFps: Math.round(pickSessionNum('proctorLiveFeedFps', 1, 30, globalCfg.proctorLiveFeedFps || 15)),
     cctvAiTargetFps: Number(
       pickSessionNum('cctvAiTargetFps', 0.5, 10, globalCfg.cctvAiTargetFps || 3).toFixed(1)
     ),

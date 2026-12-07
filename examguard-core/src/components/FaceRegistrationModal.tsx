@@ -90,18 +90,26 @@ export const REQUIRED_HOLD_FRAMES = 5;
 export function checkAngleTargetMet(stepIndex: number, pose: string, yawDeg: number, pitchDeg: number): boolean {
   switch (stepIndex) {
     case 0:
-      return (pose === 'STRAIGHT' || Math.abs(yawDeg) <= 9) && Math.abs(pitchDeg) <= 9;
+      return (pose === 'STRAIGHT' || Math.abs(yawDeg) <= 9) && Math.abs(pitchDeg) <= 10;
     case 1:
-      return pose === 'TURN_LEFT' || (yawDeg >= 7.5 && yawDeg <= 45.0);
+      return pose === 'TURN_LEFT' || pose === 'SUSPICIOUS_SIDE_LEFT' || (yawDeg >= 7.5 && yawDeg <= 45.0);
     case 2:
-      return pose === 'TURN_RIGHT' || (yawDeg <= -7.5 && yawDeg >= -45.0);
+      return pose === 'TURN_RIGHT' || pose === 'SUSPICIOUS_SIDE_RIGHT' || (yawDeg <= -7.5 && yawDeg >= -45.0);
     case 3:
       return pose === 'LOOK_UP' || (pitchDeg >= 5.0 && pitchDeg <= 42.0);
     case 4:
-      return pose === 'LOOK_DOWN' || (pitchDeg <= -3.0 && pitchDeg >= -42.0);
+      return pose === 'LOOK_DOWN' || pose === 'PHONE_LOOK_DOWN' || (pitchDeg <= -3.0 && pitchDeg >= -45.0);
     default:
       return false;
   }
+}
+
+function computeEyeRelY(data: any): number | null {
+  const lm = data?.landmarks;
+  const box = data?.bbox;
+  if (!lm?.right_eye || !lm?.left_eye || !box || !box.height) return null;
+  const midEyeY = (Number(lm.right_eye.y) + Number(lm.left_eye.y)) / 2;
+  return (midEyeY - Number(box.y)) / Number(box.height);
 }
 
 export function getDetailedGuidance(
@@ -206,6 +214,16 @@ export function FaceRegistrationModal({
   const holdCounterRef = useRef(0);
   const lastCaptureTimeRef = useRef(0);
   const objectUrlsRef = useRef<Set<string>>(new Set());
+  const baselinePoseRef = useRef<{ pitch: number; eyeRelY: number | null; calibrated: boolean }>({
+    pitch: 0,
+    eyeRelY: null,
+    calibrated: false,
+  });
+  const latestRawPoseRef = useRef<{ yaw: number; pitch: number; eyeRelY: number | null }>({
+    yaw: 0,
+    pitch: 0,
+    eyeRelY: null,
+  });
 
   const requiredHoldFramesRef = useRef<number>(REQUIRED_HOLD_FRAMES);
   const warmupSecondsRef = useRef<number>(2);
@@ -377,6 +395,8 @@ export function FaceRegistrationModal({
       holdCounterRef.current = 0;
       noFaceFramesRef.current = 0;
       lastCaptureTimeRef.current = Date.now();
+      baselinePoseRef.current = { pitch: 0, eyeRelY: null, calibrated: false };
+      latestRawPoseRef.current = { yaw: 0, pitch: 0, eyeRelY: null };
       setIsStepTransitioning(false);
       isStepTransitioningRef.current = false;
       setStepSuccessFlash(null);
@@ -475,10 +495,27 @@ export function FaceRegistrationModal({
 
     const pose = data.pose ? data.pose.pose : 'STRAIGHT';
     const yawDeg = Number(data.pose?.yaw_deg ?? 0);
-    const pitchDeg = Number(data.pose?.pitch_deg ?? 0);
+    const rawPitchDeg = Number(data.pose?.pitch_deg ?? 0);
     const rollDeg = Number(data.pose?.roll_deg ?? 0);
+    const eyeRelY = computeEyeRelY(data);
+    latestRawPoseRef.current = { yaw: yawDeg, pitch: rawPitchDeg, eyeRelY };
 
     const currentStepIndex = activeStepRef.current;
+
+    // Hiệu chuẩn góc Pitch theo tư thế nhìn thẳng thực tế của webcam laptop (thường bị lệch dương)
+    let pitchDeg = baselinePoseRef.current.calibrated
+      ? Number((rawPitchDeg - baselinePoseRef.current.pitch).toFixed(1))
+      : rawPitchDeg;
+
+    const eyeDropDown =
+      eyeRelY !== null &&
+      (baselinePoseRef.current.eyeRelY !== null
+        ? eyeRelY - baselinePoseRef.current.eyeRelY >= 0.045
+        : eyeRelY >= 0.455);
+
+    if (currentStepIndex === 4 && eyeDropDown && pitchDeg > -4.0 && rawPitchDeg <= 10.0) {
+      pitchDeg = Math.min(pitchDeg, Number((-4.0 - Math.max(0, (eyeRelY! - 0.44) * 60)).toFixed(1)));
+    }
 
     const qualityValid = !kycPolicyRef.current.strictQualityCheck || data.quality?.valid !== false;
     const isOccluded = Boolean(kycPolicyRef.current.rejectOcclusion && data.occlusion?.face_occluded);
@@ -527,10 +564,17 @@ export function FaceRegistrationModal({
       STRAIGHT: 'Chính diện',
       TURN_LEFT: 'Nghiêng trái',
       TURN_RIGHT: 'Nghiêng phải',
+      SUSPICIOUS_SIDE_LEFT: 'Nghiêng trái',
+      SUSPICIOUS_SIDE_RIGHT: 'Nghiêng phải',
       LOOK_UP: 'Ngước lên',
       LOOK_DOWN: 'Cúi xuống',
+      PHONE_LOOK_DOWN: 'Cúi xuống',
     };
-    setCurrentDetectedPose(poseMap[pose] || pose);
+    const displayPose =
+      currentStepIndex === 4 && pitchDeg <= -3.0
+        ? 'Cúi xuống'
+        : (poseMap[pose] || pose);
+    setCurrentDetectedPose(displayPose);
 
     const accentHex = blockerText
       ? '#f59e0b'
@@ -621,6 +665,13 @@ export function FaceRegistrationModal({
     holdCounterRef.current = 0;
 
     const currentStepIndex = activeStepRef.current;
+    if (currentStepIndex === 0) {
+      baselinePoseRef.current = {
+        pitch: Math.max(-8, Math.min(18, latestRawPoseRef.current.pitch)),
+        eyeRelY: latestRawPoseRef.current.eyeRelY,
+        calibrated: true,
+      };
+    }
     const video = videoRef.current;
     const canvas = document.createElement('canvas');
     canvas.width = video.videoWidth || 640;
@@ -708,8 +759,23 @@ export function FaceRegistrationModal({
 
     const currentStepIndex = activeStepRef.current;
     const pose = data.pose.pose || '';
-    const yawDeg = data.pose?.yaw_deg ?? 0;
-    const pitchDeg = data.pose?.pitch_deg ?? 0;
+    const yawDeg = Number(data.pose?.yaw_deg ?? 0);
+    const rawPitchDeg = Number(data.pose?.pitch_deg ?? 0);
+    const eyeRelY = computeEyeRelY(data);
+
+    let pitchDeg = baselinePoseRef.current.calibrated
+      ? Number((rawPitchDeg - baselinePoseRef.current.pitch).toFixed(1))
+      : rawPitchDeg;
+
+    const eyeDropDown =
+      eyeRelY !== null &&
+      (baselinePoseRef.current.eyeRelY !== null
+        ? eyeRelY - baselinePoseRef.current.eyeRelY >= 0.045
+        : eyeRelY >= 0.455);
+
+    if (currentStepIndex === 4 && eyeDropDown && pitchDeg > -4.0 && rawPitchDeg <= 10.0) {
+      pitchDeg = Math.min(pitchDeg, Number((-4.0 - Math.max(0, (eyeRelY! - 0.44) * 60)).toFixed(1)));
+    }
 
     if (checkAngleTargetMet(currentStepIndex, pose, yawDeg, pitchDeg)) {
       holdCounterRef.current++;

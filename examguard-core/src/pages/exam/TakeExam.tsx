@@ -5,6 +5,7 @@ import {
   ShieldAlert,
   Clock,
   Camera,
+  CheckCircle,
   CheckCircle2,
   AlertTriangle,
   ChevronLeft,
@@ -59,7 +60,6 @@ import { TopWarningBanner } from './components/TopWarningBanner';
 import { FaceCheckInGate } from './components/FaceCheckInGate';
 import { ExamWaitingLobby } from './components/ExamWaitingLobby';
 import { MathSymbolKeyboard } from './components/MathSymbolKeyboard';
-import { NovageniusQuestionMatrix } from './components/NovageniusQuestionMatrix';
 import { GeometryDiagramCanvas, type GeometryConfig } from './components/GeometryDiagramCanvas';
 import { useTheme } from '../../context/ThemeContext';
 import { Tabs as AceternityTabs } from '../../components/ui/tabs';
@@ -228,7 +228,7 @@ export default function TakeExam() {
     kioskFullscreenLock: true,
     webcamInspectIntervalSec: 20,
     webcamCaptureFps: 15,
-    proctorLiveFeedFps: 2,
+    proctorLiveFeedFps: 15,
     earlyCheckInMinutes: 30,
     lateLockMinutes: 15,
   });
@@ -250,7 +250,6 @@ export default function TakeExam() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const { isDark, toggleTheme } = useTheme();
   const [showExitConfirmModal, setShowExitConfirmModal] = useState(false);
-  const [sidebarTab, setSidebarTab] = useState<'PROCTOR' | 'NAVIGATOR'>('NAVIGATOR');
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
   const [showPdfPreviewModal, setShowPdfPreviewModal] = useState(false);
   const [showFullscreenExitWarn, setShowFullscreenExitWarn] = useState(false);
@@ -378,8 +377,12 @@ export default function TakeExam() {
 
   // Webcam & AI state
   const videoRef = useRef<HTMLVideoElement>(null);
+  const bgVideoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const currentIdxRef = useRef<number>(0);
+  const isPreExamWaitingRef = useRef<boolean>(false);
+  const isLateBlockedRef = useRef<boolean>(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [aiLogs, setAiLogs] = useState<Array<{ time: string; text: string; type: 'info' | 'warn' | 'success' }>>([
     { time: new Date().toLocaleTimeString('vi-VN'), text: 'Khởi động buồng thi Quiz bảo mật ExamGuard AI', type: 'info' },
@@ -432,6 +435,7 @@ export default function TakeExam() {
       setHasFaceCheckedIn(false);
     } else if (
       examData.proctorConfig?.enableFaceCheckIn === false ||
+      examData.examStudent?.status === 'CHECKED_IN' ||
       examData.examStudent?.status === 'IN_EXAM' ||
       examData.examStudent?.status === 'SUSPICIOUS' ||
       examData.examStudent?.status === 'SUBMITTED'
@@ -508,14 +512,16 @@ export default function TakeExam() {
   const [lateLimitMinutes, setLateLimitMinutes] = useState(15);
   const [isSessionEnded, setIsSessionEnded] = useState(false);
 
-  const proctorLiveFeedFpsRef = useRef<number>(2);
+  const proctorLiveFeedFpsRef = useRef<number>(15);
   const effectiveWebcamFps = Math.max(
-    5,
-    Math.min(30, Number(examData?.proctorConfig?.webcamCaptureFps ?? publicProctorCfg.webcamCaptureFps ?? 15))
+    15,
+    Math.min(30, Number(examData?.proctorConfig?.webcamCaptureFps ?? publicProctorCfg.webcamCaptureFps ?? 24) || 24)
   );
   useEffect(() => {
-    const fps = Number(examData?.proctorConfig?.proctorLiveFeedFps ?? publicProctorCfg.proctorLiveFeedFps ?? 2);
-    proctorLiveFeedFpsRef.current = Math.max(1, Math.min(10, Number.isFinite(fps) ? fps : 2));
+    const rawFps = Number(examData?.proctorConfig?.proctorLiveFeedFps ?? publicProctorCfg.proctorLiveFeedFps ?? 15);
+    // Nâng các cấu hình cũ mặc định <= 3 FPS lên 15 FPS để luồng giám sát mượt mà
+    const normalizedFps = Number.isFinite(rawFps) && rawFps > 3 ? rawFps : 15;
+    proctorLiveFeedFpsRef.current = Math.max(5, Math.min(30, normalizedFps));
   }, [examData?.proctorConfig?.proctorLiveFeedFps, publicProctorCfg.proctorLiveFeedFps]);
 
   // Quản lý Phòng Chờ Vào Thi & Danh Sách Ca Thi (Exam Waiting Lobby & Schedule)
@@ -576,12 +582,25 @@ export default function TakeExam() {
           return;
         }
 
-        // Trường hợp 1: Chưa đến giờ thi -> Kích hoạt Phòng chờ & Đếm ngược
+        // Trường hợp 1: Chưa đến giờ thi -> Kích hoạt Phòng chờ & Đếm ngược (và yêu cầu Face Check-in nếu đã mở cổng điểm danh)
         if (data.isPreExamWaiting) {
           setIsPreExamWaiting(true);
           setCountdownSeconds(data.countdownSeconds || 0);
           setIsLateBlocked(false);
           setIsSessionEnded(false);
+          setIsCheckInLocked(Boolean(data.isCheckInLocked));
+          setCheckInAttempts(data.checkInAttemptCount || 0);
+          setMaxCheckInAttempts(data.maxCheckInAttempts || 3);
+          setStudentHasKyc(data.studentHasKyc !== false);
+          setDeviceChanged(false);
+          const alreadyCheckedIn =
+            data.proctorConfig?.enableFaceCheckIn === false ||
+            (!data.requireFaceCheckIn &&
+              (data.examStudent?.status === 'CHECKED_IN' ||
+                data.examStudent?.status === 'IN_EXAM' ||
+                data.examStudent?.status === 'SUSPICIOUS' ||
+                data.examStudent?.status === 'SUBMITTED'));
+          setHasFaceCheckedIn(alreadyCheckedIn);
           return;
         }
 
@@ -710,6 +729,12 @@ export default function TakeExam() {
         }
         videoRef.current.play().catch(e => console.warn('Camera play warning:', e));
       }
+      if (bgVideoRef.current && stream) {
+        if (bgVideoRef.current.srcObject !== stream) {
+          bgVideoRef.current.srcObject = stream;
+        }
+        bgVideoRef.current.play().catch(() => {});
+      }
     } catch (err) {
       console.warn('Không thể truy cập camera thực:', err);
       setCameraActive(false);
@@ -769,7 +794,7 @@ export default function TakeExam() {
     }, 120);
 
     return () => clearTimeout(timer);
-  }, [isPreExamWaiting, isProctorCollapsed, loading, isLateBlocked, startCamera]);
+  }, [isPreExamWaiting, hasFaceCheckedIn, isProctorCollapsed, loading, isLateBlocked, startCamera]);
 
   // Hàm phát hiện vi phạm trình duyệt và gửi lên server
   const triggerAntiCheatEvent = async (eventType: string, details: any = {}) => {
@@ -971,35 +996,56 @@ export default function TakeExam() {
     };
   }, [cameraActive, examData, hasFaceCheckedIn, isPreExamWaiting, isLateBlocked, isSessionEnded, publicProctorCfg.webcamInspectIntervalSec, publicProctorCfg.initialScanDelaySec]);
 
-  // 5. Kết nối Socket.IO thời gian thực để nhận cảnh báo từ Giám thị & gửi Heartbeat
+  // Đồng bộ các ref phục vụ Socket.IO bền vững (tránh ngắt kết nối khi đổi câu hỏi / đổi điểm uy tín)
   useEffect(() => {
-    if (!examData) return;
+    currentIdxRef.current = currentIdx;
+  }, [currentIdx]);
+  useEffect(() => {
+    trustScoreRef.current = trustScore;
+  }, [trustScore]);
+  useEffect(() => {
+    isPreExamWaitingRef.current = isPreExamWaiting;
+  }, [isPreExamWaiting]);
+  useEffect(() => {
+    isLateBlockedRef.current = isLateBlocked;
+  }, [isLateBlocked]);
+
+  const examSessionId = examData?.session?.id;
+  const examStudentRecordId = examData?.examStudent?.id;
+  const examStudentCandidateCode = examData?.examStudent?.candidateCode;
+  const studentRecordId = examData?.student?.id;
+
+  // 5. Kết nối Socket.IO thời gian thực để nhận cảnh báo từ Giám thị, gửi Heartbeat & Live Webcam
+  useEffect(() => {
+    if (!examSessionId || !studentRecordId) return;
 
     const socketUrl = window.location.origin;
-    const token = useAuthStore.getState().accessToken;
     const socket = io(socketUrl, {
       transports: ['websocket', 'polling'],
       withCredentials: true,
-      auth: token ? { token } : undefined,
+      auth: (cb) => {
+        const currentToken = useAuthStore.getState().accessToken;
+        cb(currentToken ? { token: currentToken } : {});
+      },
     });
 
     socketRef.current = socket;
 
     socket.on('connect', () => {
       socket.emit('join_session', {
-        sessionId: examData.session.id,
+        sessionId: examSessionId,
         role: 'student',
-        studentId: examData.student.id,
-        examStudentId: examData.examStudent?.id,
-        candidateCode: examData.examStudent?.candidateCode
+        studentId: studentRecordId,
+        examStudentId: examStudentRecordId,
+        candidateCode: examStudentCandidateCode
       });
     });
 
     // Đồng bộ lại điểm uy tín & mở khóa ngay nếu Giám thị hủy phạt
     socket.on('proctor:violation_dismissed', (data: any) => {
       if (
-        String(data?.examStudentId) === String(examData.examStudent?.id) ||
-        String(data?.studentId) === String(examData.student?.id)
+        String(data?.examStudentId) === String(examStudentRecordId) ||
+        String(data?.studentId) === String(studentRecordId)
       ) {
         if (data.newTrustScore !== undefined) {
           setTrustScore(Number(data.newTrustScore));
@@ -1014,8 +1060,8 @@ export default function TakeExam() {
 
     socket.on('proctor:student_update', (data: any) => {
       if (
-        String(data?.examStudentId) === String(examData.examStudent?.id) ||
-        data?.candidateCode === examData.examStudent?.candidateCode
+        String(data?.examStudentId) === String(examStudentRecordId) ||
+        data?.candidateCode === examStudentCandidateCode
       ) {
         if (data.trustScore !== undefined) {
           setTrustScore(Number(data.trustScore));
@@ -1030,9 +1076,9 @@ export default function TakeExam() {
     // Nhận thông báo mở bàn thi đặc cách từ Giám thị
     socket.on('student:late_unlocked', (data: any) => {
       if (
-        data.candidateCode === examData.examStudent?.candidateCode ||
-        data.examStudentId === examData.examStudent?.id ||
-        data.studentId === examData.student?.id
+        data.candidateCode === examStudentCandidateCode ||
+        String(data.examStudentId) === String(examStudentRecordId) ||
+        String(data.studentId) === String(studentRecordId)
       ) {
         playQuizSound('finish');
         toast.success(`Giám thị đã mở bàn thi đặc cách${data.extraMinutes > 0 ? ` (+${data.extraMinutes} phút)` : ''}.`, {
@@ -1044,7 +1090,7 @@ export default function TakeExam() {
     });
 
     // Nhận cảnh báo trực tiếp từ Giám thị
-    const warningChannel = `student:warning:${examData.student.id}`;
+    const warningChannel = `student:warning:${studentRecordId}`;
     socket.on(warningChannel, (data: any) => {
       playQuizSound('warning');
       setDirectWarning({
@@ -1060,7 +1106,7 @@ export default function TakeExam() {
 
     // Nhận thông báo cộng bù giờ
     socket.on('student:extra_time', (data: any) => {
-      if (data.candidateCode === examData.examStudent?.candidateCode) {
+      if (data.candidateCode === examStudentCandidateCode) {
         setTimeLeft(prev => prev + (data.extraMinutes || 5) * 60);
         toast.success(`Giám thị đã cộng thêm ${data.extraMinutes} phút làm bài.`, { duration: 6000 });
       }
@@ -1068,7 +1114,7 @@ export default function TakeExam() {
 
     // Nhận thông báo đình chỉ thi
     socket.on('student:suspended', (data: any) => {
-      if (data.candidateCode === examData.examStudent?.candidateCode) {
+      if (data.candidateCode === examStudentCandidateCode) {
         setIsSuspended(true);
         setSuspendReason(data.reason || 'Vi phạm quy chế thi');
         toast.error('Bạn đã bị đình chỉ thi.', { duration: 10000 });
@@ -1087,8 +1133,8 @@ export default function TakeExam() {
     socket.on('proctor:force_checkin_approved', (data: any) => {
       if (
         !data?.examStudentId ||
-        String(data.examStudentId) === String(examData.examStudent?.id) ||
-        String(data.studentId) === String(examData.student?.id)
+        String(data.examStudentId) === String(examStudentRecordId) ||
+        String(data.studentId) === String(studentRecordId)
       ) {
         playQuizSound('finish');
         toast.success('Giám thị đã mở khóa đặc cách. Đang mở đề thi...', {
@@ -1097,7 +1143,7 @@ export default function TakeExam() {
         setIsCheckInLocked(false);
         setFaceCheckinError(null);
         setDeviceChanged(false);
-        fetchExam(true, examData.examStudent?.id).then(() => {
+        fetchExam(true, examStudentRecordId).then(() => {
           setHasFaceCheckedIn(true);
         });
       }
@@ -1113,22 +1159,55 @@ export default function TakeExam() {
     // Tự động đình chỉ nếu TrustScore rớt về 0 từ kênh broadcast phòng thi
     socket.on('proctor:suspended', (data: any) => {
       if (
-        String(data?.examStudentId) === String(examData.examStudent?.id) ||
-        String(data?.studentId) === String(examData.student?.id)
+        String(data?.examStudentId) === String(examStudentRecordId) ||
+        String(data?.studentId) === String(studentRecordId)
       ) {
         setIsSuspended(true);
         setSuspendReason(data?.reason || 'Điểm uy tín giám sát về 0.');
       }
     });
 
-    // Nhận lệnh bật/tắt stream webcam trực tiếp theo yêu cầu Giám thị (On-Demand Live Feed)
+    // Nhận lệnh bật/tắt stream webcam trực tiếp theo yêu cầu Giám thị (On-Demand Live Feed 15-30 FPS)
     let liveFeedInterval: any = null;
+    const liveSnapCanvas = document.createElement('canvas');
+    liveSnapCanvas.width = 320;
+    liveSnapCanvas.height = 240;
+    const liveSnapCtx = liveSnapCanvas.getContext('2d', { alpha: false });
+
+    const emitSingleLiveFrame = () => {
+      if (!socket.connected) return;
+      const visibleVid = videoRef.current;
+      const hiddenVid = bgVideoRef.current;
+      const video =
+        visibleVid && visibleVid.videoWidth > 0 && visibleVid.videoHeight > 0
+          ? visibleVid
+          : hiddenVid && hiddenVid.videoWidth > 0 && hiddenVid.videoHeight > 0
+          ? hiddenVid
+          : null;
+
+      if (!video) {
+        if (!streamRef.current || !streamRef.current.active) {
+          startCamera();
+        }
+        return;
+      }
+
+      if (!liveSnapCtx) return;
+      liveSnapCtx.drawImage(video, 0, 0, 320, 240);
+      const frameBase64 = liveSnapCanvas.toDataURL('image/jpeg', 0.52);
+      socket.volatile.emit('student:live_frame', {
+        sessionId: examSessionId,
+        examStudentId: examStudentRecordId,
+        studentId: studentRecordId,
+        frameBase64,
+        timestamp: Date.now()
+      });
+    };
+
     socket.on('student:live_feed_request', (reqData: any) => {
-      const targetExamStudentId = examData.examStudent?.id;
-      const targetStudentId = examData.student?.id;
       const matches =
-        (reqData?.examStudentId && reqData.examStudentId === targetExamStudentId) ||
-        (reqData?.studentId && reqData.studentId === targetStudentId);
+        (reqData?.examStudentId && String(reqData.examStudentId) === String(examStudentRecordId)) ||
+        (reqData?.studentId && String(reqData.studentId) === String(studentRecordId));
 
       if (!matches) return;
 
@@ -1138,38 +1217,23 @@ export default function TakeExam() {
       }
 
       if (reqData?.enabled) {
-        const liveFps = Math.max(1, Math.min(10, Number(proctorLiveFeedFpsRef.current || 2)));
-        const intervalMs = Math.max(100, Math.round(1000 / liveFps));
-        liveFeedInterval = setInterval(() => {
-          const video = videoRef.current;
-          if (!video || video.videoWidth === 0 || video.videoHeight === 0) return;
-          const snapCanvas = document.createElement('canvas');
-          snapCanvas.width = 320;
-          snapCanvas.height = 240;
-          const sctx = snapCanvas.getContext('2d');
-          if (!sctx) return;
-          sctx.drawImage(video, 0, 0, 320, 240);
-          const frameBase64 = snapCanvas.toDataURL('image/jpeg', 0.55);
-          socket.emit('student:live_frame', {
-            sessionId: examData.session.id,
-            examStudentId: targetExamStudentId,
-            studentId: targetStudentId,
-            frameBase64,
-            timestamp: Date.now()
-          });
-        }, intervalMs);
+        const liveFps = Math.max(5, Math.min(30, Number(proctorLiveFeedFpsRef.current || 15)));
+        const intervalMs = Math.max(33, Math.round(1000 / liveFps));
+        emitSingleLiveFrame();
+        liveFeedInterval = setInterval(emitSingleLiveFrame, intervalMs);
       }
     });
 
     // Gửi Heartbeat định kỳ 10s cho giám thị (chỉ khi đang thi)
     const heartbeatInterval = setInterval(() => {
-      if (isPreExamWaiting || isLateBlocked) return;
+      if (isPreExamWaitingRef.current || isLateBlockedRef.current) return;
       socket.emit('student:heartbeat', {
-        sessionId: examData.session.id,
-        studentId: examData.student.id,
-        candidateCode: examData.examStudent?.candidateCode,
-        currentQuestion: currentIdx + 1,
-        trustScore
+        sessionId: examSessionId,
+        studentId: studentRecordId,
+        examStudentId: examStudentRecordId,
+        candidateCode: examStudentCandidateCode,
+        currentQuestion: currentIdxRef.current + 1,
+        trustScore: trustScoreRef.current
       });
     }, 10000);
 
@@ -1178,7 +1242,7 @@ export default function TakeExam() {
       clearInterval(heartbeatInterval);
       socket.disconnect();
     };
-  }, [examData, currentIdx, trustScore, isPreExamWaiting, isLateBlocked]);
+  }, [examSessionId, studentRecordId, examStudentRecordId, examStudentCandidateCode, startCamera]);
 
   // 5. Bộ đếm ngược thời gian (Countdown)
   useEffect(() => {
@@ -1676,6 +1740,40 @@ export default function TakeExam() {
     );
   }
 
+  // ── CỔNG XÁC THỰC KHUÔN MẶT & ĐIỂM DANH CHỖ NGỒI (TRƯỚC KHI VÀO PHÒNG CHỜ / PHÒNG THI) ──
+  if (
+    examData &&
+    !isSessionEnded &&
+    !isLateBlocked &&
+    !isSuspended &&
+    !examData.isTooEarlyToEnter &&
+    (examData.requireFaceCheckIn || (!hasFaceCheckedIn && examData.proctorConfig?.enableFaceCheckIn !== false))
+  ) {
+    return (
+      <FaceCheckInGate
+        examData={examData}
+        bindVideoRef={bindVideoRef}
+        cameraActive={cameraActive}
+        isFaceCheckingIn={isFaceCheckingIn}
+        faceCheckinError={faceCheckinError}
+        checkInErrorCode={checkInErrorCode}
+        attempts={checkInAttempts}
+        maxAttempts={maxCheckInAttempts}
+        isCheckInLocked={isCheckInLocked}
+        studentHasKyc={studentHasKyc}
+        deviceChanged={deviceChanged}
+        faceSimilarity={faceSimilarity}
+        onFaceCheckIn={handleFaceCheckIn}
+        onRetryCamera={startCamera}
+        onBackToLobby={() => {
+          setShowLobby(true);
+          setIsPreExamWaiting(false);
+          setHasFaceCheckedIn(false);
+        }}
+      />
+    );
+  }
+
   // ── MÀN HÌNH 2: PHÒNG CHỜ THI TRỰC TUYẾN & ĐẾM NGƯỢC GIỜ PHÁT ĐỀ ──
   if (isPreExamWaiting) {
     const hours = Math.floor(countdownSeconds / 3600);
@@ -1697,6 +1795,12 @@ export default function TakeExam() {
                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-[var(--color-electric)]/12 text-[var(--color-royal)] dark:text-[var(--color-frosted-ice)] border border-[var(--color-electric)]/25 flex items-center space-x-1 font-semibold">
                   <span>Phòng chờ mở đề</span>
                 </span>
+                {hasFaceCheckedIn && !examData?.isTooEarlyToEnter && examData?.proctorConfig?.enableFaceCheckIn !== false && (
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 flex items-center space-x-1 font-semibold">
+                    <CheckCircle className="w-3.5 h-3.5" />
+                    <span>Đã điểm danh khuôn mặt</span>
+                  </span>
+                )}
               </h1>
               <p className="text-xs text-[var(--color-muted)]">{examData?.session?.subjectName || examData?.session?.title}</p>
             </div>
@@ -2164,7 +2268,7 @@ export default function TakeExam() {
     );
   }
 
-  if (!examData || !examData.questions || examData.questions.length === 0) {
+  if (!examData) {
     return (
       <div className="min-h-screen bg-[var(--color-paper)] flex flex-col items-center justify-center text-[var(--color-ink)] p-6">
         <AlertTriangle className="w-14 h-14 text-amber-500 mb-4" />
@@ -2213,38 +2317,19 @@ export default function TakeExam() {
     );
   }
 
-  // ── CỔNG XÁC THỰC KHUÔN MẶT & ĐIỂM DANH CHỖ NGỒI (FACE CHECK-IN GATE) ──
-  if (!hasFaceCheckedIn && examData.proctorConfig?.enableFaceCheckIn !== false) {
-    return (
-      <FaceCheckInGate
-        examData={examData}
-        bindVideoRef={bindVideoRef}
-        cameraActive={cameraActive}
-        isFaceCheckingIn={isFaceCheckingIn}
-        faceCheckinError={faceCheckinError}
-        checkInErrorCode={checkInErrorCode}
-        attempts={checkInAttempts}
-        maxAttempts={maxCheckInAttempts}
-        isCheckInLocked={isCheckInLocked}
-        studentHasKyc={studentHasKyc}
-        deviceChanged={deviceChanged}
-        faceSimilarity={faceSimilarity}
-        onFaceCheckIn={handleFaceCheckIn}
-        onRetryCamera={startCamera}
-        onBackToLobby={() => {
-          setShowLobby(true);
-          setHasFaceCheckedIn(false);
-        }}
-      />
-    );
-  }
-
   if (!examData.questions || examData.questions.length === 0) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--color-paper)] text-[var(--color-ink)] p-6">
         <div className="text-center space-y-3">
           <div className="w-10 h-10 border-4 border-[var(--color-accent)] border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-sm font-semibold">Đang tải đề thi từ máy chủ…</p>
+          <button
+            type="button"
+            onClick={() => fetchExam(false)}
+            className="mt-2 min-h-[38px] px-4 py-2 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-xs font-semibold cursor-pointer"
+          >
+            Tải lại đề thi
+          </button>
         </div>
       </div>
     );
@@ -2259,67 +2344,99 @@ export default function TakeExam() {
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col font-sans transition-colors duration-200 bg-[var(--color-paper)] text-[var(--color-ink)]">
-      {/* Hidden canvas for webcam frame extraction */}
+      {/* Hidden canvas & persistent off-screen webcam video so live proctor feed never drops when switching sidebar tabs */}
       <canvas ref={canvasRef} className="hidden" />
+      <video
+        ref={(el) => {
+          bgVideoRef.current = el;
+          if (el && streamRef.current && streamRef.current.active) {
+            if (el.srcObject !== streamRef.current) el.srcObject = streamRef.current;
+            el.play().catch(() => {});
+          }
+        }}
+        autoPlay
+        playsInline
+        muted
+        className="hidden"
+      />
 
       {/* ── TOP HEADER WITH PROPORTIONAL TIME-BUDGET BAR ── */}
       <header className="relative flex flex-col shrink-0 z-20 border-b border-[var(--color-rule)] bg-[var(--color-paper-2)] transition-colors">
-        <div className="h-15 px-4 sm:px-6 flex items-center justify-between gap-3">
-          {/* LEFT: Safe Exit button + Brand Logo */}
-          <div className="flex items-center space-x-3 sm:space-x-4 min-w-0">
+        <div className="h-14 px-3 sm:px-5 flex items-center justify-between gap-3">
+          {/* LEFT: Safe Exit + Brand & Session Title */}
+          <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
             <button
               type="button"
               onClick={() => setShowExitConfirmModal(true)}
               aria-label="Rời khỏi phòng thi an toàn"
-              className="flex items-center space-x-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-rose-600/40 text-xs font-semibold text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors shrink-0 cursor-pointer"
+              className="flex items-center space-x-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-rose-600/40 text-xs font-semibold text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors shrink-0 cursor-pointer"
               title="Rời khỏi phòng thi an toàn"
             >
               <LogOut className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-              <span className="hidden sm:inline">Rời phòng</span>
+              <span className="hidden sm:inline whitespace-nowrap">Rời phòng</span>
             </button>
 
-            <div className="h-5 w-px bg-[var(--color-rule)] hidden sm:block"></div>
+            <div className="h-5 w-px bg-[var(--color-rule)] hidden sm:block shrink-0" />
 
             <div className="flex items-center space-x-2.5 min-w-0">
-              <img src={officialLogo} alt="ExamGuard AI" className="w-8 h-8 object-contain rounded-lg shrink-0" />
+              <img src={officialLogo} alt="ExamGuard AI" className="w-7 h-7 object-contain rounded-md shrink-0" />
               <div className="min-w-0">
                 <div className="flex items-center space-x-2">
-                  <span className="font-bold tracking-tight text-xs sm:text-sm text-[var(--color-ink)]">
-                    ExamGuard <span className="text-[var(--color-electric)]">AI</span>
+                  <span className="font-bold tracking-tight text-xs sm:text-sm text-[var(--color-ink)] whitespace-nowrap">
+                    ExamGuard <span className="text-[var(--color-accent)]">AI</span>
                   </span>
-                  <span className="hidden md:inline-flex eg-state-cell eg-state-cell--safe">
-                    <span className="w-1.5 h-1.5 rounded-full bg-current"></span>
+                  <span className="hidden md:inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                    <span className="w-1.5 h-1.5 rounded-full bg-current" />
                     <span>Đang giám sát</span>
                   </span>
                 </div>
-                <p className="text-[11px] text-[var(--color-muted)] truncate max-w-xs">{examData.session.title}</p>
+                <p className="text-[11px] text-[var(--color-muted)] truncate max-w-[180px] xl:max-w-xs">{examData.session.title}</p>
               </div>
             </div>
           </div>
 
-          {/* CENTER: Workspace Mode Switcher & Digital Countdown Timer */}
-          <div className="flex items-center space-x-3 shrink-0">
-            <div className="hidden lg:block">
-              <AceternityTabs
-                showContent={false}
-                value={workspaceMode}
-                onValueChange={(val) => setWorkspaceMode(val as 'SPLIT_FILE' | 'QUIZ_CARDS')}
-                tabs={[
-                  { title: 'Chia đôi màn hình', value: 'SPLIT_FILE', icon: <Columns className="w-3.5 h-3.5" /> },
-                  { title: 'Từng câu hỏi', value: 'QUIZ_CARDS', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-                ]}
-              />
+          {/* CENTER: Workspace Mode Switcher & Authoritative Digital Timer */}
+          <div className="flex items-center space-x-2.5 shrink-0">
+            <div className="hidden lg:inline-flex items-center p-0.5 rounded-lg bg-[var(--color-paper-3)] border border-[var(--color-rule)]">
+              <button
+                type="button"
+                aria-pressed={workspaceMode === 'SPLIT_FILE'}
+                onClick={() => setWorkspaceMode('SPLIT_FILE')}
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  workspaceMode === 'SPLIT_FILE'
+                    ? 'bg-[var(--color-paper-2)] text-[var(--color-ink)] border border-[var(--color-rule)]'
+                    : 'text-[var(--color-muted)] hover:text-[var(--color-ink)] border border-transparent'
+                }`}
+              >
+                <Columns className="w-3.5 h-3.5" />
+                <span>Chia đôi</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={workspaceMode === 'QUIZ_CARDS'}
+                onClick={() => setWorkspaceMode('QUIZ_CARDS')}
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  workspaceMode === 'QUIZ_CARDS'
+                    ? 'bg-[var(--color-paper-2)] text-[var(--color-ink)] border border-[var(--color-rule)]'
+                    : 'text-[var(--color-muted)] hover:text-[var(--color-ink)] border border-transparent'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Từng câu</span>
+              </button>
             </div>
 
             <div
               aria-label={`Thời gian còn lại ${formatTime(timeLeft)}`}
-              className={`flex items-center space-x-2 px-3 sm:px-3.5 py-1.5 rounded-lg border text-xs font-mono font-bold transition-colors ${
+              className={`flex items-center space-x-2 px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-mono font-bold transition-colors whitespace-nowrap ${
                 timeLeft < 300
                   ? 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-400'
+                  : timeBudgetPercent < 30
+                  ? 'bg-amber-500/10 border-amber-500/40 text-amber-800 dark:text-amber-300'
                   : 'bg-[var(--color-paper)] border-[var(--color-rule)] text-[var(--color-ink)]'
               }`}
             >
-              <Clock className="w-3.5 h-3.5 text-[var(--color-electric)]" />
+              <Clock className="w-3.5 h-3.5 shrink-0" />
               <span className="text-sm font-extrabold font-mono tabular-nums">{formatTime(timeLeft)}</span>
               <span className="text-[11px] text-[var(--color-muted)] font-mono tabular-nums hidden sm:inline">
                 / {examData.session.durationMinutes}:00
@@ -2327,15 +2444,15 @@ export default function TakeExam() {
             </div>
           </div>
 
-          {/* RIGHT: Candidate Profile Badge, Theme Switcher & Submit CTA */}
-          <div className="flex items-center space-x-2 sm:space-x-2.5 shrink-0">
-            <div className="hidden xl:flex items-center space-x-2 px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-xs">
-              <div className="w-6 h-6 rounded-md bg-[var(--color-rail)] text-white font-bold text-[11px] flex items-center justify-center">
+          {/* RIGHT: Candidate Badge, Utility Controls & Single Primary Claret CTA */}
+          <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
+            <div className="hidden 2xl:flex items-center space-x-2 px-2.5 py-1 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-xs">
+              <div className="w-6 h-6 rounded-md bg-[var(--color-rail)] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
                 {examData.student.name?.slice(0, 2).toUpperCase() || 'TS'}
               </div>
-              <div className="text-left">
-                <span className="font-semibold block text-xs leading-none text-[var(--color-ink)]">{examData.student.name}</span>
-                <span className="text-[11px] text-[var(--color-muted)] font-mono">SBD: {examData.examStudent.candidateCode}</span>
+              <div className="text-left leading-tight">
+                <span className="font-semibold block text-xs text-[var(--color-ink)] whitespace-nowrap">{examData.student.name}</span>
+                <span className="text-[11px] text-[var(--color-muted)] font-mono whitespace-nowrap">{examData.examStudent.candidateCode}</span>
               </div>
             </div>
 
@@ -2343,10 +2460,10 @@ export default function TakeExam() {
               type="button"
               onClick={toggleTheme}
               aria-label={isDark ? 'Chuyển sang chế độ Sáng' : 'Chuyển sang chế độ Tối'}
-              className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-amber-600 dark:text-amber-400 transition-colors cursor-pointer"
+              className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors cursor-pointer"
               title={isDark ? 'Chuyển sang chế độ Sáng' : 'Chuyển sang chế độ Tối'}
             >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
             </button>
 
             <button
@@ -2373,9 +2490,9 @@ export default function TakeExam() {
               type="button"
               onClick={() => setShowSubmitModal(true)}
               disabled={isSubmitting}
-              className="flex items-center space-x-1.5 sm:space-x-2 px-3.5 sm:px-5 py-2 min-h-[36px] eg-btn-gradient font-semibold text-xs rounded-lg transition active:scale-95 disabled:opacity-50 cursor-pointer"
+              className="flex items-center space-x-1.5 px-4 py-1.5 min-h-[36px] bg-[var(--color-accent)] hover:bg-[var(--color-accent-deep)] text-white font-semibold text-xs rounded-lg transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer"
             >
-              {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              {isSubmitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
               <span>Nộp bài</span>
             </button>
           </div>
@@ -2391,7 +2508,7 @@ export default function TakeExam() {
                   ? '#b91c1c'
                   : timeBudgetPercent < 30
                   ? '#b45309'
-                  : 'var(--color-electric)',
+                  : 'var(--color-accent)',
             }}
           />
         </div>
@@ -2616,48 +2733,30 @@ export default function TakeExam() {
             </div>
 
             {/* SUB-PANEL 2: PHIẾU TRẢ LỜI TRẮC NGHIỆM ĐIỆN TỬ (DIGITAL OMR ANSWER SHEET) */}
-            <div className="w-full lg:w-96 xl:w-[420px] shrink-0 flex flex-col bg-[var(--color-paper-2)] lg:overflow-hidden border-t lg:border-t-0 border-[var(--color-rule)]">
-              {/* OMR Header & Controls */}
-              <div className="p-4 bg-[var(--color-paper-2)] border-b border-[var(--color-rule)] space-y-3 shrink-0">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <div className="w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
-                      <CheckSquare className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h3 className="text-xs font-bold text-[var(--color-ink)]">Phiếu trả lời trắc nghiệm</h3>
-                      <p className="text-[11px] text-[var(--color-muted)]">Lưu tự động</p>
-                    </div>
+            <div className="w-full lg:w-[360px] xl:w-[400px] shrink-0 flex flex-col bg-[var(--color-paper-2)] lg:overflow-hidden border-t lg:border-t-0 border-[var(--color-rule)]">
+              {/* OMR Header & Segmented Filter */}
+              <div className="px-4 py-3 bg-[var(--color-paper-2)] border-b border-[var(--color-rule)] space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2 min-w-0">
+                    <CheckSquare className="w-4 h-4 text-[var(--color-accent)] shrink-0" />
+                    <h3 className="text-xs font-bold text-[var(--color-ink)] truncate">Phiếu trả lời trắc nghiệm</h3>
                   </div>
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border border-indigo-500/25 font-bold">
-                    SBD: {examData.examStudent.candidateCode}
+                  <span className="text-xs font-mono tabular-nums font-bold text-[var(--color-ink)] shrink-0">
+                    {answeredCount}/{totalCount}{' '}
+                    <span className="text-[var(--color-muted)] font-normal">({progressPercent}%)</span>
                   </span>
                 </div>
 
-                {/* Mini progress */}
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-[var(--color-ink-2)]">Tiến độ bài thi:</span>
-                    <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">{answeredCount} / {totalCount} câu ({progressPercent}%)</span>
-                  </div>
-                  <div className="w-full h-1.5 bg-[var(--color-paper-3)] rounded-full overflow-hidden">
-                    <div
-                      className="h-full eg-btn-gradient rounded-full transition-all duration-300"
-                      style={{ width: `${progressPercent}%` }}
-                    ></div>
-                  </div>
-                </div>
-
-                {/* Filter mini tabs */}
-                <div className="flex items-center space-x-1 text-[11px]">
+                {/* Filter segmented control */}
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[11px]">
                   <button
                     type="button"
                     aria-pressed={filterTab === 'ALL'}
                     onClick={() => setFilterTab('ALL')}
-                    className={`flex-1 py-1.5 min-h-[34px] rounded-lg text-center font-medium transition ${
+                    className={`py-1.5 min-h-[30px] rounded-md text-center font-semibold transition-colors cursor-pointer ${
                       filterTab === 'ALL'
-                        ? 'eg-btn-gradient text-white font-bold'
-                        : 'bg-[var(--color-paper-3)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
+                        ? 'bg-[var(--color-paper-2)] text-[var(--color-ink)] border border-[var(--color-rule)]'
+                        : 'text-[var(--color-muted)] hover:text-[var(--color-ink)] border border-transparent'
                     }`}
                   >
                     Tất cả ({totalCount})
@@ -2666,10 +2765,10 @@ export default function TakeExam() {
                     type="button"
                     aria-pressed={filterTab === 'UNANSWERED'}
                     onClick={() => setFilterTab('UNANSWERED')}
-                    className={`flex-1 py-1.5 min-h-[34px] rounded-lg text-center font-medium transition ${
+                    className={`py-1.5 min-h-[30px] rounded-md text-center font-semibold transition-colors cursor-pointer ${
                       filterTab === 'UNANSWERED'
-                        ? 'bg-[var(--color-royal)] text-white font-bold'
-                        : 'bg-[var(--color-paper-3)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
+                        ? 'bg-[var(--color-paper-2)] text-[var(--color-ink)] border border-[var(--color-rule)]'
+                        : 'text-[var(--color-muted)] hover:text-[var(--color-ink)] border border-transparent'
                     }`}
                   >
                     Chưa tô ({totalCount - answeredCount})
@@ -2678,47 +2777,19 @@ export default function TakeExam() {
                     type="button"
                     aria-pressed={filterTab === 'FLAGGED'}
                     onClick={() => setFilterTab('FLAGGED')}
-                    className={`flex-1 py-1.5 min-h-[34px] rounded-lg text-center font-medium transition ${
+                    className={`py-1.5 min-h-[30px] rounded-md text-center font-semibold transition-colors cursor-pointer ${
                       filterTab === 'FLAGGED'
-                        ? 'bg-amber-400 text-slate-950 font-bold'
-                        : 'bg-[var(--color-paper-3)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
+                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35'
+                        : 'text-[var(--color-muted)] hover:text-[var(--color-ink)] border border-transparent'
                     }`}
                   >
                     Cần xem ({Object.values(flagged).filter(Boolean).length})
                   </button>
                 </div>
-
-                {/* Quick jump pills */}
-                <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto custom-scrollbar pt-1">
-                  {examData.questions.map((q, idx) => {
-                    const qVal = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
-                    const isAns = qVal !== undefined && qVal !== null && qVal !== '' && (!Array.isArray(qVal) || qVal.length > 0);
-                    const isFlag = flagged[idx];
-                    const isCur = currentIdx === idx;
-                    let pillClass = 'bg-[var(--color-paper-3)] text-[var(--color-ink-2)] border border-[var(--color-rule)] hover:border-[var(--color-azure)]';
-                    if (isCur) pillClass = 'eg-btn-gradient text-white font-bold ring-1 ring-[var(--color-azure)]';
-                    else if (isFlag) pillClass = 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/40 font-bold';
-                    else if (isAns) pillClass = 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/40 font-bold';
-
-                    return (
-                      <button
-                        key={q._id || idx}
-                        type="button"
-                        aria-current={isCur ? 'step' : undefined}
-                        aria-label={`Nhảy tới Câu ${idx + 1}`}
-                        onClick={() => setCurrentIdx(idx)}
-                        className={`min-w-[32px] min-h-[32px] rounded-lg text-[11px] font-mono tabular-nums flex items-center justify-center transition-all ${pillClass}`}
-                        title={`Nhảy tới Câu ${idx + 1}`}
-                      >
-                        {idx + 1}
-                      </button>
-                    );
-                  })}
-                </div>
               </div>
 
               {/* OMR Question Rows List */}
-              <div className="flex-1 overflow-y-auto p-3 space-y-2.5 custom-scrollbar bg-[var(--color-paper)]">
+              <div className="flex-1 overflow-y-auto p-3 space-y-2 custom-scrollbar bg-[var(--color-paper)]">
                 {examData.questions.map((q, idx) => {
                   if (filterTab !== 'ALL' && !filteredQuestionIndices.includes(idx)) return null;
 
@@ -2730,23 +2801,23 @@ export default function TakeExam() {
                   return (
                     <div
                       key={q._id || idx}
-                      className={`p-3 rounded-2xl border transition-all ${
+                      className={`p-3 rounded-lg border transition-colors ${
                         isCur
-                          ? 'bg-[var(--color-paper-2)] border-[var(--color-azure)] ring-1 ring-[var(--color-azure)]/30 shadow-md'
-                          : 'bg-[var(--color-paper-2)]/80 border-[var(--color-rule)] hover:border-[var(--color-azure)]/40'
+                          ? 'bg-[var(--color-paper-2)] border-[var(--color-accent)]'
+                          : 'bg-[var(--color-paper-2)] border-[var(--color-rule)] hover:border-[var(--color-rule-strong)]'
                       }`}
                     >
                       <div className="flex items-center justify-between mb-2">
                         <button
                           type="button"
                           onClick={() => setCurrentIdx(idx)}
-                          className="flex items-center space-x-2 text-left"
+                          className="flex items-center space-x-2 text-left cursor-pointer"
                         >
-                          <span className={`w-7 h-7 rounded-xl flex items-center justify-center font-bold text-xs tabular-nums ${
+                          <span className={`w-6 h-6 rounded-md flex items-center justify-center font-mono font-bold text-xs tabular-nums ${
                             isCur
-                              ? 'bg-[var(--color-royal)] text-white'
+                              ? 'bg-[var(--color-accent)] text-white'
                               : isAns
-                              ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/40'
+                              ? 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-300 border border-emerald-600/35'
                               : 'bg-[var(--color-paper-3)] text-[var(--color-ink-2)]'
                           }`}>
                             {idx + 1}
@@ -2754,7 +2825,7 @@ export default function TakeExam() {
                           <span className="text-xs font-semibold text-[var(--color-ink)]">
                             Câu {idx + 1}
                           </span>
-                          <span className="text-[11px] text-[var(--color-muted)]">({q.score}đ)</span>
+                          <span className="text-[11px] font-mono text-[var(--color-muted)]">({q.score}đ)</span>
                         </button>
 
                         <div className="flex items-center space-x-1.5">
@@ -2880,25 +2951,15 @@ export default function TakeExam() {
                 })}
               </div>
 
-              {/* OMR Footer sticky */}
-              <div className="p-3.5 bg-[var(--color-paper-2)] border-t border-[var(--color-rule)] shrink-0 space-y-2">
-                <div className="flex items-center justify-between text-[11px] text-[var(--color-ink-2)]">
-                  <span className="flex items-center space-x-1">
-                    <Save className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                    <span>Tự động lưu: <b className="text-[var(--color-ink)] font-mono">{autoSaveTime}</b></span>
+              {/* OMR Footer sticky — Calm status strip (primary Nộp bài lives in header) */}
+              <div className="px-4 py-2.5 bg-[var(--color-paper-2)] border-t border-[var(--color-rule)] shrink-0">
+                <div className="flex items-center justify-between text-[11px] text-[var(--color-muted)]">
+                  <span className="flex items-center space-x-1.5">
+                    <Save className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Tự động lưu: <b className="text-[var(--color-ink)] font-mono tabular-nums">{autoSaveTime}</b></span>
                   </span>
-                  <span className="text-cyan-700 dark:text-cyan-400 font-medium font-mono">Mã ca: {examData.session.code}</span>
+                  <span className="font-mono text-[var(--color-ink-2)] font-semibold">{examData.session.code}</span>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => setShowSubmitModal(true)}
-                  disabled={isSubmitting}
-                  className="w-full py-2.5 min-h-[40px] bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs rounded-xl shadow-md transition active:scale-95 flex items-center justify-center space-x-2 disabled:opacity-50"
-                >
-                  {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                  <span>Nộp bài thi</span>
-                </button>
               </div>
             </div>
           </div>
@@ -3671,8 +3732,8 @@ export default function TakeExam() {
         {/* PANEL PHẢI: KHU VỰC CAMERA & MA TRẬN CÂU HỎI (COLLAPSIBLE) */}
         {/* ======================================================== */}
         <div className={`${
-          isProctorCollapsed ? 'w-full lg:w-16' : 'w-full lg:w-88 xl:w-96'
-        } lg:h-full border-t lg:border-t-0 lg:border-l border-[var(--color-rule)] bg-[var(--color-paper-2)] p-3 sm:p-4 flex flex-col justify-between lg:overflow-y-auto custom-scrollbar transition-all duration-300 shrink-0 shadow-xs`}>
+          isProctorCollapsed ? 'w-full lg:w-16' : 'w-full lg:w-[300px] xl:w-[320px]'
+        } lg:h-full border-t lg:border-t-0 lg:border-l border-[var(--color-rule)] bg-[var(--color-paper-2)] p-3 flex flex-col justify-between lg:overflow-y-auto custom-scrollbar transition-all duration-200 shrink-0`}>
           {isProctorCollapsed ? (
             /* COLLAPSED HUD VIEW */
             <div className="flex lg:flex-col items-center justify-between lg:justify-start gap-4 lg:space-y-4">
@@ -3680,14 +3741,14 @@ export default function TakeExam() {
                 type="button"
                 onClick={() => setIsProctorCollapsed(false)}
                 aria-label="Mở rộng bảng Giám sát và Ma trận câu"
-                className="w-10 h-10 rounded-xl flex items-center justify-center transition border border-[var(--color-rule)] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] text-teal-700 dark:text-teal-400"
+                className="w-10 h-10 rounded-lg flex items-center justify-center transition border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-[var(--color-ink-2)] cursor-pointer"
                 title="Mở rộng bảng Giám sát & Ma trận câu"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
 
               {/* Mini camera */}
-              <div className="w-10 h-10 rounded-xl overflow-hidden border border-teal-500/50 relative bg-slate-950" title="Webcam giám sát đang hoạt động">
+              <div className="w-10 h-10 rounded-lg overflow-hidden border border-[var(--color-rule)] relative bg-slate-950" title="Webcam giám sát đang hoạt động">
                 <video
                   ref={bindVideoRef}
                   autoPlay
@@ -3695,15 +3756,7 @@ export default function TakeExam() {
                   muted
                   className="w-full h-full object-cover transform -scale-x-100"
                 />
-                <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${cameraActive ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
-              </div>
-
-              {/* Mini Timer */}
-              <div className="flex flex-col items-center py-1 text-center" title="Thời gian còn lại">
-                <Clock className="w-4 h-4 text-teal-600 dark:text-teal-400 mb-1" />
-                <span className="font-mono text-[11px] font-bold text-[var(--color-ink)] tabular-nums">
-                  {Math.floor(timeLeft / 60)}p
-                </span>
+                <span className={`w-2 h-2 rounded-full absolute top-1 right-1 ${cameraActive ? 'bg-emerald-400' : 'bg-amber-400'}`} />
               </div>
 
               {/* Mini Trust score */}
@@ -3717,45 +3770,21 @@ export default function TakeExam() {
               </div>
             </div>
           ) : (
-            /* FULL EXPANDED VIEW WITH QUESTION MATRIX & PROCTOR TABS */
-            <div className="space-y-4">
-              {/* Header with Tab switcher & collapse button */}
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--color-rule)]">
-                <div className="flex items-center space-x-1 p-0.5 rounded-xl border bg-[var(--color-paper)] border-[var(--color-rule)] text-xs">
-                  <button
-                    type="button"
-                    aria-pressed={sidebarTab === 'NAVIGATOR'}
-                    onClick={() => setSidebarTab('NAVIGATOR')}
-                    className={`px-3 py-1.5 min-h-[34px] rounded-lg font-bold text-xs transition flex items-center space-x-1.5 cursor-pointer ${
-                      sidebarTab === 'NAVIGATOR'
-                        ? 'bg-[var(--color-electric)] text-white shadow-xs'
-                        : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
-                    }`}
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    <span>Ma trận đề</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={sidebarTab === 'PROCTOR'}
-                    onClick={() => setSidebarTab('PROCTOR')}
-                    className={`px-3 py-1.5 min-h-[34px] rounded-lg font-bold text-xs transition flex items-center space-x-1.5 cursor-pointer ${
-                      sidebarTab === 'PROCTOR'
-                        ? 'bg-teal-700 text-white shadow-xs'
-                        : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Camera AI</span>
-                  </button>
+            /* FULL EXPANDED VIEW — CAMERA AI PROCTOR HUD */
+            <div className="space-y-3">
+              {/* Header Camera AI & collapse button */}
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--color-rule)]">
+                <div className="flex items-center space-x-2 text-xs font-bold text-[var(--color-ink)]">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>Camera AI giám sát</span>
                 </div>
 
-                <div className="flex items-center space-x-1">
+                <div className="flex items-center space-x-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => startCamera()}
                     aria-label="Làm mới kết nối Webcam"
-                    className="min-w-[36px] min-h-[36px] p-1.5 flex items-center justify-center text-[var(--color-muted)] hover:text-teal-700 dark:hover:text-teal-400 rounded-lg transition"
+                    className="min-w-[32px] min-h-[32px] p-1.5 flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] rounded-lg transition cursor-pointer"
                     title="Làm mới kết nối Webcam"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -3764,7 +3793,7 @@ export default function TakeExam() {
                     type="button"
                     onClick={() => setIsProctorCollapsed(true)}
                     aria-label="Thu gọn bảng Giám sát"
-                    className="min-w-[36px] min-h-[36px] p-1.5 flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] rounded-lg transition"
+                    className="min-w-[32px] min-h-[32px] p-1.5 flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] rounded-lg transition cursor-pointer"
                     title="Thu gọn bảng"
                   >
                     <ChevronRight className="w-4 h-4" />
@@ -3772,114 +3801,54 @@ export default function TakeExam() {
                 </div>
               </div>
 
-              {/* TAB 1: QUESTION MATRIX */}
-              {sidebarTab === 'NAVIGATOR' && (
-                <div className="space-y-3">
-                  <NovageniusQuestionMatrix
-                    questions={examData.questions}
-                    answers={answers}
-                    flagged={flagged}
-                    currentIdx={currentIdx}
-                    onSelectQuestion={setCurrentIdx}
-                    timeLeft={timeLeft}
-                    totalDurationMinutes={examData.session.durationMinutes}
-                    formatTime={formatTime}
-                  />
+              {/* FULL PROCTOR AI CAMERA HUD */}
+              <div className="space-y-3">
+                  {/* 1. KHUNG CAMERA LIVE — Clean framing without heavy chin overlay */}
+                  <div className="rounded-lg overflow-hidden border border-[var(--color-rule)] bg-[var(--color-paper)]">
+                    <div className="relative bg-slate-950 aspect-video">
+                      <video
+                        ref={bindVideoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className="w-full h-full object-cover transform -scale-x-100"
+                      />
 
-                  {/* Compact Biometric HUD chip */}
-                  <div className="p-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper)] flex items-center space-x-2.5">
-                    <div className="w-12 h-10 rounded-lg overflow-hidden border border-teal-500/40 relative bg-slate-950 shrink-0">
-                      <video ref={bindVideoRef} autoPlay playsInline muted className="w-full h-full object-cover transform -scale-x-100" />
-                      <span className={`w-2 h-2 rounded-full absolute top-0.5 right-0.5 ${cameraActive ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[var(--color-ink-2)] font-medium">Bảo mật AI:</span>
-                        <span className="font-mono font-bold text-teal-700 dark:text-teal-400 tabular-nums">{trustScore}/100</span>
+                      {!cameraActive && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/95 text-slate-300 p-4 text-center z-20">
+                          <Camera className="w-7 h-7 mb-2 text-slate-400" />
+                          <span className="text-xs mb-2">Webcam đang chờ cấp quyền hoặc bị ngắt</span>
+                          <button
+                            type="button"
+                            onClick={() => startCamera()}
+                            className="px-3 py-1.5 min-h-[32px] bg-[var(--color-accent)] hover:bg-[var(--color-accent-deep)] text-white text-xs font-semibold rounded-lg transition cursor-pointer"
+                          >
+                            Bật lại Camera
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="absolute top-2 left-2 flex items-center space-x-1.5 bg-slate-950/80 px-2 py-0.5 rounded-full text-[11px]">
+                        <span className={`w-1.5 h-1.5 rounded-full ${cameraActive ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                        <span className="font-semibold text-slate-100">
+                          {cameraActive ? 'Giám sát trực tiếp' : 'Mất tín hiệu'}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-[var(--color-muted)] truncate">
-                        {cameraActive ? 'Nhận diện khuôn mặt liên tục' : 'Đang chờ kết nối Webcam'}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 2: FULL PROCTOR AI CAMERA HUD */}
-              {sidebarTab === 'PROCTOR' && (
-                <div className="space-y-4">
-                  {/* 1. KHUNG CAMERA LIVE & HUD AI OVERLAY */}
-                  <div className="relative rounded-2xl overflow-hidden border-2 border-[var(--color-azure)]/40 bg-slate-950 aspect-video shadow-md group">
-                    <video
-                      ref={bindVideoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className="w-full h-full object-cover transform -scale-x-100"
-                    />
-
-                    {!cameraActive && (
-                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/95 text-slate-300 p-4 text-center z-20">
-                        <Camera className="w-8 h-8 mb-2 text-slate-400" />
-                        <span className="text-xs mb-2">Webcam đang chờ cấp quyền hoặc bị ngắt</span>
-                        <button
-                          type="button"
-                          onClick={() => startCamera()}
-                          className="px-3 py-1.5 min-h-[34px] eg-btn-gradient text-white text-[11px] font-bold rounded-lg transition shadow-md"
-                        >
-                          Bật lại Camera
-                        </button>
-                      </div>
-                    )}
-
-                    {/* HUD Overlay elements */}
-                    <div className="absolute top-2.5 left-2.5 flex items-center space-x-1.5 bg-slate-900/90 backdrop-blur px-2.5 py-1 rounded-full border border-slate-700/80 text-[11px]">
-                      <span className={`w-2 h-2 rounded-full ${cameraActive ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
-                      <span className="font-semibold text-emerald-300 tracking-wider">Giám sát AI</span>
                     </div>
 
-                    <div className="absolute top-2.5 right-2.5 bg-slate-900/90 backdrop-blur px-2 py-0.5 rounded text-[11px] text-slate-200 font-medium">
-                      {cameraActive ? 'Đang giám sát' : 'Mất tín hiệu'}
-                    </div>
-
-                    {/* Framing guide corners */}
-                    <div className="absolute inset-x-12 inset-y-5 border border-[var(--color-azure)]/30 rounded-2xl pointer-events-none">
-                      <div className="absolute top-0 left-0 w-3 h-3 border-t-2 border-l-2 border-[var(--color-azure)]"></div>
-                      <div className="absolute top-0 right-0 w-3 h-3 border-t-2 border-r-2 border-[var(--color-azure)]"></div>
-                      <div className="absolute bottom-0 left-0 w-3 h-3 border-b-2 border-l-2 border-[var(--color-azure)]"></div>
-                      <div className="absolute bottom-0 right-0 w-3 h-3 border-b-2 border-r-2 border-[var(--color-azure)]"></div>
-                    </div>
-
-                    {/* Footer thanh camera */}
-                    <div className="absolute bottom-2 inset-x-2 bg-slate-900/90 backdrop-blur px-3 py-1.5 rounded-xl border border-slate-700/70 flex items-center justify-between text-[11px]">
-                      <span className="text-slate-100 font-medium truncate max-w-[120px]">{examData.student.name || 'Thí sinh'}</span>
-                      <span className="text-cyan-300 font-mono font-bold">SBD: {examData.examStudent.candidateCode}</span>
+                    {/* Clean archival caption bar below video (never blocks face) */}
+                    <div className="px-3 py-2 border-t border-[var(--color-rule)] flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-[var(--color-ink)] truncate">{examData.student.name || 'Thí sinh'}</span>
+                      <span className="font-mono font-semibold text-[var(--color-muted)] shrink-0">{examData.examStudent.candidateCode}</span>
                     </div>
                   </div>
 
-                  {/* 2. ĐỒNG HỒ ĐẾM NGƯỢC */}
-                  <div className={`p-4 rounded-2xl border text-center transition-colors ${
-                    timeLeft < 300
-                      ? 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-400'
-                      : timeLeft < 900
-                      ? 'bg-amber-500/10 border-amber-500/35 text-amber-800 dark:text-amber-300'
-                      : 'bg-[var(--color-paper)] border-[var(--color-rule)] text-[var(--color-ink)]'
-                  }`}>
-                    <div className="flex items-center justify-center space-x-1.5 text-xs text-[var(--color-ink-2)] mb-1">
-                      <Clock className="w-3.5 h-3.5" />
-                      <span className="uppercase tracking-wider font-semibold">Thời gian còn lại</span>
-                    </div>
-                    <div className="font-mono tabular-nums text-3xl font-extrabold tracking-wider">
-                      {formatTime(timeLeft)}
-                    </div>
-                  </div>
-
-                  {/* 3. ĐIỂM UY TÍN REALTIME */}
-                  <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-4">
+                  {/* 2. ĐIỂM UY TÍN REALTIME */}
+                  <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-lg p-3.5">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-xs font-semibold text-[var(--color-ink)] flex items-center space-x-1.5">
                         <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                        <span>Điểm uy tín:</span>
+                        <span>Điểm uy tín</span>
                       </span>
                       <span className={`font-mono font-bold text-sm tabular-nums ${
                         trustScore >= 80 ? 'text-emerald-700 dark:text-emerald-400' : trustScore >= 50 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-700 dark:text-rose-400'
@@ -3888,17 +3857,16 @@ export default function TakeExam() {
                       </span>
                     </div>
 
-                    {/* Progress bar */}
-                    <div className="w-full h-2 bg-[var(--color-paper-3)] rounded-full overflow-hidden p-0.5 border border-[var(--color-rule)]">
+                    <div className="w-full h-1.5 bg-[var(--color-paper-3)] rounded-full overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-all duration-500 ${
                           trustScore >= 80 ? 'bg-emerald-600' : trustScore >= 50 ? 'bg-amber-500' : 'bg-rose-600'
                         }`}
                         style={{ width: `${trustScore}%` }}
-                      ></div>
+                      />
                     </div>
 
-                    <p className="text-[11px] text-[var(--color-ink-2)] mt-2">
+                    <p className="text-[11px] text-[var(--color-muted)] mt-2">
                       {trustScore >= 80
                         ? 'Mức độ tin cậy: Xuất sắc'
                         : trustScore >= 50
@@ -3907,19 +3875,18 @@ export default function TakeExam() {
                     </p>
                   </div>
 
-                  {/* 4. THÔNG TIN THÍ SINH & CA THI */}
-                  <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-3 text-xs space-y-2 shadow-2xs">
-                    {/* Header: Candidate Name & SBD */}
-                    <div className="flex items-center justify-between pb-2 border-b border-[var(--color-rule)]">
-                      <div className="min-w-0 pr-2">
+                  {/* 3. THÔNG TIN THÍ SINH & CA THI */}
+                  <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-lg p-3 text-xs space-y-2">
+                    <div className="flex items-center justify-between pb-2 border-b border-[var(--color-rule)] gap-2">
+                      <div className="min-w-0">
                         <span className="text-[11px] text-[var(--color-muted)] block uppercase tracking-wider font-semibold">Thí sinh</span>
-                        <span className="text-[var(--color-ink)] font-bold text-sm truncate block">
+                        <span className="text-[var(--color-ink)] font-bold text-xs truncate block">
                           {examData.student.name || 'Thí sinh'}
                         </span>
                       </div>
                       <div className="shrink-0 text-right">
                         <span className="text-[11px] text-[var(--color-muted)] block uppercase tracking-wider font-semibold">Số báo danh</span>
-                        <span className="px-2 py-0.5 bg-[var(--color-electric)]/10 border border-[var(--color-azure)]/30 text-[var(--color-royal)] dark:text-[var(--color-azure)] font-mono font-bold text-xs rounded-lg inline-block">
+                        <span className="font-mono font-bold text-xs text-[var(--color-accent)]">
                           {examData.examStudent.candidateCode}
                         </span>
                       </div>
@@ -3980,7 +3947,6 @@ export default function TakeExam() {
                     </div>
                   </div>
                 </div>
-              )}
             </div>
           )}
 

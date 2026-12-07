@@ -1050,7 +1050,7 @@ export default function Settings() {
                             id="ai-live-fps"
                             type="range"
                             min={1}
-                            max={10}
+                            max={30}
                             step={1}
                             disabled={!isAdmin}
                             value={aiConfig.proctorLiveFeedFps}
@@ -1058,7 +1058,7 @@ export default function Settings() {
                             className="w-full accent-[var(--color-electric)] cursor-pointer"
                           />
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Khi Giám thị xem trực tiếp webcam (1–10 FPS)
+                            Khi Giám thị xem trực tiếp webcam (1–30 FPS, khuyến nghị 15–20 FPS)
                           </p>
                         </div>
 

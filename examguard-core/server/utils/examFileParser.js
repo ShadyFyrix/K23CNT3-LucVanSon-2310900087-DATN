@@ -119,6 +119,58 @@ function extractFormattedAnswersFromHtml(htmlText) {
 }
 
 /**
+ * Trích xuất hình ảnh nhúng (<img src="data:image/...">) từ HTML của tệp Word (.docx)
+ * theo đúng số thứ tự câu hỏi và lưu vào uploads/question-media/
+ */
+function extractEmbeddedImagesFromHtml(htmlText) {
+  const imageMap = new Map();
+  if (!htmlText || typeof htmlText !== 'string' || !htmlText.includes('<img')) return imageMap;
+
+  const mediaDir = path.join(__dirname, '..', '..', 'uploads', 'question-media');
+  try {
+    if (!fs.existsSync(mediaDir)) fs.mkdirSync(mediaDir, { recursive: true });
+  } catch (_) {
+    return imageMap;
+  }
+
+  const blockRegex = /<(?:p|li|td|div|h[1-6])[^>]*>([\s\S]*?)<\/(?:p|li|td|div|h[1-6])>/gi;
+  const stripTags = (s) =>
+    s.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
+
+  let currentQNum = null;
+  let bm;
+  while ((bm = blockRegex.exec(htmlText)) !== null) {
+    const inner = bm[1];
+    const plain = stripTags(inner);
+    const qMatch = plain.match(
+      /^(?:(?:Câu(?:\s+hỏi)?|Question|Q\.?|Bài(?:\s+tập)?)\s*(\d+|[IVXLCDM]+)(?=\s|$|[:.\-\(\)])|\((\d+)\)\s+|\[(\d+)\]\s+|(\d+)\s*[.\/)]\s+)/i
+    );
+    if (qMatch) {
+      const rawNum = qMatch[1] || qMatch[2] || qMatch[3] || qMatch[4];
+      const qNum = /^\d+$/.test(rawNum) ? parseInt(rawNum, 10) : romanToInt(rawNum);
+      if (qNum) currentQNum = qNum;
+    }
+
+    if (currentQNum !== null && !imageMap.has(currentQNum)) {
+      const imgMatch = inner.match(/<img[^>]+src=["']data:image\/(png|jpeg|jpg|webp|gif);base64,([^"']+)["']/i);
+      if (imgMatch) {
+        try {
+          const ext = imgMatch[1].toLowerCase() === 'jpeg' ? 'jpg' : imgMatch[1].toLowerCase();
+          const buf = Buffer.from(imgMatch[2], 'base64');
+          if (buf.length >= 200) {
+            const fname = `docx_q${currentQNum}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+            fs.writeFileSync(path.join(mediaDir, fname), buf);
+            imageMap.set(currentQNum, `/uploads/question-media/${fname}`);
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
+  return imageMap;
+}
+
+/**
  * Tách và làm sạch lời giải / đáp án được viết xen kẽ bên trong từng câu hỏi
  */
 function extractEmbeddedAnswerAndExplanation(qRaw) {
@@ -604,8 +656,9 @@ function parseExamContent(rawText, htmlText = '') {
     }
   }
 
-  // Trích xuất đáp án được in đậm / gạch chân trong file Word HTML
+  // Trích xuất đáp án được in đậm / gạch chân & hình ảnh nhúng trong file Word HTML
   const htmlFormattedMap = extractFormattedAnswersFromHtml(htmlText);
+  const htmlImageMap = extractEmbeddedImagesFromHtml(htmlText);
 
   // 5. Trích xuất chi tiết từng câu hỏi
   let hasEmbeddedAnswersInBody = false;
@@ -702,6 +755,7 @@ function parseExamContent(rawText, htmlText = '') {
       type,
       content: qText,
       prompt: qText,
+      image: htmlImageMap.get(cur.qNum || i + 1) || null,
       options,
       correctAnswers: [...correctAnswers].sort((a, b) => a - b),
       selectionMode,

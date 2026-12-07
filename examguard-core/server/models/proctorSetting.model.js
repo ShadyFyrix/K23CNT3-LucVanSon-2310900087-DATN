@@ -88,7 +88,7 @@ const ProctorSettingSchema = new mongoose.Schema(
     enableLateLock15m: { type: Boolean, default: true },
     webcamInspectIntervalSec: { type: Number, default: 20, min: 5, max: 60 },
     webcamCaptureFps: { type: Number, default: 15, min: 5, max: 30 },
-    proctorLiveFeedFps: { type: Number, default: 2, min: 1, max: 10 },
+    proctorLiveFeedFps: { type: Number, default: 15, min: 1, max: 30 },
     cctvAiTargetFps: { type: Number, default: 3, min: 0.5, max: 10 },
     cctvPreviewFps: { type: Number, default: 12, min: 5, max: 25 },
     suspiciousScoreThreshold: { type: Number, default: 50, min: 10, max: 95 },

@@ -39,6 +39,7 @@ import { apiClient } from '../../api/apiClient';
 import { EduTechExamBuilder, BuilderQuestion } from './components/EduTechExamBuilder';
 import { Modal } from '../../components/Modal';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { extractQuestionImagesFromPdf } from '../../utils/pdfQuestionImageExtractor';
 
 interface ConfiguredQuestion {
   stt: number;
@@ -758,7 +759,21 @@ export default function ExamPapers() {
             essayCount: parsed.essayCount,
             hasAnswers: parsed.hasAnswers
           });
-          setConfiguredQuestions(parsed.questions);
+          let finalParsedQuestions = parsed.questions;
+          let extractedDiagramCount = finalParsedQuestions.filter((q: any) => Boolean(q.image)).length;
+          if (file.name.toLowerCase().endsWith('.pdf')) {
+            const pdfImgMap = await extractQuestionImagesFromPdf(file, finalParsedQuestions, {
+              stopAtFirstHet: true
+            });
+            if (pdfImgMap.size > 0) {
+              finalParsedQuestions = finalParsedQuestions.map((q: any) => {
+                const foundUrl = pdfImgMap.get(Number(q.stt));
+                return foundUrl && !q.image ? { ...q, image: foundUrl } : q;
+              });
+              extractedDiagramCount = finalParsedQuestions.filter((q: any) => Boolean(q.image)).length;
+            }
+          }
+          setConfiguredQuestions(finalParsedQuestions);
           setMcqCountInput(parsed.mcqCount);
           setEssayCountInput(parsed.essayCount);
           setRawQuickKeyInput(parsed.quickAnswerString || '');
@@ -796,10 +811,12 @@ export default function ExamPapers() {
 
           setPreviewTab('FORMATTED');
 
+          const diagramSuffix =
+            extractedDiagramCount > 0 ? ` • Tự động trích xuất ${extractedDiagramCount} hình vẽ/sơ đồ` : '';
           toast.success(
             hasEmbedded
-              ? `Đã bóc tách ${parsed.detectedQuestionsCount} câu hỏi, tách sạch đáp án & khóa file gốc với thí sinh!`
-              : `Đã bóc tách đề thi: Nhận diện ${parsed.detectedQuestionsCount} câu hỏi (${parsed.mcqCount} trắc nghiệm, ${parsed.essayCount} tự luận)!`,
+              ? `Đã bóc tách ${parsed.detectedQuestionsCount} câu hỏi${diagramSuffix}, tách sạch đáp án & khóa file gốc với thí sinh!`
+              : `Đã bóc tách đề thi: Nhận diện ${parsed.detectedQuestionsCount} câu hỏi (${parsed.mcqCount} trắc nghiệm, ${parsed.essayCount} tự luận)${diagramSuffix}!`,
             { duration: 6000 }
           );
         } else {

@@ -208,12 +208,14 @@ class ProctorService {
       throw err;
     }
 
+    const isBeforeStartTime = Boolean(session?.startTime && Date.now() < new Date(session.startTime).getTime());
+
     // 2. Nếu ca thi tắt cổng Face Check-in (ví dụ ONLINE_QUIZ / cấu hình giảng viên)
     if (config.enableFaceCheckIn === false) {
-      examStudent.status = 'IN_EXAM';
+      examStudent.status = isBeforeStartTime ? 'CHECKED_IN' : 'IN_EXAM';
       examStudent.checkinAt = new Date();
       examStudent.checkinFaceSimilarity = 1.0;
-      if (!examStudent.startedAt) examStudent.startedAt = new Date();
+      if (!isBeforeStartTime && !examStudent.startedAt) examStudent.startedAt = new Date();
       examStudent.checkInAttemptCount = 0;
       examStudent.isCheckInLocked = false;
       examStudent.biometricMonitorMode = 'POSE_AND_BROWSER_ONLY';
@@ -421,11 +423,12 @@ class ProctorService {
       throw err;
     }
 
-    // 6. Xác thực thành công -> Mở khóa đề thi & khóa dấu vết phiên thiết bị
-    examStudent.status = 'IN_EXAM';
+    // 6. Xác thực thành công -> Ghi nhận CHECKED_IN (nếu trước giờ thi) hoặc IN_EXAM (nếu đã tới giờ thi)
+    const nowBeforeStart = Boolean(session?.startTime && Date.now() < new Date(session.startTime).getTime());
+    examStudent.status = nowBeforeStart ? 'CHECKED_IN' : 'IN_EXAM';
     examStudent.checkinAt = new Date();
     examStudent.checkinFaceSimilarity = Math.round(similarity * 100) / 100;
-    if (!examStudent.startedAt) examStudent.startedAt = new Date();
+    if (!nowBeforeStart && !examStudent.startedAt) examStudent.startedAt = new Date();
     examStudent.checkInAttemptCount = 0;
     examStudent.isCheckInLocked = false;
     examStudent.checkInLockReason = '';

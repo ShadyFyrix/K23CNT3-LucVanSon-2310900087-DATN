@@ -74,4 +74,9 @@ router.use('/posts', postRoutes);
 const quizArenaRoutes = require('./quizArena.route');
 router.use('/quiz-arena', quizArenaRoutes);
 
+// 9. Integration API v1 (Chuyển dữ liệu & Webhook cho Hệ thống Quản lý Trường học Tổng)
+const integrationRoutes = require('./integration.route');
+router.use('/integration/v1', integrationRoutes);
+router.use('/integration', integrationRoutes);
+
 module.exports = router;

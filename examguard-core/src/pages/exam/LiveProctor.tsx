@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   ShieldAlert,
@@ -174,7 +174,7 @@ export default function LiveProctor() {
     enableLateLock15m: true,
     lateLockMinutes: 15,
     webcamCaptureFps: 15,
-    proctorLiveFeedFps: 2,
+    proctorLiveFeedFps: 15,
     cctvAiTargetFps: 3,
   });
   const [aiHealth, setAiHealth] = useState<{
@@ -197,6 +197,7 @@ export default function LiveProctor() {
   const [cctvAlerts, setCctvAlerts] = useState<CctvAlertItem[]>([]);
   const [liveStudentFrame, setLiveStudentFrame] = useState<{
     examStudentId: string;
+    studentId?: string;
     frameBase64: string;
     pose?: any;
     timestamp: number;
@@ -233,7 +234,13 @@ export default function LiveProctor() {
         if (rData?.roomPhoto && rData?.layoutConfig?.viewMode === 'OVERLAY') {
           setViewMode('OVERLAY');
         }
-        setStudents(roomRes.data.data.students || []);
+        setStudents(prev => {
+          const onlineMap = new Map(prev.map(p => [String(p._id), Boolean(p.isOnline)]));
+          return (roomRes.data.data.students || []).map((s: StudentSeat) => ({
+            ...s,
+            isOnline: Boolean(s.isOnline) || Boolean(onlineMap.get(String(s._id)))
+          }));
+        });
         setViolations(roomRes.data.data.recentViolations || []);
       }
 
@@ -271,11 +278,13 @@ export default function LiveProctor() {
     const healthTimer = setInterval(fetchAiHealth, 25000);
 
     const socketUrl = window.location.origin;
-    const token = useAuthStore.getState().accessToken;
     const socket = io(socketUrl, {
       transports: ['websocket', 'polling'],
       withCredentials: true,
-      auth: token ? { token } : undefined,
+      auth: (cb) => {
+        const currentToken = useAuthStore.getState().accessToken;
+        cb(currentToken ? { token: currentToken } : {});
+      },
       reconnectionAttempts: 10,
       reconnectionDelay: 1500
     });
@@ -286,6 +295,17 @@ export default function LiveProctor() {
       setSocketConnected(true);
       if (sessionId) {
         socket.emit('join_session', { sessionId, role: 'proctor' });
+      }
+    });
+
+    socket.on('proctor:online_snapshot', (data: any) => {
+      const ids = Array.isArray(data?.onlineExamStudentIds)
+        ? new Set(data.onlineExamStudentIds.map(String))
+        : new Set<string>();
+      if (ids.size > 0) {
+        setStudents(prev =>
+          prev.map(s => (ids.has(String(s._id)) ? { ...s, isOnline: true } : s))
+        );
       }
     });
 
@@ -451,13 +471,25 @@ export default function LiveProctor() {
 
     // 8. Nhận khung hình webcam trực tiếp khi giám thị đang mở modal soi bàn thi
     socket.on('proctor:student_live_frame', (data: any) => {
-      if (data?.examStudentId && data?.frameBase64) {
+      if (data?.frameBase64 && (data?.examStudentId || data?.studentId)) {
+        const frameExamStudentId = data.examStudentId ? String(data.examStudentId) : '';
+        const frameStudentId = data.studentId ? String(data.studentId) : '';
         setLiveStudentFrame({
-          examStudentId: data.examStudentId,
+          examStudentId: frameExamStudentId,
+          studentId: frameStudentId,
           frameBase64: data.frameBase64,
           pose: data.pose || null,
           timestamp: data.timestamp || Date.now()
         });
+        // Đánh dấu thí sinh đang online ngay khi nhận được khung hình thật
+        setStudents(prev =>
+          prev.map(s =>
+            (frameExamStudentId && String(s._id) === frameExamStudentId) ||
+            (frameStudentId && String(s.student?._id) === frameStudentId)
+              ? { ...s, isOnline: true }
+              : s
+          )
+        );
       }
     });
 
@@ -510,28 +542,51 @@ export default function LiveProctor() {
     };
   }, [sessionId]);
 
+  // Đảm bảo socket giám thị luôn join đúng room proctors_${activeSessionId} kể cả khi URL không có :sessionId
+  useEffect(() => {
+    const socket = socketRef.current;
+    const activeSessionId = session?._id || sessionId;
+    if (socket && socket.connected && activeSessionId) {
+      socket.emit('join_session', { sessionId: String(activeSessionId), role: 'proctor' });
+    }
+  }, [session?._id, sessionId, socketConnected]);
+
+  // Đồng bộ selectedSeat với dữ liệu realtime mới nhất trong mảng students
+  const liveSelectedSeat = useMemo(() => {
+    if (!selectedSeat) return null;
+    return students.find((s) => String(s._id) === String(selectedSeat._id)) || selectedSeat;
+  }, [selectedSeat, students]);
+
   // Yêu cầu trình duyệt thí sinh bật/tắt luồng webcam trực tiếp khi giám thị mở/đóng Modal
   useEffect(() => {
     const socket = socketRef.current;
     const activeSessionId = session?._id || sessionId;
-    if (!socket || !activeSessionId || !selectedSeat) {
+    if (!socket || !activeSessionId || !selectedSeat?._id) {
       setLiveStudentFrame(null);
       return;
     }
 
     setLiveStudentFrame(null);
     const payload = {
-      sessionId: activeSessionId,
-      studentId: selectedSeat.student?._id,
-      examStudentId: selectedSeat._id
+      sessionId: String(activeSessionId),
+      studentId: selectedSeat.student?._id ? String(selectedSeat.student._id) : undefined,
+      examStudentId: String(selectedSeat._id)
     };
-    socket.emit('proctor:watch_student', payload);
+    const requestWatch = () => {
+      if (socket.connected) {
+        socket.emit('proctor:watch_student', payload);
+      }
+    };
+    requestWatch();
+    // Tự động gửi lại yêu cầu mỗi 4 giây phòng trường hợp thí sinh vừa reconnect hoặc vừa vào phòng
+    const retryWatchTimer = setInterval(requestWatch, 4000);
 
     return () => {
+      clearInterval(retryWatchTimer);
       socket.emit('proctor:unwatch_student', payload);
       setLiveStudentFrame(null);
     };
-  }, [selectedSeat?._id, session?._id, sessionId]);
+  }, [selectedSeat?._id, session?._id, sessionId, socketConnected]);
 
   // Hành động: Gửi cảnh báo
   const handleSendWarning = async () => {
@@ -1494,15 +1549,17 @@ export default function LiveProctor() {
             <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
               {/* CỘT TRÁI: LIVE WEBCAM & AI PROCTORING VISION */}
               <div className="md:col-span-5 space-y-4">
-                <div className="relative rounded-2xl overflow-hidden border border-[var(--color-rule)] bg-slate-950 aspect-video flex items-center justify-center shadow-sm group">
-                  {liveStudentFrame && liveStudentFrame.examStudentId === selectedSeat._id ? (
+                <div className="relative rounded-xl overflow-hidden border border-[var(--color-rule)] bg-slate-950 aspect-video flex items-center justify-center group">
+                  {liveStudentFrame &&
+                  ((liveStudentFrame.examStudentId && String(liveStudentFrame.examStudentId) === String(selectedSeat._id)) ||
+                    (liveStudentFrame.studentId && String(liveStudentFrame.studentId) === String(selectedSeat.student?._id))) ? (
                     <>
                       <img
                         src={liveStudentFrame.frameBase64}
                         alt="Camera trực tiếp của thí sinh"
                         className="w-full h-full object-cover"
                       />
-                      <div className="absolute top-2.5 left-2.5 z-20 flex items-center space-x-1.5 bg-slate-950/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[11px] text-emerald-400 font-mono shadow-sm">
+                      <div className="absolute top-2.5 left-2.5 z-20 flex items-center space-x-1.5 bg-slate-950/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[11px] text-emerald-400 font-mono">
                         <span className="w-2 h-2 rounded-full bg-rose-500"></span>
                         <span>Đang phát trực tiếp</span>
                       </div>
@@ -1511,28 +1568,53 @@ export default function LiveProctor() {
                     <div className="text-center px-4 space-y-2 text-slate-400">
                       <Camera className="w-8 h-8 mx-auto text-slate-500" />
                       <p className="text-xs font-semibold text-slate-200">
-                        {selectedSeat.isOnline || selectedSeat.status === 'IN_EXAM'
+                        {(liveSelectedSeat?.isOnline || liveSelectedSeat?.status === 'IN_EXAM' || liveSelectedSeat?.status === 'CHECKED_IN')
                           ? 'Đang kết nối luồng Webcam thí sinh...'
                           : 'Thí sinh chưa vào buồng thi / đang ngoại tuyến'}
                       </p>
                       <p className="text-[11px] font-mono text-slate-400">
                         Luồng hình ảnh tự động truyền trực tiếp khi thí sinh mở buồng thi
                       </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const s = socketRef.current;
+                          const activeSessionId = session?._id || sessionId;
+                          if (s && activeSessionId && selectedSeat?._id) {
+                            s.emit('proctor:watch_student', {
+                              sessionId: String(activeSessionId),
+                              studentId: selectedSeat.student?._id ? String(selectedSeat.student._id) : undefined,
+                              examStudentId: String(selectedSeat._id)
+                            });
+                            toast.success('Đã gửi tín hiệu yêu cầu luồng Webcam thí sinh');
+                          }
+                        }}
+                        className="mt-1 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-[11px] font-semibold cursor-pointer transition"
+                      >
+                        Kết nối lại camera
+                      </button>
                     </div>
                   )}
 
                   {/* Thanh trạng thái góc trên bên phải */}
-                  <div className="absolute top-2.5 right-2.5 z-20 bg-slate-950/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[11px] text-emerald-400 font-mono shadow-sm">
+                  <div className="absolute top-2.5 right-2.5 z-20 bg-slate-950/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[11px] text-emerald-400 font-mono">
                     {postureAlerts[selectedSeat._id]
                       ? `AI: ${postureAlerts[selectedSeat._id].event}`
-                      : `Uy tín: ${selectedSeat.trustScore}đ`}
+                      : `Uy tín: ${liveSelectedSeat?.trustScore ?? selectedSeat.trustScore}đ`}
                   </div>
 
                   {/* Nút Chụp Snapshot Nhanh lưu bằng chứng thật */}
                   <div className="absolute bottom-2.5 right-2.5 z-20">
                     <button
                       type="button"
-                      disabled={savingManualSnap || !(liveStudentFrame && liveStudentFrame.examStudentId === selectedSeat._id)}
+                      disabled={
+                        savingManualSnap ||
+                        !(
+                          liveStudentFrame &&
+                          ((liveStudentFrame.examStudentId && String(liveStudentFrame.examStudentId) === String(selectedSeat._id)) ||
+                            (liveStudentFrame.studentId && String(liveStudentFrame.studentId) === String(selectedSeat.student?._id)))
+                        )
+                      }
                       onClick={async () => {
                         if (!liveStudentFrame?.frameBase64) return;
                         setSavingManualSnap(true);
@@ -1563,40 +1645,50 @@ export default function LiveProctor() {
                 </div>
 
                 {/* Thông tin chi tiết thí sinh & trạng thái */}
-                <div className="bg-[var(--color-paper)] p-4 rounded-2xl border border-[var(--color-rule)] space-y-2.5 text-xs">
+                <div className="bg-[var(--color-paper)] p-4 rounded-xl border border-[var(--color-rule)] space-y-2.5 text-xs">
                   <div className="flex justify-between items-center pb-2 border-b border-[var(--color-rule)]">
                     <span className="text-[var(--color-ink-2)]">Trạng thái thi:</span>
-                    <span className="font-bold text-[var(--color-royal)] dark:text-[var(--color-azure)] flex items-center space-x-1.5">
-                      <span className="w-2 h-2 rounded-full bg-[var(--color-azure)]"></span>
-                      <span>{selectedSeat.status === 'IN_EXAM' ? 'Đang làm bài' : selectedSeat.status}</span>
+                    <span className="font-bold text-[var(--color-accent)] flex items-center space-x-1.5">
+                      <span className={`w-2 h-2 rounded-full ${(liveSelectedSeat?.status === 'IN_EXAM' || liveSelectedSeat?.status === 'CHECKED_IN') ? 'bg-emerald-600' : 'bg-[var(--color-accent)]'}`}></span>
+                      <span>
+                        {liveSelectedSeat?.status === 'IN_EXAM'
+                          ? 'Đang làm bài'
+                          : liveSelectedSeat?.status === 'CHECKED_IN'
+                          ? 'Đã điểm danh'
+                          : liveSelectedSeat?.status === 'SUBMITTED'
+                          ? 'Đã nộp bài'
+                          : liveSelectedSeat?.status === 'ASSIGNED'
+                          ? 'Chờ vào thi'
+                          : liveSelectedSeat?.status}
+                      </span>
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-[var(--color-ink-2)]">Câu hỏi hiện tại:</span>
-                    <span className="font-bold text-[var(--color-ink)] font-mono">
-                      {selectedSeat.currentQuestion ? `Câu ${selectedSeat.currentQuestion}` : 'Đang xử lý'}
+                    <span className="font-bold text-[var(--color-ink)] font-mono tabular-nums">
+                      {liveSelectedSeat?.currentQuestion ? `Câu ${liveSelectedSeat.currentQuestion}` : 'Đang xử lý'}
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-[var(--color-ink-2)]">Mã phách ẩn danh:</span>
-                    <span className="font-mono text-purple-700 dark:text-purple-400 font-semibold">{selectedSeat.blindCode || '—'}</span>
+                    <span className="font-mono text-[var(--color-ink)] font-semibold">{liveSelectedSeat?.blindCode || '—'}</span>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-[var(--color-ink-2)]">Chế độ giám sát AI:</span>
                     <span className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded border ${
-                      selectedSeat.isCheckInLocked
+                      liveSelectedSeat?.isCheckInLocked
                         ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30'
-                        : selectedSeat.forceCheckIn?.isForced
-                        ? 'bg-blue-500/15 text-blue-700 dark:text-blue-400 border-blue-500/30'
-                        : 'bg-teal-500/15 text-teal-700 dark:text-teal-400 border-teal-500/30'
+                        : liveSelectedSeat?.forceCheckIn?.isForced
+                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                        : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
                     }`}>
-                      {selectedSeat.isCheckInLocked ? 'LOCKED_CHECKIN' : (selectedSeat.biometricMonitorMode || 'KYC_1_TO_1')}
+                      {liveSelectedSeat?.isCheckInLocked ? 'Khóa Check-in' : (liveSelectedSeat?.biometricMonitorMode || 'KYC_1_TO_1')}
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
                     <span className="text-[var(--color-ink-2)]">Kết nối thí sinh:</span>
-                    <span className={`font-mono text-[11px] font-medium ${selectedSeat.isOnline ? 'text-emerald-700 dark:text-emerald-400' : 'text-[var(--color-muted)]'}`}>
-                      {selectedSeat.isOnline ? 'Trực tuyến' : 'Ngoại tuyến'}
+                    <span className={`font-mono text-[11px] font-semibold ${liveSelectedSeat?.isOnline ? 'text-emerald-700 dark:text-emerald-400' : 'text-[var(--color-muted)]'}`}>
+                      {liveSelectedSeat?.isOnline ? 'Trực tuyến' : 'Ngoại tuyến'}
                     </span>
                   </div>
                 </div>
@@ -1945,15 +2037,15 @@ export default function LiveProctor() {
             </div>
             <div className="space-y-1">
               <label htmlFor="live-cfg-livefps" className="block text-[11px] font-semibold text-[var(--color-muted)]">
-                FPS Xem trực tiếp (1–10)
+                FPS Xem trực tiếp (1–30)
               </label>
               <input
                 id="live-cfg-livefps"
                 type="number"
                 min={1}
-                max={10}
-                value={proctorConfigDraft.proctorLiveFeedFps ?? 2}
-                onChange={(e) => setProctorConfigDraft((prev) => ({ ...prev, proctorLiveFeedFps: Math.max(1, Math.min(10, Number(e.target.value) || 2)) }))}
+                max={30}
+                value={proctorConfigDraft.proctorLiveFeedFps ?? 15}
+                onChange={(e) => setProctorConfigDraft((prev) => ({ ...prev, proctorLiveFeedFps: Math.max(1, Math.min(30, Number(e.target.value) || 15)) }))}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] font-mono font-bold text-[var(--color-ink)]"
               />
             </div>

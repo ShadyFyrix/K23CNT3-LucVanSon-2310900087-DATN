@@ -47,7 +47,15 @@ function initSocket(server) {
       const jwtConfig = require('../configs/jwt');
       let decoded = null;
       if (authToken) {
-        decoded = jwt.verify(authToken, jwtConfig.secret);
+        try {
+          decoded = jwt.verify(authToken, jwtConfig.secret);
+        } catch (accessErr) {
+          if (refreshCookieToken) {
+            decoded = jwt.verify(refreshCookieToken, process.env.JWT_REFRESH_SECRET || jwtConfig.secret);
+          } else {
+            throw accessErr;
+          }
+        }
       } else if (refreshCookieToken) {
         decoded = jwt.verify(refreshCookieToken, process.env.JWT_REFRESH_SECRET || jwtConfig.secret);
       } else {
@@ -75,6 +83,36 @@ function initSocket(server) {
   });
 
   const { registerQuizArenaHandlers } = require('./quizArenaSocket.service');
+  // Theo dõi các bàn thi đang được Giám thị mở soi camera trực tiếp: key = `${sessionId}:${examStudentId}`
+  const activeSeatWatchers = new Map();
+  // Theo dõi thí sinh đang trực tuyến theo ca thi: sessionId -> Map<examStudentId, Set<socketId>>
+  const onlineStudentsBySession = new Map();
+
+  const markStudentOnline = (sessionId, examStudentId, socketId) => {
+    if (!sessionId || !examStudentId) return;
+    const sKey = String(sessionId);
+    const eKey = String(examStudentId);
+    if (!onlineStudentsBySession.has(sKey)) onlineStudentsBySession.set(sKey, new Map());
+    const seatMap = onlineStudentsBySession.get(sKey);
+    if (!seatMap.has(eKey)) seatMap.set(eKey, new Set());
+    seatMap.get(eKey).add(socketId);
+  };
+
+  const markStudentOffline = (sessionId, examStudentId, socketId) => {
+    if (!sessionId || !examStudentId) return true;
+    const sKey = String(sessionId);
+    const eKey = String(examStudentId);
+    const seatMap = onlineStudentsBySession.get(sKey);
+    if (!seatMap || !seatMap.has(eKey)) return true;
+    const sockets = seatMap.get(eKey);
+    sockets.delete(socketId);
+    if (sockets.size === 0) {
+      seatMap.delete(eKey);
+      if (seatMap.size === 0) onlineStudentsBySession.delete(sKey);
+      return true;
+    }
+    return false;
+  };
 
   io.on('connection', (socket) => {
     // 0. Tích hợp Đấu trường Quiz Gamification Realtime
@@ -92,8 +130,16 @@ function initSocket(server) {
       socket.studentId = studentId ? String(studentId) : null;
       socket.examStudentId = examStudentId ? String(examStudentId) : null;
 
-      if (socket.isStaff) {
+      if (effectiveRole !== 'student' && socket.isStaff) {
         socket.join(`proctors_${sessionId}`);
+        // Gửi ngay danh sách thí sinh đang online trong ca này cho giám thị vừa vào
+        const seatMap = onlineStudentsBySession.get(String(sessionId));
+        if (seatMap && seatMap.size > 0) {
+          socket.emit('proctor:online_snapshot', {
+            sessionId: String(sessionId),
+            onlineExamStudentIds: Array.from(seatMap.keys())
+          });
+        }
       } else if (socket.examStudentId) {
         socket.join(`student_${socket.examStudentId}`);
       }
@@ -102,6 +148,9 @@ function initSocket(server) {
 
       // Thông báo cho Giám thị trong phòng biết có thí sinh vừa online
       if (effectiveRole === 'student') {
+        if (socket.examStudentId) {
+          markStudentOnline(sessionId, socket.examStudentId, socket.id);
+        }
         io.to(`proctors_${sessionId}`).emit('student:online', {
           studentId: socket.studentId,
           examStudentId: socket.examStudentId,
@@ -109,6 +158,16 @@ function initSocket(server) {
           socketId: socket.id,
           timestamp: new Date()
         });
+
+        // Nếu có Giám thị đang mở modal soi bàn này sẵn, tự động kích hoạt stream ngay
+        const watchKey = socket.examStudentId ? `${sessionId}:${socket.examStudentId}` : null;
+        if (watchKey && activeSeatWatchers.has(watchKey) && activeSeatWatchers.get(watchKey).size > 0) {
+          socket.emit('student:live_feed_request', {
+            enabled: true,
+            studentId: socket.studentId,
+            examStudentId: socket.examStudentId
+          });
+        }
       }
     });
 
@@ -138,26 +197,49 @@ function initSocket(server) {
     // 3b. Giám thị bật/tắt luồng webcam trực tiếp theo yêu cầu (Chỉ Staff/Admin)
     socket.on('proctor:watch_student', ({ sessionId, studentId, examStudentId }) => {
       if (!sessionId || !socket.isStaff) return;
+      // Đảm bảo socket giám thị chắc chắn nằm trong room proctors_${sessionId} để nhận frame trả về
+      socket.join(`session_${sessionId}`);
+      socket.join(`proctors_${sessionId}`);
+      if (examStudentId) {
+        const key = `${sessionId}:${String(examStudentId)}`;
+        if (!activeSeatWatchers.has(key)) activeSeatWatchers.set(key, new Set());
+        activeSeatWatchers.get(key).add(socket.id);
+      }
       io.to(`session_${sessionId}`).emit('student:live_feed_request', {
         enabled: true,
-        studentId,
-        examStudentId
+        studentId: studentId ? String(studentId) : undefined,
+        examStudentId: examStudentId ? String(examStudentId) : undefined
       });
     });
 
     socket.on('proctor:unwatch_student', ({ sessionId, studentId, examStudentId }) => {
       if (!sessionId || !socket.isStaff) return;
-      io.to(`session_${sessionId}`).emit('student:live_feed_request', {
-        enabled: false,
-        studentId,
-        examStudentId
-      });
+      let stillWatched = false;
+      if (examStudentId) {
+        const key = `${sessionId}:${String(examStudentId)}`;
+        const watchers = activeSeatWatchers.get(key);
+        if (watchers) {
+          watchers.delete(socket.id);
+          if (watchers.size === 0) {
+            activeSeatWatchers.delete(key);
+          } else {
+            stillWatched = true;
+          }
+        }
+      }
+      if (!stillWatched) {
+        io.to(`session_${sessionId}`).emit('student:live_feed_request', {
+          enabled: false,
+          studentId: studentId ? String(studentId) : undefined,
+          examStudentId: examStudentId ? String(examStudentId) : undefined
+        });
+      }
     });
 
-    // Khung hình webcam thí sinh CHỈ gửi tới room riêng của Giám thị (chống lộ webcam giữa các thí sinh)
+    // Khung hình webcam thí sinh CHỈ gửi tới room riêng của Giám thị (dùng volatile tránh dồn hàng đợi gây giật lag)
     socket.on('student:live_frame', ({ sessionId, examStudentId, studentId, frameBase64, pose, timestamp }) => {
       if (!sessionId || !frameBase64 || !socket.isAuthenticated) return;
-      io.to(`proctors_${sessionId}`).emit('proctor:student_live_frame', {
+      io.volatile.to(`proctors_${sessionId}`).emit('proctor:student_live_frame', {
         examStudentId: examStudentId || socket.examStudentId,
         studentId: studentId || socket.studentId,
         frameBase64,
@@ -168,12 +250,32 @@ function initSocket(server) {
 
     // 4. Ngắt kết nối
     socket.on('disconnect', () => {
+      // Dọn dẹp danh sách proctor đang soi bàn thi nếu giám thị ngắt kết nối
+      if (socket.isStaff) {
+        for (const [key, watchers] of activeSeatWatchers.entries()) {
+          if (watchers.delete(socket.id) && watchers.size === 0) {
+            activeSeatWatchers.delete(key);
+            const [sId, exId] = key.split(':');
+            if (sId && exId) {
+              io.to(`session_${sId}`).emit('student:live_feed_request', {
+                enabled: false,
+                examStudentId: exId
+              });
+            }
+          }
+        }
+      }
       if (socket.sessionId && socket.userRole === 'student' && (socket.studentId || socket.examStudentId)) {
-        io.to(`proctors_${socket.sessionId}`).emit('student:offline', {
-          studentId: socket.studentId,
-          examStudentId: socket.examStudentId,
-          timestamp: new Date()
-        });
+        const becameOffline = socket.examStudentId
+          ? markStudentOffline(socket.sessionId, socket.examStudentId, socket.id)
+          : true;
+        if (becameOffline) {
+          io.to(`proctors_${socket.sessionId}`).emit('student:offline', {
+            studentId: socket.studentId,
+            examStudentId: socket.examStudentId,
+            timestamp: new Date()
+          });
+        }
       }
     });
   });
