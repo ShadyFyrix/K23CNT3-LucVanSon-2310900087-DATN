@@ -18,7 +18,15 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-RUN mkdir -p /app/data/registered_faces
+# Đặt các tệp ONNX model tại /app/models (ngoài volume /app/data để không bị ghi đè khi mount)
+RUN useradd --create-home --shell /bin/bash appuser \
+    && mkdir -p /app/models /app/data/registered_faces \
+    && if [ -d /app/data/models ]; then cp -a /app/data/models/. /app/models/; fi \
+    && chown -R appuser:appuser /app
+
+ENV MODELS_DIR=/app/models
+
+USER appuser
 
 EXPOSE 8000
 

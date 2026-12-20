@@ -9,6 +9,36 @@ const Course = require('../models/course.model');
 const User = require('../models/user.model');
 const Teacher = require('../models/teacher.model');
 const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
+const { escapeRegex } = require('../configs/envValidator');
+
+const DISCIPLINE_MULTIPLIERS = {
+  NONE: 1.0,
+  REPRIMAND_25: 0.75,
+  WARNING_50: 0.5,
+  SUSPENSION_0: 0.0
+};
+
+function remapShuffledOptionChoice(studentChoice, perm) {
+  if (!Array.isArray(perm) || perm.length === 0) return studentChoice;
+  if (studentChoice === undefined || studentChoice === null || studentChoice === '') return studentChoice;
+  if (Array.isArray(studentChoice)) {
+    return studentChoice.map((val) => {
+      const idx = Number(val);
+      return Number.isInteger(idx) && perm[idx] !== undefined ? perm[idx] : val;
+    });
+  }
+  const idx = Number(studentChoice);
+  if (Number.isInteger(idx) && perm[idx] !== undefined) {
+    return perm[idx];
+  }
+  return studentChoice;
+}
+
+function getShufflePerm(shuffleMapping, qKey) {
+  if (!shuffleMapping || !qKey) return null;
+  if (typeof shuffleMapping.get === 'function') return shuffleMapping.get(qKey) || null;
+  return shuffleMapping[qKey] || null;
+}
 
 // Helper sinh mã số báo danh ngẫu nhiên
 function generateCode(prefix = 'PHACH', len = 6) {
@@ -206,9 +236,10 @@ class ExamService {
     if (subject) filter.subject = subject;
     if (status) filter.status = status;
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { code: { $regex: search, $options: 'i' } },
-        { title: { $regex: search, $options: 'i' } }
+        { code: { $regex: safeSearch, $options: 'i' } },
+        { title: { $regex: safeSearch, $options: 'i' } }
       ];
     }
     return ExamPaper.find(filter)
@@ -303,7 +334,8 @@ class ExamService {
   /**
    * 6. Nộp bài thi của thí sinh (Tuân thủ Strategy Pattern OCP)
    */
-  async submitExam(sessionStudentId, answers) {
+  async submitExam(sessionStudentId, answers, options = {}) {
+    const { bypassWindow = false, includeScores = false } = options || {};
     const examStudent = await ExamStudent.findById(sessionStudentId).populate('session');
     if (!examStudent) {
       const err = new Error('Không tìm thấy thí sinh!');
@@ -311,14 +343,71 @@ class ExamService {
       throw err;
     }
 
-    if (examStudent.status === 'SUBMITTED') {
+    if (examStudent.status === 'SUBMITTED' || examStudent.status === 'COMPLETED') {
       return { success: true, message: 'Bài thi đã được nộp trước đó!', alreadySubmitted: true };
     }
 
-    const session = await ExamSession.findById(examStudent.session._id);
-    const examPaper = await ExamPaper.findById(session.examPaper);
+    const allowedStatuses = bypassWindow ? ['IN_EXAM', 'SUSPICIOUS', 'CHECKED_IN'] : ['IN_EXAM', 'SUSPICIOUS'];
+    if (!allowedStatuses.includes(examStudent.status)) {
+      const err = new Error('Trạng thái bài thi không hợp lệ để nộp bài!');
+      err.status = 403;
+      throw err;
+    }
 
-    const submittedAnswers = answers || {};
+    const session = await ExamSession.findById(examStudent.session?._id || examStudent.session);
+    if (!session) {
+      const err = new Error('Không tìm thấy ca thi!');
+      err.status = 404;
+      throw err;
+    }
+
+    if (!bypassWindow) {
+      const nowMs = Date.now();
+      const startMs = session.startTime ? new Date(session.startTime).getTime() : 0;
+      const baseEndMs = session.endTime
+        ? new Date(session.endTime).getTime()
+        : startMs + (Number(session.durationMinutes) || 60) * 60000;
+      const candidateEndMs = baseEndMs + (Number(examStudent.extraTimeMinutes) || 0) * 60000;
+      if (startMs && nowMs < startMs - 60000) {
+        const err = new Error('Ca thi chưa bắt đầu, không thể nộp bài!');
+        err.status = 403;
+        throw err;
+      }
+      if (candidateEndMs && nowMs > candidateEndMs + 60000) {
+        const err = new Error('Đã quá thời hạn nộp bài cho phép!');
+        err.status = 403;
+        throw err;
+      }
+    }
+
+    const nowTs = new Date();
+    // Atomic claim to prevent double-submit race conditions
+    if (typeof ExamStudent.findOneAndUpdate === 'function') {
+      const claimed = await ExamStudent.findOneAndUpdate(
+        { _id: examStudent._id, status: { $in: allowedStatuses } },
+        { $set: { status: 'SUBMITTED', submittedAt: nowTs } },
+        { new: true }
+      );
+      if (!claimed) {
+        return { success: true, message: 'Bài thi đã được nộp trước đó!', alreadySubmitted: true };
+      }
+    }
+
+    const examPaper = await ExamPaper.findById(session.examPaper);
+    if (!examPaper || !Array.isArray(examPaper.questions)) {
+      const err = new Error('Không tìm thấy đề thi của ca thi!');
+      err.status = 404;
+      throw err;
+    }
+
+    let submission = await ExamSubmission.findOne({ examStudent: examStudent._id });
+    let submittedAnswers = answers;
+    if ((!submittedAnswers || Object.keys(submittedAnswers).length === 0) && bypassWindow && submission?.answers) {
+      submittedAnswers = submission.answers instanceof Map
+        ? Object.fromEntries(submission.answers)
+        : { ...submission.answers };
+    }
+    submittedAnswers = submittedAnswers || {};
 
     let autoGradeTotal = 0;
     let totalCorrect = 0;
@@ -329,9 +418,12 @@ class ExamService {
     for (let i = 0; i < examPaper.questions.length; i++) {
       const q = examPaper.questions[i];
       const qKey = q._id.toString();
-      const studentChoice = submittedAnswers[qKey] !== undefined
+      const rawChoice = submittedAnswers[qKey] !== undefined
         ? submittedAnswers[qKey]
         : (submittedAnswers[i] !== undefined ? submittedAnswers[i] : submittedAnswers[q.stt]);
+
+      const perm = getShufflePerm(examStudent.shuffleMapping, qKey);
+      const studentChoice = remapShuffledOptionChoice(rawChoice, perm);
 
       // Đánh giá điểm qua Strategy Pattern (hỗ trợ cả chấm bất đồng bộ testcase code)
       const strategy = ScoringStrategyFactory.getStrategy(q.type);
@@ -368,8 +460,9 @@ class ExamService {
     }
 
     autoGradeTotal = Math.round(autoGradeTotal * 100) / 100;
+    const penaltyMult = DISCIPLINE_MULTIPLIERS[examStudent.disciplinePenalty || 'NONE'] ?? 1.0;
+    const finalAdjusted = Math.round(autoGradeTotal * penaltyMult * 100) / 100;
 
-    let submission = await ExamSubmission.findOne({ examStudent: examStudent._id });
     if (!submission) {
       submission = new ExamSubmission({
         examStudent: examStudent._id,
@@ -381,7 +474,7 @@ class ExamService {
         totalWrong,
         totalSkipped,
         questionResults,
-        submittedAt: new Date()
+        submittedAt: nowTs
       });
     } else {
       submission.answers = submittedAnswers;
@@ -390,25 +483,33 @@ class ExamService {
       submission.totalWrong = totalWrong;
       submission.totalSkipped = totalSkipped;
       submission.questionResults = questionResults;
-      submission.submittedAt = new Date();
+      submission.submittedAt = nowTs;
     }
     await submission.save();
 
     examStudent.status = 'SUBMITTED';
     examStudent.autoGradeScore = autoGradeTotal;
-    examStudent.adjustedScore = autoGradeTotal;
-    examStudent.submittedAt = new Date();
+    examStudent.adjustedScore = finalAdjusted;
+    examStudent.submittedAt = nowTs;
     await examStudent.save();
 
-    return {
+    const response = {
       success: true,
       message: 'Nộp bài thi thành công!',
-      autoGradeTotal,
-      totalCorrect,
-      totalWrong,
-      totalSkipped,
+      status: 'SUBMITTED',
+      submittedAt: nowTs.toISOString(),
       trustScore: examStudent.trustScore
     };
+
+    if (session.gradingStatus === 'PUBLISHED' || includeScores) {
+      response.autoGradeTotal = autoGradeTotal;
+      response.autoGradeScore = autoGradeTotal;
+      response.totalCorrect = totalCorrect;
+      response.totalWrong = totalWrong;
+      response.totalSkipped = totalSkipped;
+    }
+
+    return response;
   }
 }
 

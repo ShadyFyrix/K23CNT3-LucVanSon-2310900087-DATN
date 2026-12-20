@@ -269,6 +269,91 @@ class BiometricHardeningTests(unittest.TestCase):
         self.assertIn("IMPERSONATION_DETECTED", res_anchor_bad["violations"])
         self.assertEqual(res_anchor_bad["severity"], "CRITICAL")
 
+    def test_hmac_auth_replay_bypass_and_ip_validation(self):
+        import asyncio
+        import time
+        from types import SimpleNamespace
+        from starlette.responses import JSONResponse
+        from app.core.hmac_auth import (
+            HmacInternalAuthMiddleware,
+            compute_hmac_signature,
+            is_allowed_internal_ip,
+            replay_nonce_cache,
+        )
+
+        # 1. Public 172.8.0.1 must NOT be treated as private RFC1918
+        self.assertFalse(is_allowed_internal_ip("172.8.0.1"))
+        self.assertFalse(is_allowed_internal_ip("172.32.0.1"))
+        self.assertTrue(is_allowed_internal_ip("172.16.0.10"))
+        self.assertTrue(is_allowed_internal_ip("127.0.0.1"))
+
+        # 2. Replay nonce cache accepts first request_id and rejects duplicate
+        nonce = f"test-nonce-{int(time.time() * 1000)}"
+        self.assertTrue(replay_nonce_cache.check_and_record(nonce))
+        self.assertFalse(replay_nonce_cache.check_and_record(nonce))
+
+        # 3. Canonical HMAC dispatch accepts valid METHOD:PATH:QUERY:TS:REQ_ID, blocks replay & Sec-Fetch-Site bypass
+        mw = HmacInternalAuthMiddleware(app=None)
+        secret = settings.INTERNAL_AI_SECRET
+        ts = str(int(time.time()))
+        req_id = f"req-{ts}-valid"
+        sig = compute_hmac_signature(secret, "POST", "/v1/proctor/analyze", ts, "mode=fast", req_id)
+
+        async def _ok_next(_req):
+            return JSONResponse({"ok": True}, status_code=200)
+
+        valid_req = SimpleNamespace(
+            method="POST",
+            url=SimpleNamespace(path="/v1/proctor/analyze", query="mode=fast"),
+            headers={
+                "x-internal-timestamp": ts,
+                "x-internal-request-id": req_id,
+                "x-internal-signature": sig,
+            },
+            client=SimpleNamespace(host="127.0.0.1"),
+        )
+        prev_req_hmac = settings.REQUIRE_HMAC_AUTH
+        settings.REQUIRE_HMAC_AUTH = True
+        try:
+            res_ok = asyncio.run(mw.dispatch(valid_req, _ok_next))
+            self.assertEqual(res_ok.status_code, 200)
+
+            # Replaying same request_id must fail (401/403)
+            res_replay = asyncio.run(mw.dispatch(valid_req, _ok_next))
+            self.assertIn(res_replay.status_code, (401, 403))
+
+            # Spoofed Sec-Fetch-Site / Referer without signature must fail
+            spoof_req = SimpleNamespace(
+                method="POST",
+                url=SimpleNamespace(path="/v1/proctor/analyze", query=""),
+                headers={
+                    "sec-fetch-site": "same-origin",
+                    "referer": "http://localhost:8000/",
+                },
+                client=SimpleNamespace(host="127.0.0.1"),
+            )
+            res_spoof = asyncio.run(mw.dispatch(spoof_req, _ok_next))
+            self.assertIn(res_spoof.status_code, (401, 403))
+        finally:
+            settings.REQUIRE_HMAC_AUTH = prev_req_hmac
+
+    def test_runtime_config_rejects_nan_inf_and_invalid_bounds(self):
+        from fastapi import HTTPException
+        from app.api.routes import _sanitize_runtime_config
+
+        with self.assertRaises(HTTPException):
+            _sanitize_runtime_config({"checkInSimilarityThreshold": float("nan")})
+
+        with self.assertRaises(HTTPException):
+            _sanitize_runtime_config({"yawSafeDeg": float("inf")})
+
+        with self.assertRaises(HTTPException):
+            _sanitize_runtime_config({"checkInSimilarityThreshold": 5.0})
+
+        clean = _sanitize_runtime_config({"checkInSimilarityThreshold": 0.65, "yawSafeDeg": 22})
+        self.assertAlmostEqual(clean["SIMILARITY_THRESHOLD"], 0.65)
+        self.assertAlmostEqual(clean["YAW_SAFE_DEG"], 22.0)
+
 
 if __name__ == "__main__":
     unittest.main()

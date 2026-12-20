@@ -19,6 +19,12 @@ RUN pip install --no-cache-dir -r requirements.txt gunicorn
 
 COPY . .
 
+RUN useradd --create-home --shell /bin/bash appuser \
+    && mkdir -p /app/surveillance/models \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
 EXPOSE 5000
 
 # Dùng 1 worker + multi-thread để giữ đồng bộ state của CCTV worker in-process

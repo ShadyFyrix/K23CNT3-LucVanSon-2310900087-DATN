@@ -1,11 +1,23 @@
+import os
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16777216")
 import io
+import re
+import hmac
 import json
+import math
 import time
 import base64
 import numpy as np
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, File, UploadFile, Form, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
 from app.services.face_service import FaceService
+from app.core.hmac_auth import (
+    compute_hmac_signature,
+    is_allowed_internal_ip,
+    replay_nonce_cache,
+    MAX_TIMESTAMP_SKEW_SECONDS,
+)
 from app.schemas.models import (
     FaceEnrollResponse,
     FaceRecognizeResponse,
@@ -31,24 +43,163 @@ except ImportError:
 router = APIRouter(prefix="/v1", tags=["Face AI"])
 face_service = FaceService()
 
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB per uploaded image
+MAX_BASE64_CHARS = 7 * 1024 * 1024  # ~5.25 MB decoded
+_EMPLOYEE_ID_RE = re.compile(r"^[A-Za-z0-9_@.:-]{1,64}$")
+
+_RUNTIME_FLOAT_BOUNDS = {
+    "SIMILARITY_THRESHOLD": (0.35, 0.95),
+    "CONTINUOUS_VERIFY_THRESHOLD": (0.35, 0.95),
+    "IMPERSONATION_ALERT_THRESHOLD": (0.25, 0.90),
+    "LIVENESS_THRESHOLD": (0.20, 0.95),
+    "YAW_SAFE_DEG": (5.0, 45.0),
+    "YAW_SUSPICIOUS_DEG": (12.0, 65.0),
+    "PITCH_LOOK_DOWN_DEG": (-40.0, -5.0),
+    "PITCH_PHONE_DOWN_DEG": (-55.0, -10.0),
+    "OCCLUSION_ASYMMETRY_THRESHOLD": (0.10, 0.75),
+    "GAZE_HORIZONTAL_THRESHOLD": (0.10, 0.75),
+    "GAZE_VERTICAL_DOWN_THRESHOLD": (0.10, 0.80),
+    "MIN_BLUR_SCORE": (0.5, 50.0),
+    "MIN_BRIGHTNESS": (5.0, 140.0),
+    "MAX_BRIGHTNESS": (150.0, 254.0),
+    "MAX_LIGHTING_ASYMMETRY": (20.0, 150.0),
+    "MIN_SECONDARY_FACE_RATIO_ROOM": (0.05, 0.70),
+    "MIN_SECONDARY_FACE_RATIO_HOME": (0.05, 0.65),
+    "KYC_CROSS_ANGLE_MIN_SIM": (0.25, 0.85),
+    "KYC_DUPLICATE_THRESHOLD": (0.50, 0.95),
+}
+
+_RUNTIME_INT_BOUNDS = {
+    "MIN_FACE_SIZE": (24, 200),
+    "KYC_MIN_ANGLES": (1, 5),
+}
+
+_ALLOWED_LIVENESS_MODES = {"ONNX_MINIFASNET", "OPENCV_MULTICUE", "OFF"}
+
+
+def _validate_employee_id(employee_id: str) -> str:
+    clean = str(employee_id or "").strip()
+    if not clean or not _EMPLOYEE_ID_RE.match(clean):
+        raise HTTPException(
+            status_code=400,
+            detail="Mã định danh employee_id không hợp lệ (chỉ chấp nhận chữ, số và ký tự _@.:-, tối đa 64 ký tự).",
+        )
+    return clean
+
+
+async def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_IMAGE_BYTES) -> bytes:
+    data = await upload.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Kích thước ảnh vượt quá giới hạn cho phép ({max_bytes // (1024 * 1024)} MB).",
+        )
+    return data
+
+
+def _sanitize_runtime_config(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload cấu hình phải là đối tượng JSON.")
+    mapping = {
+        "checkInSimilarityThreshold": "SIMILARITY_THRESHOLD",
+        "continuousVerifyThreshold": "CONTINUOUS_VERIFY_THRESHOLD",
+        "impersonationAlertThreshold": "IMPERSONATION_ALERT_THRESHOLD",
+        "livenessMode": "LIVENESS_MODE",
+        "livenessThreshold": "LIVENESS_THRESHOLD",
+        "yawSafeDeg": "YAW_SAFE_DEG",
+        "yawSuspiciousDeg": "YAW_SUSPICIOUS_DEG",
+        "pitchLookDownDeg": "PITCH_LOOK_DOWN_DEG",
+        "pitchPhoneDownDeg": "PITCH_PHONE_DOWN_DEG",
+        "occlusionAsymmetryThreshold": "OCCLUSION_ASYMMETRY_THRESHOLD",
+        "gazeHorizontalThreshold": "GAZE_HORIZONTAL_THRESHOLD",
+        "gazeVerticalDownThreshold": "GAZE_VERTICAL_DOWN_THRESHOLD",
+        "minFaceSizePx": "MIN_FACE_SIZE",
+        "minBlurScore": "MIN_BLUR_SCORE",
+        "minBrightness": "MIN_BRIGHTNESS",
+        "maxBrightness": "MAX_BRIGHTNESS",
+        "maxLightingAsymmetry": "MAX_LIGHTING_ASYMMETRY",
+        "minSecondaryFaceRatioRoom": "MIN_SECONDARY_FACE_RATIO_ROOM",
+        "minSecondaryFaceRatioHome": "MIN_SECONDARY_FACE_RATIO_HOME",
+        "kycRequireStraightAngle": "KYC_REQUIRE_STRAIGHT",
+        "kycMinRequiredAngles": "KYC_MIN_ANGLES",
+        "kycStrictQualityCheck": "KYC_STRICT_QUALITY",
+        "kycRejectOcclusion": "KYC_REJECT_OCCLUSION",
+        "kycCheckCrossAngleConsistency": "KYC_CHECK_CROSS_ANGLE",
+        "kycCrossAngleMinSim": "KYC_CROSS_ANGLE_MIN_SIM",
+        "kycPreventDuplicateFace": "KYC_PREVENT_DUPLICATE",
+        "kycDuplicateThreshold": "KYC_DUPLICATE_THRESHOLD",
+    }
+    is_prod = os.getenv("NODE_ENV", "").strip().lower() == "production"
+    validated: Dict[str, Any] = {}
+    for src_key, attr in mapping.items():
+        if src_key not in payload or payload[src_key] is None or not hasattr(settings, attr):
+            continue
+        raw_val = payload[src_key]
+        cur = getattr(settings, attr)
+        if isinstance(cur, bool):
+            if isinstance(raw_val, bool):
+                val = raw_val
+            elif isinstance(raw_val, str) and raw_val.strip().lower() in ("true", "false", "1", "0", "yes", "no"):
+                val = raw_val.strip().lower() in ("true", "1", "yes")
+            else:
+                raise HTTPException(status_code=422, detail=f"Giá trị boolean không hợp lệ cho '{src_key}'.")
+        elif isinstance(cur, int):
+            try:
+                num = float(raw_val)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail=f"Giá trị số nguyên không hợp lệ cho '{src_key}'.")
+            if not math.isfinite(num):
+                raise HTTPException(status_code=422, detail=f"Giá trị '{src_key}' phải hữu hạn (không nhận NaN/Inf).")
+            val = int(round(num))
+            lo, hi = _RUNTIME_INT_BOUNDS.get(attr, (-10000, 10000))
+            if val < lo or val > hi:
+                raise HTTPException(status_code=422, detail=f"Giá trị '{src_key}' vượt ngoài biên cho phép [{lo}, {hi}].")
+        elif isinstance(cur, float):
+            try:
+                val = float(raw_val)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail=f"Giá trị số thực không hợp lệ cho '{src_key}'.")
+            if not math.isfinite(val):
+                raise HTTPException(status_code=422, detail=f"Giá trị '{src_key}' phải hữu hạn (không nhận NaN/Inf).")
+            lo, hi = _RUNTIME_FLOAT_BOUNDS.get(attr, (-1000.0, 1000.0))
+            if val < lo or val > hi:
+                raise HTTPException(status_code=422, detail=f"Giá trị '{src_key}' vượt ngoài biên cho phép [{lo}, {hi}].")
+        elif isinstance(cur, str):
+            val = str(raw_val).strip().upper()
+            if attr == "LIVENESS_MODE":
+                if val not in _ALLOWED_LIVENESS_MODES:
+                    raise HTTPException(status_code=422, detail=f"Chế độ livenessMode '{val}' không hợp lệ.")
+                if is_prod and val == "OFF":
+                    raise HTTPException(status_code=422, detail="Không được phép tắt Liveness (OFF) trên môi trường production.")
+        else:
+            continue
+        validated[attr] = val
+    return validated
+
+
 def decode_image_file(file_bytes: bytes) -> Optional[np.ndarray]:
-    """Decodes uploaded image bytes to BGR numpy array"""
-    if cv2 is None or not file_bytes:
+    """Decodes uploaded image bytes to BGR numpy array with size & pixel guards."""
+    if cv2 is None or not file_bytes or len(file_bytes) > MAX_IMAGE_BYTES:
         return None
-    nparr = np.frombuffer(file_bytes, np.uint8)
-    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    return img
+    try:
+        nparr = np.frombuffer(file_bytes, np.uint8)
+        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        if img is not None and (img.shape[0] * img.shape[1]) > 16777216:
+            return None
+        return img
+    except Exception:
+        return None
+
 
 def decode_base64_image(base64_str: str) -> Optional[np.ndarray]:
-    """Decodes base64 data URL string to BGR numpy array"""
-    if not base64_str or cv2 is None:
+    """Decodes base64 data URL string to BGR numpy array with size & pixel guards."""
+    if not base64_str or cv2 is None or len(base64_str) > MAX_BASE64_CHARS:
         return None
     try:
         if "," in base64_str:
-            base64_str = base64_str.split(",")[1]
-        img_bytes = base64.b64decode(base64_str)
-        nparr = np.frombuffer(img_bytes, np.uint8)
-        return cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            base64_str = base64_str.split(",", 1)[1]
+        img_bytes = base64.b64decode(base64_str, validate=False)
+        return decode_image_file(img_bytes)
     except Exception:
         return None
 
@@ -60,17 +211,19 @@ async def enroll_face(
     department: Optional[str] = Form(None, description="Phòng ban / Bộ phận"),
     check_quality: bool = Query(True, description="Kiểm tra chất lượng ảnh (độ nét, ánh sáng, kích thước)")
 ):
-    contents = await image.read()
+    clean_emp_id = _validate_employee_id(employee_id)
+    contents = await _read_upload_bounded(image)
     img_bgr = decode_image_file(contents)
     if img_bgr is None:
         raise HTTPException(status_code=400, detail="Không thể đọc định dạng ảnh được gửi lên.")
 
-    response = face_service.enroll_employee(
+    response = await run_in_threadpool(
+        face_service.enroll_employee,
         image_bgr=img_bgr,
-        employee_id=employee_id.strip(),
+        employee_id=clean_emp_id,
         full_name=full_name.strip() if full_name else None,
         department=department.strip() if department else None,
-        check_quality=check_quality
+        check_quality=check_quality,
     )
     return response
 
@@ -101,39 +254,40 @@ async def enroll_face_multi_angle(
     - Hậu kiểm độ sáng, ngược sáng, độ nét, kích thước mặt & nhiều khuôn mặt
     - Chặn che mặt, kiểm tra đồng nhất danh tính các góc & chống trùng với sinh viên khác
     """
+    clean_emp_id = _validate_employee_id(employee_id)
     images_dict: Dict[str, np.ndarray] = {}
 
     if image_straight:
-        b = await image_straight.read()
+        b = await _read_upload_bounded(image_straight)
         img = decode_image_file(b)
         if img is not None:
             images_dict["straight"] = img
     elif image:
-        b = await image.read()
+        b = await _read_upload_bounded(image)
         img = decode_image_file(b)
         if img is not None:
             images_dict["straight"] = img
 
     if image_left:
-        b = await image_left.read()
+        b = await _read_upload_bounded(image_left)
         img = decode_image_file(b)
         if img is not None:
             images_dict["left"] = img
 
     if image_right:
-        b = await image_right.read()
+        b = await _read_upload_bounded(image_right)
         img = decode_image_file(b)
         if img is not None:
             images_dict["right"] = img
 
     if image_up:
-        b = await image_up.read()
+        b = await _read_upload_bounded(image_up)
         img = decode_image_file(b)
         if img is not None:
             images_dict["up"] = img
 
     if image_down:
-        b = await image_down.read()
+        b = await _read_upload_bounded(image_down)
         img = decode_image_file(b)
         if img is not None:
             images_dict["down"] = img
@@ -141,9 +295,10 @@ async def enroll_face_multi_angle(
     if len(images_dict) == 0:
         raise HTTPException(status_code=400, detail="Vui lòng cung cấp ít nhất 1 ảnh khuôn mặt hợp lệ.")
 
-    response = face_service.enroll_employee_multi_angle(
+    response = await run_in_threadpool(
+        face_service.enroll_employee_multi_angle,
         images_dict=images_dict,
-        employee_id=employee_id.strip(),
+        employee_id=clean_emp_id,
         full_name=full_name.strip() if full_name else None,
         department=department.strip() if department else None,
         check_quality=check_quality,
@@ -165,16 +320,17 @@ async def recognize_face(
     check_liveness: bool = Query(True, description="Bật kiểm tra chống giả mạo / Anti-Spoofing"),
     check_quality: bool = Query(True, description="Kiểm tra chất lượng ảnh trước khi nhận diện")
 ):
-    contents = await image.read()
+    contents = await _read_upload_bounded(image)
     img_bgr = decode_image_file(contents)
     if img_bgr is None:
         raise HTTPException(status_code=400, detail="Không thể đọc định dạng ảnh.")
 
-    response = face_service.recognize_face(
+    response = await run_in_threadpool(
+        face_service.recognize_face,
         image_bgr=img_bgr,
         threshold=threshold,
         check_liveness=check_liveness,
-        check_quality=check_quality
+        check_quality=check_quality,
     )
     return response
 
@@ -186,17 +342,19 @@ async def verify_face(
     check_liveness: bool = Query(True, description="Bật kiểm tra Liveness"),
     check_quality: bool = Query(True, description="Kiểm tra chất lượng ảnh")
 ):
-    contents = await image.read()
+    clean_emp_id = _validate_employee_id(employee_id)
+    contents = await _read_upload_bounded(image)
     img_bgr = decode_image_file(contents)
     if img_bgr is None:
         raise HTTPException(status_code=400, detail="Không thể đọc định dạng ảnh.")
 
-    response = face_service.verify_employee(
+    response = await run_in_threadpool(
+        face_service.verify_employee,
         image_bgr=img_bgr,
-        employee_id=employee_id.strip(),
+        employee_id=clean_emp_id,
         threshold=threshold,
         check_liveness=check_liveness,
-        check_quality=check_quality
+        check_quality=check_quality,
     )
     return response
 
@@ -204,27 +362,27 @@ async def verify_face(
 async def check_liveness(
     image: UploadFile = File(..., description="Ảnh chụp kiểm tra liveness")
 ):
-    contents = await image.read()
+    contents = await _read_upload_bounded(image)
     img_bgr = decode_image_file(contents)
     if img_bgr is None:
         raise HTTPException(status_code=400, detail="Không thể đọc định dạng ảnh.")
 
-    faces = face_service.detector.detect_faces(img_bgr)
+    faces = await run_in_threadpool(face_service.detector.detect_faces, img_bgr)
     if not faces:
         raise HTTPException(status_code=400, detail="Không tìm thấy khuôn mặt trong ảnh.")
 
-    return LivenessChecker.check_liveness(img_bgr, faces[0].bbox, landmarks=faces[0].landmarks)
+    return await run_in_threadpool(LivenessChecker.check_liveness, img_bgr, faces[0].bbox, landmarks=faces[0].landmarks)
 
 @router.post("/face/extract-embedding", summary="Trích xuất vector 512-D tạm thời cho Session Anchor")
 async def extract_face_embedding(
     image: UploadFile = File(..., description="Ảnh chụp chân dung từ camera thí sinh")
 ):
-    contents = await image.read()
+    contents = await _read_upload_bounded(image)
     img_bgr = decode_image_file(contents)
     if img_bgr is None:
         raise HTTPException(status_code=400, detail="Không thể đọc định dạng ảnh.")
 
-    result = face_service.extract_single_embedding(img_bgr)
+    result = await run_in_threadpool(face_service.extract_single_embedding, img_bgr)
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("message", "Không tìm thấy khuôn mặt."))
     return result
@@ -234,24 +392,24 @@ async def detect_face_pose(
     image: UploadFile = File(..., description="Ảnh frame từ camera"),
     identify: bool = Query(False, description="Bật nhận diện danh tính ArcFace (mặc định False để tiết kiệm CPU)")
 ):
-    contents = await image.read()
+    contents = await _read_upload_bounded(image)
     img_bgr = decode_image_file(contents)
     if img_bgr is None:
         raise HTTPException(status_code=400, detail="Không thể đọc định dạng ảnh.")
 
-    result = face_service.detect_face_action(img_bgr, identify=identify)
+    result = await run_in_threadpool(face_service.detect_face_action, img_bgr, identify=identify)
     return result
 
 @router.post("/detect_with_identity", summary="Alias phát hiện khuôn mặt & nhận diện danh tính realtime")
 async def detect_face_with_identity(
     image: UploadFile = File(..., description="Ảnh frame từ camera")
 ):
-    contents = await image.read()
+    contents = await _read_upload_bounded(image)
     img_bgr = decode_image_file(contents)
     if img_bgr is None:
         raise HTTPException(status_code=400, detail="Không thể đọc định dạng ảnh.")
 
-    result = face_service.detect_face_action(img_bgr, identify=True)
+    result = await run_in_threadpool(face_service.detect_face_action, img_bgr, identify=True)
     return result
 
 # ====================================================================
@@ -260,15 +418,34 @@ async def detect_face_with_identity(
 def _ws_is_authorized(websocket: WebSocket) -> bool:
     if not getattr(settings, "REQUIRE_HMAC_AUTH", True):
         return True
+    client_ip = websocket.client.host if websocket.client else None
+    if client_ip and not is_allowed_internal_ip(client_ip):
+        return False
+
     headers = websocket.headers
-    origin = headers.get("origin", "")
-    sec_fetch_site = headers.get("sec-fetch-site", "")
-    if sec_fetch_site == "same-origin" or any(h in origin for h in ("localhost:8000", "127.0.0.1:8000")):
-        return True
-    internal_key = headers.get("x-internal-key") or websocket.query_params.get("internal_key")
-    if internal_key and internal_key == settings.INTERNAL_AI_SECRET:
-        return True
-    return False
+    ts_header = headers.get("x-internal-timestamp")
+    sig_header = headers.get("x-internal-signature")
+    req_id_header = headers.get("x-internal-request-id")
+    if not ts_header or not sig_header or not req_id_header or len(req_id_header) > 128:
+        return False
+    try:
+        req_time = int(ts_header)
+        if abs(int(time.time()) - req_time) > MAX_TIMESTAMP_SKEW_SECONDS:
+            return False
+    except ValueError:
+        return False
+
+    expected_sig = compute_hmac_signature(
+        secret=settings.INTERNAL_AI_SECRET,
+        method="GET",
+        path=websocket.url.path,
+        timestamp_str=ts_header,
+        query=websocket.url.query or "",
+        request_id=req_id_header,
+    )
+    if not hmac.compare_digest(expected_sig.lower(), sig_header.lower()):
+        return False
+    return replay_nonce_cache.check_and_record(req_id_header)
 
 
 @router.websocket("/ws/face-stream")
@@ -325,18 +502,19 @@ async def websocket_face_stream(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
     except Exception as e:
+        print(f"[WS face-stream error] {e}")
         try:
-            await websocket.send_json({"error": str(e)})
+            await websocket.send_json({"error": "INTERNAL_PROCESSING_ERROR"})
         except Exception:
             pass
 
 @router.get("/faces/list", response_model=List[EmployeeFaceProfile], summary="Danh sách nhân viên đã lưu khuôn mặt")
 async def list_registered_faces():
-    return face_service.storage.list_faces()
+    return await run_in_threadpool(face_service.storage.list_faces)
 
 @router.delete("/faces/clear-all", summary="Xoá toàn bộ cache và dữ liệu khuôn mặt")
 async def clear_all_faces(delete_images: bool = Query(True, description="Xoá toàn bộ ảnh đã lưu trong thư mục")):
-    deleted_count = face_service.storage.clear_all(delete_images=delete_images)
+    deleted_count = await run_in_threadpool(face_service.storage.clear_all, delete_images=delete_images)
     return {
         "success": True,
         "message": f"Đã xoá thành công toàn bộ {deleted_count} hồ sơ khuôn mặt và dọn sạch cache!",
@@ -345,10 +523,11 @@ async def clear_all_faces(delete_images: bool = Query(True, description="Xoá to
 
 @router.delete("/faces/{employee_id}", summary="Xoá khuôn mặt nhân viên")
 async def delete_face(employee_id: str):
-    success = face_service.storage.delete_face(employee_id)
+    clean_emp_id = _validate_employee_id(employee_id)
+    success = await run_in_threadpool(face_service.storage.delete_face, clean_emp_id)
     if not success:
-        raise HTTPException(status_code=404, detail=f"Không tìm thấy nhân viên ID '{employee_id}'.")
-    return {"success": True, "message": f"Đã xoá thành công dữ liệu khuôn mặt cho {employee_id}"}
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy nhân viên ID '{clean_emp_id}'.")
+    return {"success": True, "message": f"Đã xoá thành công dữ liệu khuôn mặt cho {clean_emp_id}"}
 
 
 # ====================================================================
@@ -372,11 +551,17 @@ def _parse_float_list(raw: Optional[str]) -> Optional[List[float]]:
         return None
     try:
         parsed = json.loads(str(raw).strip())
-        if isinstance(parsed, list) and parsed:
-            return [float(x) for x in parsed]
+        if not isinstance(parsed, list) or len(parsed) not in (128, 512):
+            return None
+        vals = [float(x) for x in parsed]
+        if not all(math.isfinite(v) for v in vals):
+            return None
+        norm = float(np.linalg.norm(np.array(vals, dtype=np.float32)))
+        if not math.isfinite(norm) or norm < 1e-6:
+            return None
+        return vals
     except Exception:
-        pass
-    return None
+        return None
 
 @router.post("/proctor/inspect-frame", summary="Phân tích 1 frame giám sát thi (Pose, số mặt, gian lận)")
 async def inspect_proctor_frame(
@@ -401,7 +586,7 @@ async def inspect_proctor_frame(
     - Kiểm tra che mặt / vật lạ, liveness liên tục & ánh nhìn con ngươi
     - Đối chiếu 1:1 thí sinh hoặc Session Anchor (tránh nhầm khẩu trang là thi hộ)
     """
-    contents = await image.read()
+    contents = await _read_upload_bounded(image)
     img_bgr = decode_image_file(contents)
     if img_bgr is None:
         raise HTTPException(status_code=400, detail="Không thể đọc định dạng ảnh.")
@@ -411,17 +596,30 @@ async def inspect_proctor_frame(
         try:
             parsed_cfg = json.loads(config_json)
             if isinstance(parsed_cfg, dict):
+                _sanitize_runtime_config(parsed_cfg)
                 config_overrides = parsed_cfg
+        except HTTPException:
+            raise
         except Exception:
-            config_overrides = None
+            raise HTTPException(status_code=400, detail="config_json không đúng định dạng JSON.")
 
-    return face_service.analyze_proctor_frame(
+    safe_liveness_mode = None
+    if liveness_mode:
+        lm = liveness_mode.strip().upper()
+        if lm not in _ALLOWED_LIVENESS_MODES:
+            raise HTTPException(status_code=422, detail=f"liveness_mode '{lm}' không hợp lệ.")
+        if os.getenv("NODE_ENV", "").strip().lower() == "production" and lm == "OFF":
+            lm = "OPENCV_MULTICUE"
+        safe_liveness_mode = lm
+
+    return await run_in_threadpool(
+        face_service.analyze_proctor_frame,
         img_bgr,
         expected_student_id=student_id.strip() if student_id else None,
         staff_ids=_parse_str_list(staff_ids),
         deployment_mode=deployment_mode,
         enable_liveness=enable_liveness,
-        liveness_mode=liveness_mode.strip() if liveness_mode else None,
+        liveness_mode=safe_liveness_mode,
         enable_pose=enable_pose,
         enable_face_verify=enable_face_verify,
         enable_occlusion=enable_occlusion,
@@ -434,51 +632,10 @@ async def inspect_proctor_frame(
 
 @router.post("/proctor/runtime-config", summary="Cập nhật ngưỡng AI trong bộ nhớ theo cấu hình Admin")
 async def update_runtime_config(payload: dict):
-    mapping = {
-        "checkInSimilarityThreshold": "SIMILARITY_THRESHOLD",
-        "continuousVerifyThreshold": "CONTINUOUS_VERIFY_THRESHOLD",
-        "impersonationAlertThreshold": "IMPERSONATION_ALERT_THRESHOLD",
-        "livenessMode": "LIVENESS_MODE",
-        "livenessThreshold": "LIVENESS_THRESHOLD",
-        "yawSafeDeg": "YAW_SAFE_DEG",
-        "yawSuspiciousDeg": "YAW_SUSPICIOUS_DEG",
-        "pitchLookDownDeg": "PITCH_LOOK_DOWN_DEG",
-        "pitchPhoneDownDeg": "PITCH_PHONE_DOWN_DEG",
-        "occlusionAsymmetryThreshold": "OCCLUSION_ASYMMETRY_THRESHOLD",
-        "gazeHorizontalThreshold": "GAZE_HORIZONTAL_THRESHOLD",
-        "gazeVerticalDownThreshold": "GAZE_VERTICAL_DOWN_THRESHOLD",
-        "minFaceSizePx": "MIN_FACE_SIZE",
-        "minBlurScore": "MIN_BLUR_SCORE",
-        "minBrightness": "MIN_BRIGHTNESS",
-        "maxBrightness": "MAX_BRIGHTNESS",
-        "maxLightingAsymmetry": "MAX_LIGHTING_ASYMMETRY",
-        "minSecondaryFaceRatioRoom": "MIN_SECONDARY_FACE_RATIO_ROOM",
-        "minSecondaryFaceRatioHome": "MIN_SECONDARY_FACE_RATIO_HOME",
-        "kycRequireStraightAngle": "KYC_REQUIRE_STRAIGHT",
-        "kycMinRequiredAngles": "KYC_MIN_ANGLES",
-        "kycStrictQualityCheck": "KYC_STRICT_QUALITY",
-        "kycRejectOcclusion": "KYC_REJECT_OCCLUSION",
-        "kycCheckCrossAngleConsistency": "KYC_CHECK_CROSS_ANGLE",
-        "kycCrossAngleMinSim": "KYC_CROSS_ANGLE_MIN_SIM",
-        "kycPreventDuplicateFace": "KYC_PREVENT_DUPLICATE",
-        "kycDuplicateThreshold": "KYC_DUPLICATE_THRESHOLD",
-    }
-    applied = {}
-    for src_key, attr in mapping.items():
-        if src_key in payload and payload[src_key] is not None and hasattr(settings, attr):
-            val = payload[src_key]
-            cur = getattr(settings, attr)
-            if isinstance(cur, bool):
-                val = bool(val) if not isinstance(val, str) else val.strip().lower() in ("true", "1", "yes")
-            elif isinstance(cur, int):
-                val = int(round(float(val)))
-            elif isinstance(cur, float):
-                val = float(val)
-            elif isinstance(cur, str):
-                val = str(val).upper()
-            setattr(settings, attr, val)
-            applied[attr] = val
-    return {"success": True, "applied": applied}
+    validated = _sanitize_runtime_config(payload)
+    for attr, val in validated.items():
+        setattr(settings, attr, val)
+    return {"success": True, "applied": validated}
 
 
 @router.post("/proctor/analyze-batch", response_model=ProctorBatchAnalyzeResponse, summary="Phân tích hàng loạt frames từ nhiều thí sinh (Batch)")
@@ -504,7 +661,11 @@ async def analyze_proctor_batch(request: ProctorBatchAnalyzeRequest):
             ))
             continue
 
-        analysis = face_service.analyze_proctor_frame(img_bgr, expected_student_id=item.expected_student_id)
+        analysis = await run_in_threadpool(
+            face_service.analyze_proctor_frame,
+            img_bgr,
+            expected_student_id=item.expected_student_id,
+        )
         raw_result = analysis.get("result", {})
 
         action_model = FaceActionDetectionResult(
@@ -515,6 +676,7 @@ async def analyze_proctor_batch(request: ProctorBatchAnalyzeRequest):
             pose=raw_result.get("pose"),
             quality=raw_result.get("quality"),
             liveness_score=raw_result.get("liveness_score", 1.0),
+            occlusion=raw_result.get("occlusion"),
             identity=raw_result.get("identity"),
             all_poses=raw_result.get("all_poses")
         )
@@ -614,8 +776,9 @@ async def websocket_proctor_stream(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
     except Exception as e:
+        print(f"[WS proctor-stream error] {e}")
         try:
-            await websocket.send_json({"error": str(e)})
+            await websocket.send_json({"error": "INTERNAL_PROCESSING_ERROR"})
         except Exception:
             pass
 

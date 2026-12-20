@@ -203,6 +203,8 @@ interface ExamData {
     essayCount?: number;
   };
   savedAnswers: Record<string, any>;
+  audioPlayCounts?: Record<string, number>;
+  remainingSeconds?: number;
   questions: Question[];
 }
 
@@ -317,7 +319,7 @@ export default function TakeExam() {
   const handleRunCandidateCodeTests = async (q: Question) => {
     const qId = q._id;
     const curVal = answers[qId] !== undefined ? answers[qId] : answers[currentIdx];
-    const code = typeof curVal === 'string' && curVal.trim() ? curVal : (q.starterCode || q.templateCode?.c || '');
+    const code = typeof curVal === 'string' ? curVal : (q.starterCode || q.templateCode?.c || '');
     if (!code.trim()) {
       toast.error('Vui lòng viết mã nguồn trước khi chạy kiểm thử!');
       return;
@@ -330,6 +332,8 @@ export default function TakeExam() {
     setCodeTestResults((prev) => ({ ...prev, [qId]: { running: true } }));
     try {
       const res = await apiClient.post('/exam/run-code-tests', {
+        sessionStudentId: examData?.examStudent?.id,
+        questionId: q._id,
         code,
         language: q.codeLanguage || 'python',
         testCases: q.testCases
@@ -345,7 +349,7 @@ export default function TakeExam() {
         }
       }));
       if (d.compilerUnavailable) {
-        toast(d.message || 'Ngôn ngữ chưa có compiler trên máy chủ', { icon: '⚠️' });
+        toast(d.message || 'Môi trường chấm mã cho ngôn ngữ này hiện chưa sẵn sàng.', { icon: '⚠️' });
       } else if (d.allPassed) {
         toast.success(`Đạt ${d.passedCount}/${d.totalCount} testcases mẫu!`);
       } else {
@@ -384,6 +388,9 @@ export default function TakeExam() {
   const isPreExamWaitingRef = useRef<boolean>(false);
   const isLateBlockedRef = useRef<boolean>(false);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraLostBlocked, setCameraLostBlocked] = useState(false);
+  const consecutiveInspectFailuresRef = useRef<number>(0);
+  const cameraLostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [aiLogs, setAiLogs] = useState<Array<{ time: string; text: string; type: 'info' | 'warn' | 'success' }>>([
     { time: new Date().toLocaleTimeString('vi-VN'), text: 'Khởi động buồng thi Quiz bảo mật ExamGuard AI', type: 'info' },
     { time: new Date().toLocaleTimeString('vi-VN'), text: 'Đã kích hoạt camera & AI giám sát tư thế realtime', type: 'success' }
@@ -413,11 +420,8 @@ export default function TakeExam() {
     return () => clearTimeout(timer);
   }, [securityAlert]);
 
-  // Trạng thái Quét & Xác thực Khuôn mặt Check-in trước khi vào thi (Face Check-In Gate)
-  const [hasFaceCheckedIn, setHasFaceCheckedIn] = useState<boolean>(() => {
-    const key = `face_checkedin_${sessionStudentId || 'current'}`;
-    return sessionStorage.getItem(key) === 'true';
-  });
+  // Trạng thái Quét & Xác thực Khuôn mặt Check-in trước khi vào thi (Face Check-In Gate — hoàn toàn dựa vào backend)
+  const [hasFaceCheckedIn, setHasFaceCheckedIn] = useState<boolean>(false);
   const [isFaceCheckingIn, setIsFaceCheckingIn] = useState<boolean>(false);
   const [faceCheckinError, setFaceCheckinError] = useState<string | null>(null);
   const [checkInErrorCode, setCheckInErrorCode] = useState<string | null>(null);
@@ -477,7 +481,6 @@ export default function TakeExam() {
         setDeviceChanged(false);
         playQuizSound('finish');
         toast.success(`Xác thực khuôn mặt thành công! Độ khớp: ${sim}%`);
-        sessionStorage.setItem(`face_checkedin_${sessionStudentId || 'current'}`, 'true');
         setTimeout(async () => {
           await fetchExam(true, targetId);
           setHasFaceCheckedIn(true);
@@ -531,12 +534,14 @@ export default function TakeExam() {
   const [isScheduleLoading, setIsScheduleLoading] = useState<boolean>(false);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(sessionStudentId || null);
 
+  const [scheduleProfile, setScheduleProfile] = useState<{ name?: string; studentCode?: string } | null>(null);
   const fetchSchedule = useCallback(async () => {
     try {
       setIsScheduleLoading(true);
       const res = await apiClient.get('/exams/student-schedule');
       if (res.data?.success) {
         setScheduleSessions(res.data.sessions || []);
+        setScheduleProfile(res.data.studentProfile ?? null);
         setActiveScheduleSession(res.data.activeSession || null);
       }
     } catch (err: any) {
@@ -561,11 +566,12 @@ export default function TakeExam() {
 
   // 1. Tải đề thi đã lọc bảo mật & Kiểm tra Phòng chờ / Chặn muộn / Ca thi kết thúc
   const fetchExam = async (silent = false, customStudentId?: string) => {
+    const targetId = customStudentId || selectedCandidateId || sessionStudentId;
+    if (!targetId) return;
     try {
       if (!silent) {
         setLoading(true);
       }
-      const targetId = customStudentId || selectedCandidateId || sessionStudentId || 'fallback_student';
       const res = await apiClient.get(`/api/exam/questions/${targetId}`);
       if (res.data && res.data.success) {
         const data: ExamData = res.data.data;
@@ -637,15 +643,22 @@ export default function TakeExam() {
         setDeviceChanged(false);
         setHasFaceCheckedIn(true);
         setAnswers(data.savedAnswers || {});
+        if (data.audioPlayCounts && typeof data.audioPlayCounts === 'object') {
+          setAudioPlayCounts(data.audioPlayCounts);
+        }
         setTrustScore(data.examStudent?.trustScore !== undefined ? data.examStudent.trustScore : 100);
 
-        // Tính thời gian còn lại
-        const totalSec = (data.session.durationMinutes || 60) * 60;
-        if (data.examStudent.startedAt) {
-          const elapsed = Math.floor((Date.now() - new Date(data.examStudent.startedAt).getTime()) / 1000);
-          setTimeLeft(Math.max(0, totalSec - elapsed));
+        // Tính thời gian còn lại theo đồng hồ server (chống lệch giờ client gây tự nộp bài sớm)
+        if (typeof data.remainingSeconds === 'number' && Number.isFinite(data.remainingSeconds)) {
+          setTimeLeft(Math.max(0, Math.floor(data.remainingSeconds)));
         } else {
-          setTimeLeft(totalSec);
+          const totalSec = (data.session.durationMinutes || 60) * 60;
+          if (data.examStudent.startedAt) {
+            const elapsed = Math.floor((Date.now() - new Date(data.examStudent.startedAt).getTime()) / 1000);
+            setTimeLeft(Math.max(0, totalSec - elapsed));
+          } else {
+            setTimeLeft(totalSec);
+          }
         }
 
         // Tự động chuyển sang chế độ Chia đôi (Đề thi & Phiếu tô OMR) nếu có tệp đính kèm không bị khóa
@@ -657,7 +670,7 @@ export default function TakeExam() {
       }
     } catch (err: any) {
       console.error('Lỗi tải đề thi Quiz:', err);
-      toast.error('Không thể tải bài thi. Đang kết nối lại...');
+      toast.error('Đang đồng bộ lại dữ liệu bài thi, vui lòng chờ giây lát...');
     } finally {
       setLoading(false);
     }
@@ -670,7 +683,8 @@ export default function TakeExam() {
       fetchExam(false, sessionStudentId);
     } else {
       setShowLobby(true);
-      fetchExam(true);
+      setSelectedCandidateId(null);
+      setLoading(false);
     }
   }, [sessionStudentId]);
 
@@ -720,9 +734,24 @@ export default function TakeExam() {
           });
         }
         streamRef.current = stream;
+        const vTrack = stream.getVideoTracks()[0];
+        if (vTrack) {
+          vTrack.onended = () => {
+            setCameraActive(false);
+          };
+          vTrack.onmute = () => {
+            setCameraActive(false);
+          };
+          vTrack.onunmute = () => {
+            setCameraActive(true);
+            setCameraLostBlocked(false);
+          };
+        }
       }
 
       setCameraActive(true);
+      setCameraLostBlocked(false);
+      consecutiveInspectFailuresRef.current = 0;
       if (videoRef.current && stream) {
         if (videoRef.current.srcObject !== stream) {
           videoRef.current.srcObject = stream;
@@ -812,6 +841,15 @@ export default function TakeExam() {
           : Math.max(0, trustScore - penalty);
         
         setTrustScore(updatedScore);
+
+        if (res.data.status === 'SUSPENDED') {
+          setIsSuspended(true);
+          setSuspendReason(
+            res.data.suspendReason ||
+              res.data.message ||
+              'Hệ thống đã tự động đình chỉ bài thi do vi phạm quy chế.'
+          );
+        }
 
         if (!res.data.debounced && penalty > 0) {
           playQuizSound('warning');
@@ -918,6 +956,8 @@ export default function TakeExam() {
             });
 
             if (res.data?.success && !isDisposed) {
+              consecutiveInspectFailuresRef.current = 0;
+              setCameraLostBlocked(false);
               if (res.data.trustScore !== undefined) {
                 setTrustScore(res.data.trustScore);
               }
@@ -974,6 +1014,10 @@ export default function TakeExam() {
               }
             }
           } catch (_) {
+            consecutiveInspectFailuresRef.current += 1;
+            if (consecutiveInspectFailuresRef.current >= 3 && !isDisposed) {
+              setCameraLostBlocked(true);
+            }
           } finally {
             resolve();
           }
@@ -1244,17 +1288,71 @@ export default function TakeExam() {
     };
   }, [examSessionId, studentRecordId, examStudentRecordId, examStudentCandidateCode, startCamera]);
 
-  // 5. Bộ đếm ngược thời gian (Countdown)
+  // 4B. Camera Watchdog: Nếu webcam tắt/ngắt kết nối quá 15s khi đang thi và yêu cầu giám sát AI -> khóa tạm yêu cầu bật lại camera
   useEffect(() => {
+    const isActivelyTakingExam = Boolean(
+      examData &&
+      hasFaceCheckedIn &&
+      !showLobby &&
+      !isPreExamWaiting &&
+      !isLateBlocked &&
+      !isSessionEnded &&
+      !isSuspended
+    );
+    const monitorMode = examData?.biometricMonitorMode || examData?.examStudent?.biometricMonitorMode;
+    const requiresWebcam =
+      isActivelyTakingExam &&
+      monitorMode !== 'MANUAL_PROCTOR_ONLY' &&
+      examData?.proctorConfig?.enableContinuousFaceVerify !== false;
+
+    if (!requiresWebcam || cameraActive) {
+      if (cameraLostTimerRef.current) {
+        clearTimeout(cameraLostTimerRef.current);
+        cameraLostTimerRef.current = null;
+      }
+      if (cameraActive) {
+        setCameraLostBlocked(false);
+      }
+      return;
+    }
+
+    cameraLostTimerRef.current = setTimeout(() => {
+      setCameraLostBlocked(true);
+    }, 15000);
+
+    return () => {
+      if (cameraLostTimerRef.current) {
+        clearTimeout(cameraLostTimerRef.current);
+        cameraLostTimerRef.current = null;
+      }
+    };
+  }, [cameraActive, examData, hasFaceCheckedIn, showLobby, isPreExamWaiting, isLateBlocked, isSessionEnded, isSuspended]);
+
+  // 5. Bộ đếm ngược thời gian (Countdown — chỉ chạy khi thực sự đang trong buồng làm bài, không reset interval mỗi giây)
+  const handleFinalSubmitRef = useRef<(isTimeout?: boolean) => void>(() => {});
+  const isExamTimerActive = Boolean(
+    examData &&
+    hasFaceCheckedIn &&
+    !showLobby &&
+    !isPreExamWaiting &&
+    !isLateBlocked &&
+    !isSessionEnded &&
+    !isSuspended &&
+    examData.questions &&
+    examData.questions.length > 0
+  );
+
+  useEffect(() => {
+    if (!isExamTimerActive) return;
     if (timeLeft <= 0) {
-      handleFinalSubmit(true);
+      handleFinalSubmitRef.current(true);
       return;
     }
     const timer = setInterval(() => {
       setTimeLeft(prev => {
         if (prev <= 1) {
           clearInterval(timer);
-          handleFinalSubmit(true);
+          handleFinalSubmitRef.current(true);
           return 0;
         }
         return prev - 1;
@@ -1262,7 +1360,7 @@ export default function TakeExam() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [timeLeft]);
+  }, [isExamTimerActive]);
 
   // 6. Auto-save định kỳ 15 giây + lưu nhanh debounced 1.5 giây sau mỗi thao tác đổi đáp án (chống mất bài khi F5/rớt mạng)
   useEffect(() => {
@@ -1513,10 +1611,14 @@ export default function TakeExam() {
     }
   };
 
+  handleFinalSubmitRef.current = handleFinalSubmit;
+
   // Phím tắt bàn phím làm Quiz (A, B, C, D, 1, 2, 3, 4, Mũi tên trái/phải, F)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (['TEXTAREA', 'INPUT'].includes((e.target as HTMLElement)?.tagName)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (['TEXTAREA', 'INPUT', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       if (!examData || !examData.questions || examData.questions.length === 0) return;
 
       const currentQ = examData.questions[currentIdx];
@@ -1595,19 +1697,16 @@ export default function TakeExam() {
     return (
       <ExamWaitingLobby
         studentProfile={{
-          name: examData?.student?.name,
-          fullName: examData?.student?.name,
-          studentCode: examData?.student?.studentCode,
+          name: scheduleProfile?.name || examData?.student?.name,
+          fullName: scheduleProfile?.name || examData?.student?.name,
+          studentCode: scheduleProfile?.studentCode || examData?.student?.studentCode,
           className: examData?.student?.className
         }}
         sessions={scheduleSessions.length > 0 ? scheduleSessions : (examData?.todaySessions || [])}
         activeSession={activeScheduleSession || (scheduleSessions.find(s => s.isHappening) || null)}
         isLoading={isScheduleLoading || (loading && scheduleSessions.length === 0)}
         onSelectSession={handleSelectSessionFromLobby}
-        onRefresh={() => {
-          fetchSchedule();
-          fetchExam(true);
-        }}
+        onRefresh={fetchSchedule}
         onBackToPortal={() => navigate('/')}
       />
     );
@@ -2346,6 +2445,35 @@ export default function TakeExam() {
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col font-sans transition-colors duration-200 bg-[var(--color-paper)] text-[var(--color-ink)]">
       {/* Hidden canvas & persistent off-screen webcam video so live proctor feed never drops when switching sidebar tabs */}
       <canvas ref={canvasRef} className="hidden" />
+      {cameraLostBlocked && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[9990] bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="bg-[var(--color-paper-2)] border border-rose-500/50 rounded-2xl p-6 max-w-md w-full text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center text-rose-500">
+              <Camera className="w-7 h-7" />
+            </div>
+            <h3 className="text-lg font-extrabold text-[var(--color-ink)]">
+              Mất tín hiệu Camera giám sát
+            </h3>
+            <p className="text-xs text-[var(--color-ink-2)] leading-relaxed">
+              Hệ thống không nhận được luồng webcam hoặc tín hiệu giám sát bị gián đoạn. Vui lòng bật lại quyền Camera để tiếp tục làm bài thi.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                startCamera();
+                consecutiveInspectFailuresRef.current = 0;
+              }}
+              className="w-full py-2.5 px-4 rounded-xl eg-btn-gradient text-white font-bold text-xs cursor-pointer"
+            >
+              Kết nối lại Camera ngay
+            </button>
+          </div>
+        </div>
+      )}
       <video
         ref={(el) => {
           bgVideoRef.current = el;
@@ -2873,8 +3001,8 @@ export default function TakeExam() {
                         </button>
                       )}
 
-                      {/* 4 OMR Bubble buttons */}
-                      {q.type === 'MULTIPLE_CHOICE' ? (
+                      {/* OMR Bubble buttons (hỗ trợ mọi dạng câu hỏi có options: MULTIPLE_CHOICE, IMAGE_MCQ, AUDIO_LISTENING, GEOMETRY/DEBUG MCQ) */}
+                      {hasQuestionOptions(q) && q.options ? (
                         <div>
                           {q.selectionMode === 'MULTIPLE' && (
                             <div className="text-[11px] text-amber-700 dark:text-amber-400 font-semibold mb-1.5 flex items-center space-x-1">
@@ -2882,8 +3010,9 @@ export default function TakeExam() {
                               <span>Chọn nhiều đáp án</span>
                             </div>
                           )}
-                          <div className="grid grid-cols-4 gap-2 pt-1">
-                            {['A', 'B', 'C', 'D'].map((letter, optIdx) => {
+                          <div className={`grid gap-2 pt-1 ${q.options.length > 4 ? 'grid-cols-3' : 'grid-cols-4'}`}>
+                            {q.options.map((_, optIdx) => {
+                              const letter = String.fromCharCode(65 + optIdx);
                               const isSelected = isOptionSelected(qVal, optIdx);
                               return (
                                 <button
@@ -3200,7 +3329,7 @@ export default function TakeExam() {
                         <button
                           type="button"
                           disabled={!currentQ.audioUrl || (!isPlayingThis && usedCount >= maxPlays)}
-                          onClick={() => {
+                          onClick={async () => {
                             if (!currentQ.audioUrl) {
                               toast.error('Không có dữ liệu âm thanh cho câu hỏi này!');
                               return;
@@ -3213,7 +3342,21 @@ export default function TakeExam() {
                                 toast.error(`Bạn đã sử dụng hết ${maxPlays} lượt nghe!`);
                                 return;
                               }
-                              setAudioPlayCounts((prev) => ({ ...prev, [qId]: (prev[qId] || 0) + 1 }));
+                              try {
+                                const logRes = await apiClient.post('/api/exam/log-audio-play', {
+                                  sessionStudentId: examData?.examStudent?.id,
+                                  questionId: qId
+                                });
+                                const nextCount = Number(logRes.data?.playCount ?? usedCount + 1);
+                                setAudioPlayCounts((prev) => ({ ...prev, [qId]: nextCount }));
+                              } catch (audioErr: any) {
+                                const errMsg = audioErr?.response?.data?.message || `Bạn đã sử dụng hết ${maxPlays} lượt nghe!`;
+                                if (typeof audioErr?.response?.data?.playCount === 'number') {
+                                  setAudioPlayCounts((prev) => ({ ...prev, [qId]: audioErr.response.data.playCount }));
+                                }
+                                toast.error(errMsg);
+                                return;
+                              }
                               setPlayingAudioQId(qId);
                               if (audioElemRef.current) {
                                 audioElemRef.current.src = currentQ.audioUrl;
@@ -3269,7 +3412,7 @@ export default function TakeExam() {
                         <textarea
                           id={`debug-fix-${qId}`}
                           rows={5}
-                          value={typeof currentVal === 'string' && currentVal ? currentVal : (currentQ.buggyCode || '')}
+                          value={currentVal !== undefined && currentVal !== null ? String(currentVal) : (currentQ.buggyCode || '')}
                           onChange={(e) => handleTextChange(qId, e.target.value)}
                           className="w-full bg-slate-950 border border-[var(--color-rule)] rounded-xl p-3 text-emerald-300 font-mono text-xs focus:outline-none"
                         />
@@ -3615,7 +3758,7 @@ export default function TakeExam() {
                 {currentQ.type === 'CODING_PROBLEM' && (() => {
                   const testState = codeTestResults[qId];
                   const initialStarter = currentQ.starterCode || currentQ.templateCode?.c || '';
-                  const codeVal = typeof currentVal === 'string' && currentVal !== '' ? currentVal : initialStarter;
+                  const codeVal = currentVal !== undefined && currentVal !== null ? String(currentVal) : initialStarter;
                   return (
                     <div className="mt-4 space-y-3">
                       <div className="bg-slate-950 border border-[var(--color-rule)] rounded-2xl overflow-hidden font-mono text-xs">
@@ -3690,10 +3833,12 @@ export default function TakeExam() {
                   );
                 })()}
 
-                {/* Bàn phím ký hiệu toán học & khoa học */}
-                <div className="pt-2">
-                  <MathSymbolKeyboard onInsert={handleInsertMathSymbol} />
-                </div>
+                {/* Bàn phím ký hiệu toán học & khoa học — chỉ hiển thị cho câu Tự luận / Điền khuyết / Hình học */}
+                {['ESSAY', 'FILL_IN_BLANK', 'GEOMETRY_CANVAS'].includes(String(currentQ.type || '').toUpperCase()) && (
+                  <div className="pt-2">
+                    <MathSymbolKeyboard onInsert={handleInsertMathSymbol} defaultExpanded={false} />
+                  </div>
+                )}
               </div>
 
               {/* Bottom Bar: Nút chuyển câu & Tự động lưu */}

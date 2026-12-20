@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../api/apiClient';
-import { useAuthStore } from '../store/useAuthStore';
 import { Modal } from './Modal';
 
 export interface CctvAlertItem {
@@ -73,7 +72,25 @@ export const CctvMultiCamWall: React.FC<CctvMultiCamWallProps> = ({
   const [gridMode, setGridMode] = useState<'1x1' | '2x2' | '3x3'>('2x2');
   const [showOverlay, setShowOverlay] = useState(true);
   const [streamNonce, setStreamNonce] = useState(() => Date.now());
+  const [streamTicket, setStreamTicket] = useState<string>('');
   const [expandedCamera, setExpandedCamera] = useState<{ cameraId: string; name: string } | null>(null);
+
+  const fetchStreamTicket = useCallback(async () => {
+    try {
+      const res = await apiClient.post('/api/proctor/cctv/stream-ticket');
+      if (res.data?.success && res.data?.ticket) {
+        setStreamTicket(String(res.data.ticket));
+      }
+    } catch {
+      // ignore ticket refresh errors when offline
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchStreamTicket();
+    const t = setInterval(fetchStreamTicket, 45000);
+    return () => clearInterval(t);
+  }, [fetchStreamTicket]);
 
   // Quick-add test camera (dành cho test nhanh không cần lưu trước vào phòng)
   const [showQuickAdd, setShowQuickAdd] = useState(false);
@@ -182,7 +199,7 @@ export const CctvMultiCamWall: React.FC<CctvMultiCamWallProps> = ({
         toast.error(res.data?.message || 'Không thể bật camera');
       }
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Không thể kết nối dịch vụ camera (cổng 5000)');
+      toast.error(err.response?.data?.message || 'Chưa thể kích hoạt camera lúc này. Vui lòng thử lại sau.');
     } finally {
       setBusyAction(false);
     }
@@ -274,7 +291,7 @@ export const CctvMultiCamWall: React.FC<CctvMultiCamWallProps> = ({
         toast.error(res.data?.message || 'Không thể mở luồng camera');
       }
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Không thể kết nối luồng camera');
+      toast.error(err.response?.data?.message || 'Chưa thể mở luồng hình ảnh từ thiết bị này. Vui lòng thử lại.');
     } finally {
       setBusyAction(false);
     }
@@ -527,8 +544,7 @@ export const CctvMultiCamWall: React.FC<CctvMultiCamWallProps> = ({
           {mergedCameras.map((cam) => {
             const isRunning = Boolean(cam.live?.is_running);
             const connStatus = cam.live?.connection_status || 'STOPPED';
-            const accessToken = useAuthStore.getState().accessToken;
-            const streamSrc = `/api/proctor/cctv/stream/${encodeURIComponent(cam.cameraId)}?overlay=${showOverlay ? 1 : 0}&n=${streamNonce}${accessToken ? `&token=${encodeURIComponent(accessToken)}` : ''}`;
+            const streamSrc = `/api/proctor/cctv/stream/${encodeURIComponent(cam.cameraId)}?overlay=${showOverlay ? 1 : 0}&n=${streamNonce}${streamTicket ? `&token=${encodeURIComponent(streamTicket)}` : ''}`;
 
             return (
               <div
@@ -716,7 +732,7 @@ export const CctvMultiCamWall: React.FC<CctvMultiCamWallProps> = ({
         {expandedCamera && (
           <div className="aspect-video bg-slate-950 rounded-xl overflow-hidden border border-[var(--color-rule)] flex items-center justify-center">
             <img
-              src={`/api/proctor/cctv/stream/${encodeURIComponent(expandedCamera.cameraId)}?overlay=${showOverlay ? 1 : 0}&n=${streamNonce}${useAuthStore.getState().accessToken ? `&token=${encodeURIComponent(useAuthStore.getState().accessToken!)}` : ''}`}
+              src={`/api/proctor/cctv/stream/${encodeURIComponent(expandedCamera.cameraId)}?overlay=${showOverlay ? 1 : 0}&n=${streamNonce}${streamTicket ? `&token=${encodeURIComponent(streamTicket)}` : ''}`}
               alt={expandedCamera.name}
               className="w-full h-full object-contain"
             />

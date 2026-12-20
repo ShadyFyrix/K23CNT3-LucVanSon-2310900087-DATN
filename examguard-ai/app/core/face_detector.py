@@ -1,4 +1,5 @@
 import os
+import threading
 import numpy as np
 from typing import List, Tuple, Optional
 from app.config import settings
@@ -19,6 +20,7 @@ class FaceDetector:
     def __init__(self):
         self.yunet_detector = None
         self.cascade_detector = None
+        self._yunet_lock = threading.Lock()
         self._init_models()
 
     def _init_models(self):
@@ -73,8 +75,9 @@ class FaceDetector:
                     detect_w, detect_h = w, h
                     detect_img = image_bgr
 
-                self.yunet_detector.setInputSize((detect_w, detect_h))
-                _, faces = self.yunet_detector.detect(detect_img)
+                with self._yunet_lock:
+                    self.yunet_detector.setInputSize((detect_w, detect_h))
+                    _, faces = self.yunet_detector.detect(detect_img)
                 if faces is not None:
                     inv_scale = 1.0 / scale
                     for face_data in faces:

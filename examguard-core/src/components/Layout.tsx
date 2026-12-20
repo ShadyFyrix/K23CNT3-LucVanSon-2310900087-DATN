@@ -606,7 +606,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   {user?.fullName || 'Quản trị'}
                 </p>
                 <p className="text-[10.5px] text-[var(--color-rail-muted)] truncate">
-                  {user?.role === 'admin' || hasRole('admin') ? 'Ban Khảo thí' : getRoleDisplayName(user)}
+                  {hasRole('admin') ? 'Ban Khảo thí' : getRoleDisplayName(user)}
                 </p>
               </div>
             )}

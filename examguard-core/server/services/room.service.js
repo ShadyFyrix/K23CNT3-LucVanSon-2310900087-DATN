@@ -1,5 +1,6 @@
 const Room = require('../models/room.model');
 const ExamRoom = require('../models/examRoom.model');
+const { maskStreamUrl } = require('../configs/envValidator');
 
 exports.createRoom = async (data) => {
   const code = (data.code || data.name.replace(/\s+/g, '')).toUpperCase();
@@ -46,15 +47,15 @@ exports.createRoom = async (data) => {
   return examRoom;
 };
 
-exports.getRooms = async (query = {}) => {
+exports.getRooms = async (query = {}, options = {}) => {
   const filter = { isActive: { $ne: false } };
   if (query.campus) filter.campus = query.campus;
+  const shouldMask = options.maskCredentials === true;
 
   const examRooms = await ExamRoom.find(filter).populate('campus', 'name address');
-  
-  // Format để tương thích cả trang Quản lý Cơ sở lẫn Khảo thí
+
   return examRooms.map(r => {
-    const existingCameras = Array.isArray(r.cameras) && r.cameras.length > 0
+    const rawCameras = Array.isArray(r.cameras) && r.cameras.length > 0
       ? r.cameras
       : (r.rtspCameraUrl
         ? [{
@@ -69,6 +70,12 @@ exports.getRooms = async (query = {}) => {
             seatRois: Array.isArray(r.polygonRoi) ? r.polygonRoi : []
           }]
         : []);
+    const existingCameras = rawCameras.map((c) => {
+      const obj = typeof c?.toObject === 'function' ? c.toObject() : { ...c };
+      if (shouldMask && obj.streamUrl) obj.streamUrl = maskStreamUrl(obj.streamUrl);
+      return obj;
+    });
+    const rawRtsp = r.rtspCameraUrl || rawCameras[0]?.streamUrl || '';
 
     return {
       _id: r._id,
@@ -81,7 +88,7 @@ exports.getRooms = async (query = {}) => {
       campus: r.campus ? (r.campus._id || r.campus) : null,
       campusDetail: r.campus,
       roomPhoto: r.roomPhoto || '',
-      rtspCameraUrl: r.rtspCameraUrl || existingCameras[0]?.streamUrl || '',
+      rtspCameraUrl: shouldMask ? maskStreamUrl(rawRtsp) : rawRtsp,
       cameras: existingCameras,
       customSeats: r.customSeats || [],
       layoutConfig: r.layoutConfig || {

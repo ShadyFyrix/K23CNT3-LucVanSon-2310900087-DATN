@@ -4,6 +4,39 @@ const ExamPaper = require('../models/examPaper.model');
 const Student = require('../models/student.model');
 const { getOrCreateArena, activeArenas } = require('../services/quizArenaSocket.service');
 const { mysqlPool } = require('../configs/mysql');
+const { isStaffOrAdminUser } = require('../middlewares/examAuth.middleware');
+
+/**
+ * Tra cứu sessionId từ mã PIN 6 số (dành cho trang /quiz-arena/play)
+ */
+exports.resolveArenaByPin = async (req, res) => {
+  try {
+    const cleanPin = String(req.params.pin || '').trim();
+    if (!/^\d{6}$/.test(cleanPin)) {
+      return res.status(400).json({ success: false, message: 'Mã PIN phải gồm đúng 6 chữ số.' });
+    }
+    const session = await ExamSession.findOne({
+      quizPin: cleanPin,
+      isGamifiedQuiz: true,
+      status: { $ne: 'COMPLETED' },
+    }).select('_id code title arenaStatus');
+
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy phòng đấu đang hoạt động với mã PIN này.' });
+    }
+    return res.json({
+      success: true,
+      data: {
+        sessionId: session._id,
+        code: session.code,
+        title: session.title,
+        arenaStatus: session.arenaStatus,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi tra cứu mã PIN phòng đấu.' });
+  }
+};
 
 /**
  * Lấy trạng thái hiện tại của Đấu trường Quiz
@@ -11,6 +44,7 @@ const { mysqlPool } = require('../configs/mysql');
 exports.getArenaState = async (req, res) => {
   try {
     const { sessionId } = req.params;
+    const isStaff = isStaffOrAdminUser(req.user);
     const session = await ExamSession.findById(sessionId)
       .populate('subject')
       .populate('examPaper')
@@ -20,17 +54,30 @@ exports.getArenaState = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
     }
 
-    // Đảm bảo có mã PIN 6 số
-    if (!session.quizPin) {
+    if (!session.isGamifiedQuiz) {
+      return res.status(403).json({
+        success: false,
+        code: 'NOT_QUIZ_ARENA',
+        message: 'Ca thi chính quy này không bật chế độ Đấu trường Quiz.'
+      });
+    }
+
+    // Chỉ cán bộ/giảng viên mới tự khởi tạo mã PIN nếu chưa có
+    if (!session.quizPin && isStaff) {
       session.quizPin = Math.floor(100000 + Math.random() * 900000).toString();
-      session.isGamifiedQuiz = true;
       await session.save();
     }
 
     const arena = await getOrCreateArena(sessionId);
-    const students = await ExamStudent.find({ session: sessionId })
-      .populate('student')
-      .select('candidateCode student arenaStats trustScore status');
+    if (!arena) {
+      return res.status(403).json({ success: false, message: 'Phòng đấu chưa khả dụng.' });
+    }
+
+    const students = isStaff
+      ? await ExamStudent.find({ session: sessionId })
+          .populate('student')
+          .select('candidateCode student arenaStats trustScore status')
+      : [];
 
     return res.json({
       success: true,
@@ -40,7 +87,7 @@ exports.getArenaState = async (req, res) => {
         title: session.title,
         subject: session.subject?.name || 'Môn học',
         room: session.room?.name || session.room?.code,
-        quizPin: session.quizPin,
+        ...(isStaff ? { quizPin: session.quizPin } : {}),
         arenaStatus: arena.status,
         currentQuestionIndex: arena.currentQuestionIndex,
         totalQuestions: arena.totalQuestions,
@@ -49,19 +96,19 @@ exports.getArenaState = async (req, res) => {
         topLeaderboard: Array.from(arena.participants.values())
           .sort((a, b) => b.score - a.score)
           .slice(0, 10),
-        distribution: arena.distribution,
-        students: students.map(s => ({
+        distribution: isStaff ? arena.distribution : undefined,
+        students: isStaff ? students.map(s => ({
           id: s._id,
           candidateCode: s.candidateCode,
           name: s.student?.fullName || s.student?.name || 'Thí sinh',
           trustScore: s.trustScore,
           arenaStats: s.arenaStats
-        }))
+        })) : []
       }
     });
   } catch (error) {
     console.error('Lỗi getArenaState:', error);
-    return res.status(500).json({ success: false, error: error.message });
+    return res.status(500).json({ success: false, message: 'Lỗi lấy trạng thái phòng đấu.' });
   }
 };
 
@@ -138,6 +185,12 @@ exports.syncArenaGrades = async (req, res) => {
     const session = await ExamSession.findById(sessionId).populate('subject');
     if (!session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
+    }
+    if (!session.isGamifiedQuiz) {
+      return res.status(403).json({
+        success: false,
+        message: 'Không được phép đồng bộ điểm Quiz Arena cho ca thi chính quy!'
+      });
     }
 
     let updatedCount = 0;

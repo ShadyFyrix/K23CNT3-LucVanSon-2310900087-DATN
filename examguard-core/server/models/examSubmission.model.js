@@ -26,6 +26,11 @@ const ExamSubmissionSchema = new mongoose.Schema({
     of: mongoose.Schema.Types.Mixed, 
     default: {} // Key: question index hoặc id, Value: đáp án chọn/text/code
   },
+  audioPlayCounts: {
+    type: Map,
+    of: Number,
+    default: {} // Số lần phát audio đã ghi nhận trên server theo questionId
+  },
   autoGradeTotal: { 
     type: Number, 
     default: 0 

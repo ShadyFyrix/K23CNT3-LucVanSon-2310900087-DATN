@@ -679,15 +679,39 @@ class ProctorService {
 
     const severity = rule.severity;
     const penalty = getPenaltyForEvent(effectiveConfig, normalizedType, rule.penalty);
-    const message = rule.message;
+    let message = rule.message;
 
     const currentScore = examStudent.trustScore !== undefined ? examStudent.trustScore : 100;
     const newScore = Math.max(0, currentScore - penalty);
     examStudent.trustScore = newScore;
 
+    // Kiểm tra giới hạn số lần rời tab thi (tabLeaveLimit: 0 = chỉ tính theo điểm uy tín)
+    const tabLeaveLimit = Math.max(0, Number(effectiveConfig.tabLeaveLimit ?? 3));
+    let tabSwitchCount = null;
+    let suspendReason = '';
+
+    if (normalizedType === 'TAB_SWITCH' && tabLeaveLimit > 0) {
+      const prevTabSwitches = await ExamViolation.countDocuments({
+        examStudent: examStudent._id,
+        type: 'TAB_SWITCH',
+        isDismissed: { $ne: true },
+      });
+      tabSwitchCount = prevTabSwitches + 1;
+      if (tabSwitchCount >= tabLeaveLimit) {
+        examStudent.status = 'SUSPENDED';
+        suspendReason = `Vượt giới hạn rời tab thi (${tabSwitchCount}/${tabLeaveLimit} lần)`;
+        message = `Bạn đã rời tab thi ${tabSwitchCount}/${tabLeaveLimit} lần — hệ thống đã tự động đình chỉ bài thi theo quy chế!`;
+      } else {
+        message = `${rule.message} (Cảnh báo rời tab ${tabSwitchCount}/${tabLeaveLimit} — đạt ${tabLeaveLimit} lần sẽ tự động đình chỉ thi)`;
+      }
+    }
+
     const suspThresh = Number(effectiveConfig.suspiciousScoreThreshold || 50);
     if (newScore === 0 && effectiveConfig.autoSuspendOnZeroScore !== false) {
       examStudent.status = 'SUSPENDED';
+      if (!suspendReason) {
+        suspendReason = `Điểm uy tín giảm về 0 (${normalizedType})`;
+      }
     } else if (newScore < suspThresh && examStudent.status !== 'SUSPENDED') {
       examStudent.status = 'SUSPICIOUS';
     }
@@ -701,7 +725,10 @@ class ProctorService {
       severity,
       penalty,
       source: 'BROWSER_ANTICHEAT',
-      metadata: details || {},
+      metadata: {
+        ...(details || {}),
+        ...(tabSwitchCount !== null ? { tabSwitchCount, tabLeaveLimit } : {}),
+      },
       timestamp: new Date()
     });
 
@@ -736,7 +763,7 @@ class ProctorService {
       socketService.emitRoomBroadcast(sessionIdStr, 'proctor:suspended', {
         examStudentId: examStudent._id,
         studentId: examStudent.student._id,
-        reason: `Điểm uy tín giảm về 0 (${normalizedType})`
+        reason: suspendReason || `Điểm uy tín giảm về 0 (${normalizedType})`
       });
     }
 
@@ -749,6 +776,8 @@ class ProctorService {
       penalty,
       trustScore: newScore,
       status: examStudent.status,
+      ...(tabSwitchCount !== null ? { tabSwitchCount, tabLeaveLimit } : {}),
+      ...(suspendReason ? { suspendReason } : {}),
       title: rule.title,
       message
     };

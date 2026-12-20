@@ -1,4 +1,5 @@
 const roomService = require('../services/room.service');
+const { isAdminUser } = require('../middlewares/examAuth.middleware');
 
 exports.createRoom = async (req, res) => {
   try {
@@ -11,7 +12,7 @@ exports.createRoom = async (req, res) => {
 
 exports.getRooms = async (req, res) => {
   try {
-    const data = await roomService.getRooms(req.query);
+    const data = await roomService.getRooms(req.query, { maskCredentials: !isAdminUser(req.user) });
     res.json({ success: true, data });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });

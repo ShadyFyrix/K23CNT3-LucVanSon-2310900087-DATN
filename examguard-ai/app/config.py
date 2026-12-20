@@ -34,16 +34,30 @@ elif os.name != "nt":
 else:
     DATA_DIR = BASE_DIR / "data"
 
-# Đường dẫn models: ưu tiên models trong DATA_DIR nếu có, hoặc fallback về models trong thư mục code
-MODELS_DIR = (DATA_DIR / "models") if (DATA_DIR / "models").exists() else (BASE_DIR / "data" / "models")
+# Đường dẫn models: ưu tiên biến môi trường MODELS_DIR hoặc /app/models (không bị volume /app/data che khuất)
+_env_models = os.getenv("MODELS_DIR")
+_baked_models = BASE_DIR / "models"
+_legacy_models = BASE_DIR / "data" / "models"
+_data_models = DATA_DIR / "models"
+
+if _env_models and Path(_env_models).exists():
+    MODELS_DIR = Path(_env_models)
+elif _baked_models.exists() and any(_baked_models.glob("*.onnx")):
+    MODELS_DIR = _baked_models
+elif _legacy_models.exists() and any(_legacy_models.glob("*.onnx")):
+    MODELS_DIR = _legacy_models
+elif _data_models.exists():
+    MODELS_DIR = _data_models
+else:
+    MODELS_DIR = _legacy_models
+
 FACES_DIR = DATA_DIR / "registered_faces"
 REGISTER_DIR = (DATA_DIR / "register") if (DATA_DIR / "register").exists() else (BASE_DIR / "www" / "register")
 DB_PATH = DATA_DIR / "faces_vector_db.json"
 
-# Đảm bảo các thư mục tồn tại an toàn
+# Đảm bảo các thư mục dữ liệu ghi được tồn tại an toàn
 try:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
     FACES_DIR.mkdir(parents=True, exist_ok=True)
 except Exception as e:
     print(f"[Config] Lưu ý khởi tạo thư mục dữ liệu: {e}")
@@ -60,7 +74,7 @@ class Settings(BaseModel):
     # App Settings
     APP_NAME: str = "ExamGuard AI Service"
     APP_VERSION: str = "2.0.0"
-    DEBUG: bool = True
+    DEBUG: bool = os.getenv("DEBUG", "false").lower() in ("true", "1", "yes")
     
     # Face Quality Thresholds
     MIN_FACE_SIZE: int = 50          # Minimum width & height of detected face in pixels
@@ -130,4 +144,18 @@ class Settings(BaseModel):
     REQUIRE_HMAC_AUTH: bool = os.getenv("REQUIRE_HMAC_AUTH", "true").lower() in ("true", "1", "yes")
 
 settings = Settings()
+
+_WEAK_SECRETS = {
+    "",
+    "ExamGuard_AI_Internal_Microservice_Secret_Key_999",
+    "ChangeMe_Internal_Secret_2026!",
+}
+_IS_PRODUCTION = (
+    os.getenv("NODE_ENV", "").strip().lower() == "production"
+    or os.getenv("ENV", "").strip().lower() == "production"
+)
+if _IS_PRODUCTION and settings.INTERNAL_AI_SECRET.strip() in _WEAK_SECRETS:
+    raise RuntimeError(
+        "SECURITY ERROR: INTERNAL_AI_SECRET must be set to a strong non-default secret in production."
+    )
 

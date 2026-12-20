@@ -52,7 +52,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   Đã xảy ra sự cố hiển thị
                 </h1>
                 <p className="text-sm text-[var(--color-muted)] mt-1 leading-relaxed">
-                  Phân hệ gặp lỗi ngoài ý muốn khi kết xuất giao diện. Dữ liệu đã lưu trên máy chủ vẫn được bảo toàn.
+                  Giao diện tạm thời gián đoạn. Dữ liệu của bạn vẫn được lưu an toàn — vui lòng tải lại trang.
                 </p>
               </div>
             </div>

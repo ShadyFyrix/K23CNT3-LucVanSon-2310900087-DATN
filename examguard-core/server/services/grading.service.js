@@ -17,17 +17,39 @@ const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
  * =========================================================================
  */
 
+const DISCIPLINE_MULTIPLIERS = {
+  NONE: 1.0,
+  REPRIMAND_25: 0.75,
+  WARNING_50: 0.5,
+  SUSPENSION_0: 0.0
+};
+
+function remapShuffledOptionChoice(studentChoice, shuffleMapping, qKey) {
+  if (!shuffleMapping || !qKey || studentChoice === undefined || studentChoice === null || studentChoice === '') {
+    return studentChoice;
+  }
+  const perm = typeof shuffleMapping.get === 'function' ? shuffleMapping.get(qKey) : shuffleMapping[qKey];
+  if (!Array.isArray(perm) || perm.length === 0) return studentChoice;
+  if (Array.isArray(studentChoice)) {
+    return studentChoice.map((val) => {
+      const idx = Number(val);
+      return Number.isInteger(idx) && perm[idx] !== undefined ? perm[idx] : val;
+    });
+  }
+  const idx = Number(studentChoice);
+  return Number.isInteger(idx) && perm[idx] !== undefined ? perm[idx] : studentChoice;
+}
+
 // Helper trích xuất câu trả lời của thí sinh (hỗ trợ cả ObjectId và index số)
-function getStudentChoice(answers, q, idx) {
+function getStudentChoice(answers, q, idx, shuffleMapping = null) {
   if (!answers) return undefined;
   const qId = q._id.toString();
   const sttKey = (q.stt - 1).toString();
   const idxKey = idx.toString();
-  if (answers.get) {
-    const val = answers.get(qId) ?? answers.get(sttKey) ?? answers.get(idxKey) ?? answers.get(q.stt.toString());
-    return val;
-  }
-  return answers[qId] ?? answers[sttKey] ?? answers[idxKey] ?? answers[q.stt.toString()];
+  const raw = answers.get
+    ? (answers.get(qId) ?? answers.get(sttKey) ?? answers.get(idxKey) ?? answers.get(q.stt.toString()))
+    : (answers[qId] ?? answers[sttKey] ?? answers[idxKey] ?? answers[q.stt.toString()]);
+  return remapShuffledOptionChoice(raw, shuffleMapping, qId);
 }
 
 class GradingService {
@@ -40,6 +62,12 @@ class GradingService {
     if (!session) {
       const err = new Error('Không tìm thấy ca thi!');
       err.status = 404;
+      throw err;
+    }
+
+    if (['APPROVED', 'PUBLISHED'].includes(session.gradingStatus)) {
+      const err = new Error('Bảng điểm đã được phê duyệt/công bố, không thể chấm lại tự động!');
+      err.status = 400;
       throw err;
     }
 
@@ -62,7 +90,7 @@ class GradingService {
 
       for (let i = 0; i < examPaper.questions.length; i++) {
         const q = examPaper.questions[i];
-        const studentChoice = getStudentChoice(sub.answers, q, i);
+        const studentChoice = getStudentChoice(sub.answers, q, i, sub.examStudent?.shuffleMapping);
 
         // Sử dụng Strategy Pattern để đánh giá điểm (hỗ trợ cả chấm bất đồng bộ testcase code)
         const strategy = ScoringStrategyFactory.getStrategy(q.type);
@@ -99,7 +127,7 @@ class GradingService {
       }
 
       autoTotal = Math.round(autoTotal * 100) / 100;
-      sub.autoGradeScore = autoTotal;
+      sub.autoGradeTotal = autoTotal;
       sub.totalCorrect = correct;
       sub.totalWrong = wrong;
       sub.totalSkipped = skipped;
@@ -107,13 +135,20 @@ class GradingService {
       sub.status = 'GRADED';
       await sub.save();
 
-      // Cập nhật điểm cho thí sinh trong ca thi
+      // Cập nhật điểm cho thí sinh trong ca thi (bảo toàn mức kỷ luật quy chế nếu đã áp dụng)
       if (sub.examStudent) {
-        await ExamStudent.findByIdAndUpdate(sub.examStudent._id, {
+        const penaltyCode = sub.examStudent.disciplinePenalty || 'NONE';
+        const mult = DISCIPLINE_MULTIPLIERS[penaltyCode] ?? 1.0;
+        const penalizedScore = Math.round(autoTotal * mult * 100) / 100;
+        const updatePayload = {
           autoGradeScore: autoTotal,
-          officialScore: autoTotal,
-          status: 'COMPLETED'
-        });
+          adjustedScore: penalizedScore,
+          officialScore: penalizedScore
+        };
+        if (penaltyCode !== 'SUSPENSION_0' && sub.examStudent.status !== 'SUSPENDED') {
+          updatePayload.status = 'COMPLETED';
+        }
+        await ExamStudent.findByIdAndUpdate(sub.examStudent._id, updatePayload);
       }
 
       gradedCount++;
@@ -143,8 +178,7 @@ class GradingService {
         .populate('subject', 'name courseCode')
         .populate('room', 'code name capacity')
         .populate('examPaper');
-    }
-    if (!session) {
+    } else if (!sessionId || sessionId === 'latest') {
       session = await ExamSession.findOne()
         .sort({ createdAt: -1 })
         .populate('subject', 'name courseCode')
@@ -153,7 +187,7 @@ class GradingService {
     }
 
     if (!session) {
-      const err = new Error('Chưa có ca thi nào trên hệ thống!');
+      const err = new Error('Không tìm thấy ca thi hợp lệ trên hệ thống!');
       err.status = 404;
       throw err;
     }
@@ -379,6 +413,11 @@ class GradingService {
       err.status = 404;
       throw err;
     }
+    if (['APPROVED', 'PUBLISHED'].includes(session.gradingStatus)) {
+      const err = new Error('Bảng điểm đã được phê duyệt/công bố, không thể chấm lại!');
+      err.status = 400;
+      throw err;
+    }
     const examPaper = await ExamPaper.findById(session.examPaper);
     if (!examPaper || !examPaper.questions) {
       const err = new Error('Ca thi chưa có đề thi hợp lệ hoặc đề chưa có câu hỏi!');
@@ -398,7 +437,7 @@ class GradingService {
 
       for (let i = 0; i < examPaper.questions.length; i++) {
         const q = examPaper.questions[i];
-        const studentChoice = getStudentChoice(sub.answers, q, i);
+        const studentChoice = getStudentChoice(sub.answers, q, i, sub.examStudent?.shuffleMapping);
 
         const strategy = ScoringStrategyFactory.getStrategy(q.type);
         const evalResult = typeof strategy.evaluateAsync === 'function'
@@ -425,21 +464,26 @@ class GradingService {
       }
 
       autoTotal = Math.round(autoTotal * 100) / 100;
-      scores.push(autoTotal);
 
-      sub.autoGradeScore = autoTotal;
+      sub.autoGradeTotal = autoTotal;
       sub.totalCorrect = correct;
       sub.totalWrong = wrong;
       sub.totalSkipped = skipped;
       await sub.save();
 
-      // Cập nhật adjustedScore trong ExamStudent
+      // Cập nhật adjustedScore trong ExamStudent (bảo toàn disciplinePenalty đã áp dụng)
+      let penalizedScore = autoTotal;
       if (sub.examStudent) {
+        const penaltyCode = sub.examStudent.disciplinePenalty || 'NONE';
+        const mult = DISCIPLINE_MULTIPLIERS[penaltyCode] ?? 1.0;
+        penalizedScore = Math.round(autoTotal * mult * 100) / 100;
         await ExamStudent.findByIdAndUpdate(sub.examStudent._id, {
-          adjustedScore: autoTotal,
-          officialScore: autoTotal
+          autoGradeScore: autoTotal,
+          adjustedScore: penalizedScore,
+          officialScore: penalizedScore
         });
       }
+      scores.push(penalizedScore);
 
       updatedCount++;
     }

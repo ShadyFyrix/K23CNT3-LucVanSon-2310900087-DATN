@@ -21,6 +21,25 @@ const CATEGORY_MAP: Record<string, { label: string; icon: any; color: string; ba
   general: { label: 'Tin tức chung', icon: Newspaper, color: 'text-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800/60', badge: 'bg-indigo-500' }
 };
 
+function sanitizeSafeUrl(rawUrl: unknown, allowExternal = true): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  if (!allowExternal) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export default function Newsfeed() {
   const navigate = useNavigate();
   const { user, can, hasRole } = useAuth();
@@ -318,11 +337,16 @@ export default function Newsfeed() {
                   <p className="text-slate-600 dark:text-slate-300 text-xs line-clamp-2 leading-relaxed whitespace-pre-line font-medium">{post.content}</p>
                 </div>
 
-                {post.actionLink && (
+                {sanitizeSafeUrl(post.actionLink) && (
                   <div className="mt-4 pt-3 border-t border-slate-200/60 dark:border-white/10">
                     <button
                       type="button"
-                      onClick={() => navigate(post.actionLink)}
+                      onClick={() => {
+                        const safe = sanitizeSafeUrl(post.actionLink);
+                        if (!safe) return;
+                        if (safe.startsWith('/')) navigate(safe);
+                        else window.open(safe, '_blank', 'noopener,noreferrer');
+                      }}
                       className="w-full eg-btn-gradient py-2 px-3 rounded-xl text-xs font-black text-white flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
                     >
                       <span>{post.actionText || 'Xem Ngay'}</span>
@@ -530,17 +554,21 @@ export default function Newsfeed() {
                       {/* Attachments */}
                       {post.attachments && post.attachments.length > 0 && (
                         <div className="pt-2 flex flex-wrap gap-2">
-                          {post.attachments.map((url: string, idx: number) => (
-                            <a
-                              key={idx}
-                              href={url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-2 transition-all shadow-sm"
-                            >
-                              <Paperclip className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> Tệp đính kèm #{idx + 1}
-                            </a>
-                          ))}
+                          {post.attachments.map((url: string, idx: number) => {
+                            const safeUrl = sanitizeSafeUrl(url);
+                            if (!safeUrl) return null;
+                            return (
+                              <a
+                                key={idx}
+                                href={safeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-2 transition-all shadow-sm"
+                              >
+                                <Paperclip className="w-4 h-4 text-indigo-600 dark:text-indigo-400" /> Tệp đính kèm #{idx + 1}
+                              </a>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -556,7 +584,7 @@ export default function Newsfeed() {
                   )}
 
                   {/* DIRECT ACTION CTA BUTTON FOR EXAM SESSIONS / GRADE LOOKUP */}
-                  {post.actionLink && (
+                  {sanitizeSafeUrl(post.actionLink) && (
                     <div className="mt-3 p-3.5 rounded-2xl bg-gradient-to-r from-slate-100/90 to-slate-50/90 dark:from-white/[0.04] dark:to-white/[0.01] border border-slate-200 dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
                         <Megaphone className="w-4 h-4 text-[var(--color-azure)] shrink-0" />
@@ -574,7 +602,12 @@ export default function Newsfeed() {
 
                       <button
                         type="button"
-                        onClick={() => navigate(post.actionLink)}
+                        onClick={() => {
+                          const safe = sanitizeSafeUrl(post.actionLink);
+                          if (!safe) return;
+                          if (safe.startsWith('/')) navigate(safe);
+                          else window.open(safe, '_blank', 'noopener,noreferrer');
+                        }}
                         className="eg-btn-gradient px-4 py-2 rounded-xl text-xs font-black text-white flex items-center justify-center gap-2 shadow-md hover:scale-[1.02] active:scale-95 transition-all cursor-pointer shrink-0"
                       >
                         <span>{post.actionText || 'Truy Cập Ngay'}</span>

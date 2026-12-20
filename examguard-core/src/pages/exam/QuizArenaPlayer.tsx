@@ -19,6 +19,7 @@ import {
 import { useQuizSound } from './hooks/useQuizSound';
 import { useAuth } from '../../context/AuthContext';
 import { useAuthStore } from '../../store/useAuthStore';
+import { apiClient } from '../../api/apiClient';
 
 interface Question {
   stt: number;
@@ -57,7 +58,33 @@ export default function QuizArenaPlayer() {
   const [isWrongFlash, setIsWrongFlash] = useState(false);
 
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [pinInput, setPinInput] = useState('');
+  const [joiningByPin, setJoiningByPin] = useState(false);
   const { playQuizSound } = useQuizSound(soundEnabled);
+
+  const handleJoinByPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedPin = pinInput.replace(/\D/g, '').trim();
+    if (cleanedPin.length < 4) {
+      toast.error('Vui lòng nhập mã PIN phòng đấu (6 chữ số)!');
+      return;
+    }
+    try {
+      setJoiningByPin(true);
+      const res = await apiClient.get(`/quiz-arena/resolve-pin/${encodeURIComponent(cleanedPin)}`);
+      const resolvedId = res.data?.data?.sessionId;
+      if (res.data?.success && resolvedId) {
+        toast.success(`Đã tìm thấy phòng đấu: ${res.data.data.title || cleanedPin}`);
+        navigate(`/quiz-arena/play/${resolvedId}`);
+      } else {
+        toast.error(res.data?.message || 'Không tìm thấy phòng đấu với mã PIN này!');
+      }
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Mã PIN không hợp lệ hoặc phòng đấu đã kết thúc!');
+    } finally {
+      setJoiningByPin(false);
+    }
+  };
   const playQuizSoundRef = useRef(playQuizSound);
   useEffect(() => {
     playQuizSoundRef.current = playQuizSound;
@@ -279,6 +306,38 @@ export default function QuizArenaPlayer() {
 
       {/* ── GAME CONTENT ── */}
       <main className="flex-1 p-4 md:p-8 flex flex-col justify-center max-w-4xl mx-auto w-full">
+        {/* 0. PIN JOIN SCREEN WHEN /quiz-arena/play HAS NO :sessionId */}
+        {!sessionId ? (
+          <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 text-center py-12 px-6 flex flex-col items-center max-w-md mx-auto w-full shadow-2xl">
+            <div className="w-16 h-16 rounded-2xl bg-[var(--color-electric)]/15 border border-[var(--color-electric)]/40 flex items-center justify-center mb-5">
+              <Zap className="w-8 h-8 text-[var(--color-azure)]" />
+            </div>
+            <h2 className="text-2xl font-black text-white mb-2">Tham Gia Đấu Trường Quiz</h2>
+            <p className="text-slate-400 text-xs mb-6 leading-relaxed">
+              Nhập mã PIN 6 chữ số hiển thị trên màn hình của Giảng viên để vào phòng đấu ngay lập tức.
+            </p>
+            <form onSubmit={handleJoinByPin} className="w-full space-y-4">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="Nhập mã PIN (VD: 482910)"
+                aria-label="Mã PIN phòng đấu Quiz Arena"
+                className="w-full text-center font-mono tracking-[0.35em] text-2xl font-black py-3.5 px-4 rounded-xl bg-slate-950 border border-slate-700 text-cyan-300 placeholder:text-slate-600 placeholder:tracking-normal placeholder:text-sm focus:outline-none focus:border-cyan-400"
+              />
+              <button
+                type="submit"
+                disabled={joiningByPin || pinInput.length < 4}
+                className="w-full py-3 rounded-xl eg-btn-gradient text-white font-black text-sm disabled:opacity-50 cursor-pointer"
+              >
+                {joiningByPin ? 'Đang tìm phòng đấu...' : 'Vào Phòng Đấu Ngay'}
+              </button>
+            </form>
+          </div>
+        ) : (
+        <>
         {/* 1. LOBBY WAITING SCREEN */}
         {status === 'LOBBY' && (
           <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 text-center py-14 px-6 flex flex-col items-center">
@@ -449,6 +508,8 @@ export default function QuizArenaPlayer() {
               Về Cổng Sinh Viên
             </button>
           </div>
+        )}
+        </>
         )}
       </main>
     </div>

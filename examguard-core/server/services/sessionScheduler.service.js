@@ -1,5 +1,6 @@
 const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
+const ExamViolation = require('../models/examViolation.model');
 const { autoSubmitRemainingStudents } = require('../controllers/examSession.controller');
 const socketService = require('./socket.service');
 
@@ -52,6 +53,75 @@ async function runSchedulerTick(now = new Date()) {
 
       if (nowMs > effectiveEndMs) {
         await autoSubmitRemainingStudents(session._id, 'AUTO_TIME_EXPIRED');
+      }
+    }
+
+    // 3. Camera Telemetry Watchdog: phát hiện thí sinh đang thi nhưng dừng gửi frame webcam > 90s
+    const inProgressSessions = await ExamSession.find({
+      status: 'IN_PROGRESS',
+    }).select('_id code proctorConfig examType');
+
+    for (const session of inProgressSessions) {
+      if (session.examType === 'ONLINE_QUIZ') continue;
+      if (session.proctorConfig?.enableContinuousFaceVerify === false && session.proctorConfig?.enableHeadPoseTracking === false) {
+        continue;
+      }
+
+      const activeCandidates = await ExamStudent.find({
+        session: session._id,
+        status: { $in: ['IN_EXAM', 'SUSPICIOUS'] },
+        biometricMonitorMode: { $ne: 'MANUAL_PROCTOR_ONLY' },
+      }).populate('student', 'fullName name studentCode');
+
+      for (const st of activeCandidates) {
+        if (st.proctorOverrideUntil && new Date(st.proctorOverrideUntil).getTime() > nowMs) {
+          continue;
+        }
+        const refTs = st.lastProctorFrameAt || st.startedAt || st.checkinAt;
+        if (!refTs) continue;
+        const silentMs = nowMs - new Date(refTs).getTime();
+        if (silentMs < 90_000) continue;
+
+        const lastAlertMs = st.lastTelemetryLostAlertAt ? new Date(st.lastTelemetryLostAlertAt).getTime() : 0;
+        if (lastAlertMs && nowMs - lastAlertMs < 60_000) continue;
+
+        st.lastTelemetryLostAlertAt = now;
+        await st.save();
+
+        try {
+          const violation = await ExamViolation.create({
+            session: session._id,
+            examStudent: st._id,
+            student: st.student?._id || st.student,
+            type: 'CAMERA_TELEMETRY_LOST',
+            severity: 'HIGH',
+            penalty: 0,
+            source: 'TELEMETRY_WATCHDOG',
+            metadata: {
+              silentSeconds: Math.round(silentMs / 1000),
+              lastProctorFrameAt: st.lastProctorFrameAt || null,
+            },
+            timestamp: now,
+          });
+
+          socketService.emitViolation(session._id, {
+            violationId: violation._id,
+            examStudentId: st._id,
+            studentId: st.student?._id || st.student,
+            candidateCode: st.candidateCode,
+            studentName: st.student?.fullName || st.student?.name || 'Thí sinh',
+            seatRow: st.seatRow,
+            seatCol: st.seatCol,
+            type: 'CAMERA_TELEMETRY_LOST',
+            severity: 'HIGH',
+            penalty: 0,
+            newTrustScore: st.trustScore,
+            newStatus: st.status,
+            createdAt: violation.createdAt,
+          });
+        } catch (vErr) {
+          console.warn('[SessionScheduler] Lỗi ghi CAMERA_TELEMETRY_LOST:', vErr.message);
+        }
       }
     }
   } catch (err) {

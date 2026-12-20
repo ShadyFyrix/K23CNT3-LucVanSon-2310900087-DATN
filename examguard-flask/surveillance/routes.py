@@ -3,6 +3,8 @@
 # ĐỒ ÁN TỐT NGHIỆP: Sinh viên Lục Văn Sơn - MSV: 2310900087 - Lớp: K23CNT3
 # ==============================================================================
 
+import os
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16777216")
 import base64
 import time
 
@@ -10,6 +12,7 @@ import cv2
 import numpy as np
 from flask import Blueprint, Response, jsonify, request
 
+from .auth_helper import verify_flask_request
 from .cctv_worker import CCTVStreamManager
 from .config import SurveillanceConfig
 from .event_dispatcher import EventDispatcher
@@ -17,18 +20,15 @@ from .immobility_analyzer import ImmobilityAnalyzer
 from .posture_classifier import PostureClassifier
 from .rate_limiter import ClientRateLimiter
 
+MAX_FRAME_BYTES = 5 * 1024 * 1024
+
 surveillance_bp = Blueprint("surveillance", __name__, url_prefix="/api/surveillance")
 
 
 @surveillance_bp.before_request
 def _verify_internal_key():
-    """Khóa toàn bộ API nội bộ Flask Surveillance, chỉ cho phép request mang đúng x-internal-ai-key."""
-    if request.method == "OPTIONS":
-        return None
-    internal_key = request.headers.get("x-internal-ai-key") or request.args.get("internal_key")
-    if not internal_key or internal_key != SurveillanceConfig.INTERNAL_AI_SECRET:
-        return jsonify({"success": False, "message": "Forbidden: Invalid internal AI key"}), 403
-    return None
+    """Khóa toàn bộ API nội bộ Flask Surveillance bằng HMAC-SHA256."""
+    return verify_flask_request()
 
 # Singleton Core Services
 rate_limiter = ClientRateLimiter(min_interval_sec=SurveillanceConfig.CLIENT_MIN_REQUEST_INTERVAL_SEC)
@@ -43,21 +43,30 @@ cctv_manager = CCTVStreamManager(
 
 
 def _decode_image_from_request(req) -> np.ndarray:
-    """Giải mã hình ảnh từ multipart file upload hoặc Base64 JSON."""
-    if "frame" in req.files:
-        file_storage = req.files["frame"]
-        file_bytes = file_storage.read()
-        nparr = np.frombuffer(file_bytes, np.uint8)
-        return cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    """Giải mã hình ảnh từ multipart file upload hoặc Base64 JSON có giới hạn kích thước."""
+    try:
+        if "frame" in req.files:
+            file_storage = req.files["frame"]
+            file_bytes = file_storage.read(MAX_FRAME_BYTES + 1)
+            if not file_bytes or len(file_bytes) > MAX_FRAME_BYTES:
+                return None
+            nparr = np.frombuffer(file_bytes, np.uint8)
+            return cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
-    data = req.get_json(silent=True)
-    if data and "frameBase64" in data:
-        base64_str = data["frameBase64"]
-        if "," in base64_str:
-            base64_str = base64_str.split(",", 1)[1]
-        img_bytes = base64.b64decode(base64_str)
-        nparr = np.frombuffer(img_bytes, np.uint8)
-        return cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        data = req.get_json(silent=True)
+        if data and isinstance(data.get("frameBase64"), str):
+            base64_str = data["frameBase64"]
+            if len(base64_str) > 7 * 1024 * 1024:
+                return None
+            if "," in base64_str:
+                base64_str = base64_str.split(",", 1)[1]
+            img_bytes = base64.b64decode(base64_str)
+            if not img_bytes or len(img_bytes) > MAX_FRAME_BYTES:
+                return None
+            nparr = np.frombuffer(img_bytes, np.uint8)
+            return cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
 
     return None
 
@@ -71,7 +80,8 @@ def inspect_candidate_frame():
     Endpoint nhận frame từ máy thí sinh (ReactJS TakeExam / Node.js).
     Tích hợp Token Bucket Rate Limiting + YOLO11 ONNX Behavior & Object Detection.
     """
-    student_id = request.form.get("sessionStudentId") or (request.json and request.json.get("sessionStudentId"))
+    json_body = request.get_json(silent=True) or {}
+    student_id = request.form.get("sessionStudentId") or json_body.get("sessionStudentId")
     if not student_id:
         student_id = "anonymous_candidate"
 
@@ -214,15 +224,18 @@ def register_cctv():
     if not room_id or not stream_url:
         return jsonify({"success": False, "message": "Yêu cầu cung cấp roomId và streamUrl."}), 400
 
-    status = cctv_manager.register_camera(
-        camera_id=str(camera_id),
-        room_id=str(room_id),
-        stream_url=str(stream_url),
-        camera_name=str(camera_name),
-        position=str(position),
-        target_fps=target_fps,
-        seat_rois=seat_rois if isinstance(seat_rois, list) else [],
-    )
+    try:
+        status = cctv_manager.register_camera(
+            camera_id=str(camera_id),
+            room_id=str(room_id),
+            stream_url=str(stream_url),
+            camera_name=str(camera_name),
+            position=str(position),
+            target_fps=target_fps,
+            seat_rois=seat_rois if isinstance(seat_rois, list) else [],
+        )
+    except ValueError as ve:
+        return jsonify({"success": False, "message": str(ve)}), 400
     return jsonify(
         {
             "success": True,

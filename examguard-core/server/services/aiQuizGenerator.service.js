@@ -110,26 +110,26 @@ function mapGeminiError(err) {
 
   if (status === 401 || status === 403 || /API[_ ]?KEY|permission|unauthorized/i.test(msg)) {
     return createServiceError(
-      'GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập Gemini API.',
-      401,
-      'INVALID_GEMINI_API_KEY'
+      'Tính năng tạo câu hỏi tự động hiện tạm thời không khả dụng. Vui lòng thử lại sau.',
+      503,
+      'AI_SERVICE_UNAVAILABLE'
     );
   }
   if (status === 429 || /quota|rate limit|resource_exhausted/i.test(msg)) {
     return createServiceError(
-      'Đã vượt giới hạn lượt gọi (Quota/Rate Limit) của Gemini API. Vui lòng thử lại sau ít phút.',
+      'Hệ thống đang bận do có nhiều yêu cầu cùng lúc. Vui lòng thử lại sau ít phút.',
       429,
-      'GEMINI_QUOTA_EXCEEDED'
+      'AI_BUSY'
     );
   }
   if (status === 404 || status === 503 || /not found|unavailable|overloaded/i.test(msg)) {
     return createServiceError(
-      `Model Gemini tạm thời không khả dụng: ${msg}`,
+      'Tính năng tạo câu hỏi tự động đang bận. Vui lòng thử lại sau giây lát.',
       503,
-      'GEMINI_MODEL_UNAVAILABLE'
+      'AI_BUSY'
     );
   }
-  return createServiceError(`Lỗi xử lý AI Gemini: ${msg}`, 500, 'AI_QUIZ_GENERATION_FAILED');
+  return createServiceError('Chưa thể xử lý tài liệu này lúc này. Vui lòng thử lại sau.', 500, 'AI_QUIZ_GENERATION_FAILED');
 }
 
 function isRetryableModelError(err) {
@@ -956,9 +956,9 @@ async function generateQuizFromDocument({
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey || apiKey === 'your_gemini_api_key_here') {
     throw createServiceError(
-      'Chưa cấu hình GEMINI_API_KEY trên máy chủ. Vui lòng thêm GEMINI_API_KEY vào examguard-core/.env.',
+      'Tính năng tạo câu hỏi tự động hiện chưa được kích hoạt. Vui lòng liên hệ quản trị viên.',
       503,
-      'MISSING_GEMINI_API_KEY'
+      'AI_SERVICE_UNAVAILABLE'
     );
   }
 
@@ -1124,9 +1124,9 @@ async function extractScannedExamPaper({
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey || apiKey === 'your_gemini_api_key_here') {
     throw createServiceError(
-      'Chưa cấu hình GEMINI_API_KEY trên máy chủ.',
+      'Tính năng bóc tách đề tự động hiện chưa được kích hoạt. Vui lòng liên hệ quản trị viên.',
       503,
-      'MISSING_GEMINI_API_KEY'
+      'AI_SERVICE_UNAVAILABLE'
     );
   }
   if (!filePath || !fs.existsSync(filePath)) {

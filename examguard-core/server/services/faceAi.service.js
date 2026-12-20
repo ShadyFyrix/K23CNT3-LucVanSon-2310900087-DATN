@@ -4,33 +4,30 @@ const crypto = require('crypto');
 const FACE_AI_URL = (process.env.FACE_AI_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
 
 // Khóa bí mật nội bộ Node.js <-> Python Face AI
-// Trên môi trường production, bắt buộc phải có INTERNAL_AI_SECRET trong .env
-const INTERNAL_AI_SECRET = process.env.INTERNAL_AI_SECRET || (
-  process.env.NODE_ENV === 'production'
-    ? (() => { throw new Error('❌ BẢO MẬT: Bắt buộc cấu hình biến INTERNAL_AI_SECRET trong file .env trên Production!'); })()
-    : 'ExamGuard_AI_Internal_Microservice_Secret_Key_999'
-);
+// Trên môi trường production, bắt buộc phải có INTERNAL_AI_SECRET hợp lệ trong .env
+const WEAK_INTERNAL_SECRETS = new Set([
+  '',
+  'ExamGuard_AI_Internal_Microservice_Secret_Key_999',
+  'ChangeMe_Internal_Secret_2026!',
+]);
+const rawInternalSecret = String(process.env.INTERNAL_AI_SECRET || '').trim();
+if (process.env.NODE_ENV === 'production' && WEAK_INTERNAL_SECRETS.has(rawInternalSecret)) {
+  throw new Error('❌ BẢO MẬT: Bắt buộc cấu hình biến INTERNAL_AI_SECRET mạnh (không dùng giá trị mặc định) trên Production!');
+}
+const INTERNAL_AI_SECRET = rawInternalSecret || 'ExamGuard_AI_Internal_Microservice_Secret_Key_999';
 
 /**
  * Tạo Header Canonical HMAC SHA-256 bảo mật kết nối nội bộ Node.js <-> Python Face AI.
- * Ràng buộc chặt chẽ với:
- * - HTTP Method (GET, POST, DELETE)
- * - URL Path (/health, /v1/face/detect-pose, ...)
- * - Timestamp (epoch seconds)
- * - Request ID duy nhất để truy vết (Traceability)
- * Ngăn chặn tuyệt đối tấn công Replay Attack và thay đổi Endpoint (Endpoint Tampering).
- * 
- * @param {string} method - HTTP method ('GET' | 'POST' | 'DELETE')
- * @param {string} path - URL path (ví dụ: '/health', '/v1/face/recognize')
+ * Chuỗi quy chuẩn Canonical: METHOD:PATH:QUERY:TIMESTAMP:REQUEST_ID
  */
-function getHmacHeaders(method = 'GET', path = '/') {
+function getHmacHeaders(method = 'GET', path = '/', query = '') {
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const requestId = typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : crypto.randomBytes(16).toString('hex');
+  const normalizedQuery = String(query || '').replace(/^\?/, '');
 
-  // Chuỗi quy chuẩn Canonical: METHOD:PATH:TIMESTAMP
-  const canonicalPayload = `${method.toUpperCase()}:${path}:${timestamp}`;
+  const canonicalPayload = `${method.toUpperCase()}:${path}:${normalizedQuery}:${timestamp}:${requestId}`;
 
   const signature = crypto
     .createHmac('sha256', INTERNAL_AI_SECRET)
@@ -136,10 +133,11 @@ async function enrollMultiAngle({
     prevent_duplicate: preventDuplicate ? 'true' : 'false',
     duplicate_threshold: String(Number(duplicateThreshold) || 0.70),
   });
-  const url = `${FACE_AI_URL}${path}?${qs.toString()}`;
+  const queryStr = qs.toString();
+  const url = `${FACE_AI_URL}${path}?${queryStr}`;
   const res = await fetch(url, {
     method: 'POST',
-    headers: { ...getHmacHeaders('POST', path) },
+    headers: { ...getHmacHeaders('POST', path, queryStr) },
     body: formData,
     signal: AbortSignal.timeout(18000),
   });
@@ -161,10 +159,11 @@ async function verifyFace({ imageBuffer, employeeId, threshold = 0.7, checkLiven
   formData.append('image', new Blob([imageBuffer], { type: 'image/jpeg' }), 'verify.jpg');
   formData.append('employee_id', String(employeeId));
 
-  const url = `${FACE_AI_URL}${path}?threshold=${threshold}&check_liveness=${checkLiveness ? 'true' : 'false'}`;
+  const queryStr = `threshold=${threshold}&check_liveness=${checkLiveness ? 'true' : 'false'}`;
+  const url = `${FACE_AI_URL}${path}?${queryStr}`;
   const res = await fetch(url, {
     method: 'POST',
-    headers: { ...getHmacHeaders('POST', path) },
+    headers: { ...getHmacHeaders('POST', path, queryStr) },
     body: formData,
     signal: AbortSignal.timeout(10000),
   });
@@ -185,10 +184,11 @@ async function recognizeFace({ imageBuffer, threshold = 0.58, checkLiveness = fa
   const formData = new FormData();
   formData.append('image', new Blob([imageBuffer], { type: 'image/jpeg' }), 'recognize.jpg');
 
-  const url = `${FACE_AI_URL}${path}?threshold=${threshold}&check_liveness=${checkLiveness ? 'true' : 'false'}&check_quality=${checkQuality ? 'true' : 'false'}`;
+  const queryStr = `threshold=${threshold}&check_liveness=${checkLiveness ? 'true' : 'false'}&check_quality=${checkQuality ? 'true' : 'false'}`;
+  const url = `${FACE_AI_URL}${path}?${queryStr}`;
   const res = await fetch(url, {
     method: 'POST',
-    headers: { ...getHmacHeaders('POST', path) },
+    headers: { ...getHmacHeaders('POST', path, queryStr) },
     body: formData,
     signal: AbortSignal.timeout(10000),
   });
@@ -238,9 +238,10 @@ async function listFaces() {
  */
 async function clearAllFaces() {
   const path = '/v1/faces/clear-all';
-  const res = await fetch(`${FACE_AI_URL}${path}?delete_images=false`, {
+  const queryStr = 'delete_images=false';
+  const res = await fetch(`${FACE_AI_URL}${path}?${queryStr}`, {
     method: 'DELETE',
-    headers: { ...getHmacHeaders('DELETE', path) },
+    headers: { ...getHmacHeaders('DELETE', path, queryStr) },
     signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) throw new Error(`Face AI clear-all failed: ${res.status}`);

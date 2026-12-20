@@ -30,13 +30,6 @@ class FaceService:
         self.detector = FaceDetector()
         self.embedder = FaceEmbedder()
         self.storage = FaceStorage()
-        self._last_id_time = 0.0
-        self._cached_identity = {
-            "matched": False,
-            "employee_id": None,
-            "full_name": None,
-            "similarity": 0.0
-        }
 
     @staticmethod
     def _angle_label_vi(angle_key: str) -> str:
@@ -150,6 +143,19 @@ class FaceService:
                     quality_passed=False,
                     reason_code="FACE_OCCLUDED",
                     reasons=[f"FACE_OCCLUDED: {occ.get('occlusion_type', 'CHE_MAT')}"]
+                )
+
+        if str(getattr(settings, "LIVENESS_MODE", "OPENCV_MULTICUE")).upper() != "OFF":
+            live_res = LivenessChecker.check_liveness(image_bgr, face.bbox, landmarks=face.landmarks)
+            if not live_res.is_live:
+                return FaceEnrollResponse(
+                    success=False,
+                    employee_id=employee_id,
+                    message="Không đạt kiểm tra người thật (Liveness). Vui lòng không dùng ảnh chụp hoặc màn hình để đăng ký.",
+                    face_detected=True,
+                    quality_passed=False,
+                    reason_code="SPOOF_DETECTED",
+                    reasons=[f"SPOOF_DETECTED: Liveness score {live_res.score:.2f} < {settings.LIVENESS_THRESHOLD}"]
                 )
 
         aligned_face = self.embedder.align_face(image_bgr, face)
@@ -317,6 +323,13 @@ class FaceService:
                     eff_occ = raw_occ
                 if eff_occ.get("face_occluded"):
                     msg = f"[{angle_lbl}] FACE_OCCLUDED: Phát hiện che mặt/vật lạ ({eff_occ.get('occlusion_type', 'OCCLUDED')}). Vui lòng tháo khẩu trang, kính râm hoặc bỏ tay khỏi mặt."
+                    angle_errors.append(msg)
+                    all_reasons.append(msg)
+
+            if angle_name == "straight" and str(getattr(settings, "LIVENESS_MODE", "OPENCV_MULTICUE")).upper() != "OFF":
+                live_res = LivenessChecker.check_liveness(img_bgr, face.bbox, landmarks=face.landmarks)
+                if not live_res.is_live:
+                    msg = f"[{angle_lbl}] SPOOF_DETECTED: Ảnh chính diện không vượt qua kiểm tra người thật (Liveness {live_res.score:.2f})."
                     angle_errors.append(msg)
                     all_reasons.append(msg)
 
@@ -510,11 +523,18 @@ class FaceService:
 
         face = faces[0]
 
-        # 2. Quality Check (Keep as info reasons, do not block recognition if face is clear)
-        quality_reasons = []
-        if not face.quality.valid:
-            quality_reasons = face.quality.reasons
-
+        # 2. Quality Check
+        if check_quality and not face.quality.valid:
+            return FaceRecognizeResponse(
+                matched=False,
+                similarity=0.0,
+                threshold=threshold,
+                liveness_passed=False,
+                liveness_score=0.0,
+                candidates=[],
+                reasons=list(face.quality.reasons) or ["QUALITY_FAILED: Ảnh khuôn mặt chưa đạt chuẩn chất lượng."],
+                face_box=face.bbox,
+            )
 
         # 3. Liveness Check
         liveness_passed = True
@@ -522,7 +542,7 @@ class FaceService:
         reasons = []
 
         if check_liveness:
-            liveness = LivenessChecker.check_liveness(image_bgr, face.bbox)
+            liveness = LivenessChecker.check_liveness(image_bgr, face.bbox, landmarks=face.landmarks)
             liveness_score = liveness.score
             liveness_passed = liveness.is_live
             if not liveness_passed:
@@ -592,10 +612,7 @@ class FaceService:
         # Enforce strict minimum threshold
         effective_threshold = max(float(threshold or 0.68), 0.68)
 
-        # Run 1:N recognition across all enrolled profiles to detect impersonation
-        rec_res = self.recognize_face(image_bgr, threshold=effective_threshold, check_liveness=check_liveness, check_quality=check_quality)
-
-        # Calculate direct 1:1 similarity against ALL registered angle vectors of the claimed employee
+        # Detect face ONCE and reuse across liveness, occlusion, 1:1 matching, and 1:N anti-impersonation
         faces = self.detector.detect_faces(image_bgr)
         if len(faces) == 0:
             return FaceVerifyResponse(
@@ -610,7 +627,39 @@ class FaceService:
             )
 
         faces.sort(key=lambda f: f.bbox.width * f.bbox.height, reverse=True)
+        if len(faces) > 1:
+            largest_area = faces[0].bbox.width * faces[0].bbox.height
+            second_area = faces[1].bbox.width * faces[1].bbox.height
+            if largest_area < 2.5 * second_area:
+                return FaceVerifyResponse(
+                    matched=False,
+                    verified=False,
+                    employee_id=employee_id,
+                    full_name=profile.get("full_name"),
+                    similarity=0.0,
+                    threshold=effective_threshold,
+                    liveness_passed=False,
+                    liveness_score=0.0,
+                    reason_code="MULTIPLE_FACES",
+                    reasons=["MULTIPLE_FACES: Phát hiện nhiều hơn 1 khuôn mặt trong khung hình xác thực."]
+                )
+
         primary_face = faces[0]
+        if check_quality and not primary_face.quality.valid:
+            return FaceVerifyResponse(
+                matched=False,
+                verified=False,
+                employee_id=employee_id,
+                full_name=profile.get("full_name"),
+                similarity=0.0,
+                threshold=effective_threshold,
+                liveness_passed=False,
+                liveness_score=0.0,
+                reason_code="QUALITY_FAILED",
+                reasons=list(primary_face.quality.reasons) or ["QUALITY_FAILED: Chất lượng ảnh xác thực chưa đạt chuẩn."],
+                face_box=primary_face.bbox,
+            )
+
         aligned = self.embedder.align_face(image_bgr, primary_face)
 
         # Multi-angle similarity match
@@ -632,46 +681,46 @@ class FaceService:
         sim_straight = 0.0
 
         for angle_name, db_vec in vectors:
-            # Adapt query vector according to DB vector representation (ArcFace vs Legacy Spatial)
-            query_vec = self.embedder.extract_for_db_vector(aligned, db_vec)
-            sim = self.embedder.compute_similarity(query_vec, db_vec)
+            query_vec_for_db = self.embedder.extract_for_db_vector(aligned, db_vec)
+            sim = self.embedder.compute_similarity(query_vec_for_db, db_vec)
             if angle_name == "straight":
                 sim_straight = sim
             if sim > best_sim:
                 best_sim = sim
                 best_angle = angle_name
 
-        # Analyze occlusion & glasses glare using primary detected face if available
-        faces = self.detector.detect_faces(image_bgr)
-        primary_face = max(faces, key=lambda f: f.bbox.width * f.bbox.height) if faces else None
+        # Analyze occlusion & liveness ONCE using primary_face
         occlusion = LivenessChecker.analyze_occlusion(
             image_bgr,
-            landmarks=primary_face.landmarks if primary_face else None,
-            bbox=rec_res.face_box or (primary_face.bbox if primary_face else None),
+            landmarks=primary_face.landmarks,
+            bbox=primary_face.bbox,
         )
 
-        liveness_passed = bool(rec_res.liveness_passed)
-        liveness_score = float(rec_res.liveness_score)
-        if not liveness_passed and occlusion.get("glasses_glare_detected") and primary_face is not None:
-            recheck = LivenessChecker.check_liveness(image_bgr, primary_face.bbox, landmarks=primary_face.landmarks)
-            liveness_passed = bool(recheck.is_live)
-            liveness_score = float(recheck.score)
+        liveness_passed = True
+        liveness_score = 1.0
+        if check_liveness:
+            live_check = LivenessChecker.check_liveness(
+                image_bgr,
+                primary_face.bbox,
+                landmarks=primary_face.landmarks,
+            )
+            liveness_passed = bool(live_check.is_live)
+            liveness_score = float(live_check.score)
 
         # Strict Matching Rule:
-        # If DB vectors are legacy (all >= 0), require higher threshold to prevent stranger false positives
         is_legacy = any((v >= 0).all() for _, v in vectors)
         req_threshold = 0.72 if is_legacy else effective_threshold
 
-        # Check ambiguous twin / high similarity to another enrolled user
+        # Single 1:N search for both twin ambiguity and anti-impersonation check
         ambiguous_twin = False
         twin_candidate_id = None
         own_identifiers = {str(employee_id), str(profile.get("employee_id") or "")}
         if profile.get("email"):
             own_identifiers.add(str(profile.get("email")))
 
-        if primary_face is not None and self.storage is not None:
+        top_candidates = []
+        if self.storage is not None:
             try:
-                aligned = self.embedder.align_face(image_bgr, primary_face)
                 query_vec = self.embedder.extract_embedding(aligned)
                 top_candidates = self.storage.search_similar_faces(
                     query_vec,
@@ -687,18 +736,25 @@ class FaceService:
                             twin_candidate_id = cid
                         break
             except Exception:
-                pass
+                top_candidates = []
+
+        # Synthesize rec_res equivalent from single 1:N pass
+        best_1n = top_candidates[0] if top_candidates else None
+        rec_matched = bool(best_1n and float(best_1n.similarity) >= effective_threshold and liveness_passed)
+        rec_emp_id = best_1n.employee_id if rec_matched else None
+        rec_full_name = best_1n.full_name if rec_matched else None
+        rec_similarity = float(best_1n.similarity) if best_1n else 0.0
 
         # Anti-impersonation: If camera face was recognized as another enrolled person with clearly higher confidence
         twin_margin = float(getattr(settings, "TWIN_AMBIGUOUS_MARGIN", 0.05))
         if (
-            rec_res.matched
-            and rec_res.employee_id
-            and str(rec_res.employee_id) not in own_identifiers
+            rec_matched
+            and rec_emp_id
+            and str(rec_emp_id) not in own_identifiers
             and not occlusion.get("mouth_occluded")
-            and (float(rec_res.similarity) - float(best_sim) >= twin_margin or float(best_sim) < req_threshold)
+            and (rec_similarity - float(best_sim) >= twin_margin or float(best_sim) < req_threshold)
         ):
-            other_name = rec_res.full_name or rec_res.employee_id
+            other_name = rec_full_name or rec_emp_id
             return FaceVerifyResponse(
                 matched=False,
                 verified=False,
@@ -711,14 +767,14 @@ class FaceService:
                 liveness_score=liveness_score,
                 reason_code="IMPERSONATION_BLOCKED",
                 ambiguous_twin=False,
-                twin_candidate_id=str(rec_res.employee_id),
+                twin_candidate_id=str(rec_emp_id),
                 occlusion=occlusion,
                 reasons=[f"IMPERSONATION_BLOCKED: Phát hiện khuôn mặt của người khác ({other_name}). Hệ thống từ chối vào thi hộ."],
-                face_box=rec_res.face_box
+                face_box=primary_face.bbox
             )
 
         is_matched = (best_sim >= req_threshold) and liveness_passed and (not occlusion.get("eye_occluded"))
-        reasons = [r for r in rec_res.reasons if not r.startswith("LOW_SIMILARITY") and "ngưỡng" not in r]
+        reasons = []
 
         if occlusion.get("eye_occluded"):
             reason_code = "EYE_OCCLUDED"
@@ -815,8 +871,7 @@ class FaceService:
                     "severity": extra_pose.get("severity", "NONE")
                 })
 
-        # Fast Real-time Identification against registered database
-        # (Only executed when identify=True, throttled to max once per 1.2s to prevent CPU spikes)
+        # Real-time identification per request (no process-global cache to prevent cross-user identity bleed)
         identity = {
             "matched": False,
             "employee_id": None,
@@ -825,43 +880,30 @@ class FaceService:
         }
 
         if identify and len(self.storage.profiles) > 0:
-            now = time.time()
-            if (now - self._last_id_time >= 1.2) or not self._cached_identity.get("matched"):
-                self._last_id_time = now
-                try:
-                    aligned = self.embedder.align_face(image_bgr, face)
-                    query_vec = self.embedder.extract_embedding(aligned)
-                    candidates = self.storage.search_similar_faces(query_vec, top_k=1, threshold=settings.SIMILARITY_THRESHOLD)
-                    if candidates:
-                        best = candidates[0]
-                        is_match = best.similarity >= settings.SIMILARITY_THRESHOLD
-                        identity = {
-                            "matched": is_match,
-                            "employee_id": best.employee_id if is_match else None,
-                            "full_name": best.full_name if is_match else None,
-                            "similarity": best.similarity
-                        }
-                    else:
-                        identity = {
-                            "matched": False,
-                            "employee_id": None,
-                            "full_name": None,
-                            "similarity": 0.0
-                        }
-                    self._cached_identity = identity
-                except Exception as e:
-                    pass
-            else:
-                identity = self._cached_identity
+            try:
+                aligned = self.embedder.align_face(image_bgr, face)
+                query_vec = self.embedder.extract_embedding(aligned)
+                candidates = self.storage.search_similar_faces(query_vec, top_k=1, threshold=settings.SIMILARITY_THRESHOLD)
+                if candidates:
+                    best = candidates[0]
+                    is_match = best.similarity >= settings.SIMILARITY_THRESHOLD
+                    identity = {
+                        "matched": is_match,
+                        "employee_id": best.employee_id if is_match else None,
+                        "full_name": best.full_name if is_match else None,
+                        "similarity": best.similarity
+                    }
+            except Exception:
+                pass
 
         return {
             "face_detected": True,
             "num_faces": len(faces),
-            "bbox": face.bbox.dict() if hasattr(face.bbox, 'dict') else face.bbox.model_dump(),
-            "landmarks": face.landmarks.dict() if hasattr(face.landmarks, 'dict') else face.landmarks.model_dump() if face.landmarks else None,
+            "bbox": face.bbox.model_dump() if hasattr(face.bbox, 'model_dump') else face.bbox.dict(),
+            "landmarks": (face.landmarks.model_dump() if hasattr(face.landmarks, 'model_dump') else face.landmarks.dict()) if face.landmarks else None,
             "pose": combined_pose,
             "all_poses": all_poses,
-            "quality": face.quality.dict() if hasattr(face.quality, 'dict') else face.quality.model_dump(),
+            "quality": face.quality.model_dump() if hasattr(face.quality, 'model_dump') else face.quality.dict(),
             "liveness_score": liveness.score,
             "occlusion": occlusion,
             "identity": identity
@@ -878,13 +920,23 @@ class FaceService:
 
         faces.sort(key=lambda f: f.bbox.width * f.bbox.height, reverse=True)
         primary_face = faces[0]
+
+        liveness = LivenessChecker.check_liveness(image_bgr, primary_face.bbox, landmarks=primary_face.landmarks)
+        if str(getattr(settings, "LIVENESS_MODE", "OPENCV_MULTICUE")).upper() != "OFF" and not liveness.is_live:
+            return {
+                "success": False,
+                "error": "SPOOF_DETECTED",
+                "message": "Ảnh không vượt qua kiểm tra người thật (Liveness) để tạo vector neo phiên.",
+                "liveness_passed": False,
+                "liveness_score": float(liveness.score),
+            }
+
         aligned = self.embedder.align_face(image_bgr, primary_face)
         vec = self.embedder.extract_embedding(aligned)
         norm = float(np.linalg.norm(vec))
         if norm > 0:
             vec = vec / norm
 
-        liveness = LivenessChecker.check_liveness(image_bgr, primary_face.bbox, landmarks=primary_face.landmarks)
         return {
             "success": True,
             "embedding": [round(float(x), 6) for x in vec],
@@ -1213,14 +1265,14 @@ class FaceService:
         action_res = {
             "face_detected": True,
             "num_faces": filtered_num_faces,
-            "bbox": primary_face.bbox.dict() if hasattr(primary_face.bbox, "dict") else primary_face.bbox.model_dump(),
+            "bbox": primary_face.bbox.model_dump() if hasattr(primary_face.bbox, "model_dump") else primary_face.bbox.dict(),
             "landmarks": (
-                primary_face.landmarks.dict() if hasattr(primary_face.landmarks, "dict")
-                else primary_face.landmarks.model_dump() if primary_face.landmarks else None
+                (primary_face.landmarks.model_dump() if hasattr(primary_face.landmarks, "model_dump") else primary_face.landmarks.dict())
+                if primary_face.landmarks else None
             ),
             "pose": combined_pose,
             "all_poses": all_poses,
-            "quality": primary_face.quality.dict() if hasattr(primary_face.quality, "dict") else primary_face.quality.model_dump(),
+            "quality": primary_face.quality.model_dump() if hasattr(primary_face.quality, "model_dump") else primary_face.quality.dict(),
             "liveness_score": liveness.score,
             "liveness_passed": liveness.is_live,
             "occlusion": occlusion,

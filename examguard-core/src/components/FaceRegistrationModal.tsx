@@ -211,6 +211,8 @@ export function FaceRegistrationModal({
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const animationFrameRef = useRef<number | null>(null);
+  const cameraController = useRef<AbortController | null>(null);
+  const nextPoseAt = useRef(0);
   const holdCounterRef = useRef(0);
   const lastCaptureTimeRef = useRef(0);
   const objectUrlsRef = useRef<Set<string>>(new Set());
@@ -422,6 +424,8 @@ export function FaceRegistrationModal({
   }, [showMesh]);
 
   const stopCamera = useCallback(() => {
+    cameraController.current?.abort();
+    cameraController.current = null;
     if (warmupTimerRef.current) {
       clearTimeout(warmupTimerRef.current);
       warmupTimerRef.current = null;
@@ -790,10 +794,12 @@ export function FaceRegistrationModal({
     }
   };
 
-  const startProcessingLoop = () => {
+  const startProcessingLoop = (signal: AbortSignal) => {
     let isProcessing = false;
+    let retryMs = 1000;
 
     const loop = async () => {
+      if (signal.aborted) return;
       if (!videoRef.current || !canvasRef.current || !overlayCanvasRef.current) {
         animationFrameRef.current = requestAnimationFrame(loop);
         return;
@@ -811,22 +817,14 @@ export function FaceRegistrationModal({
           canvas.height = video.videoHeight;
         }
 
-        fpsRef.current.count++;
-        const now = performance.now();
-        if (now - fpsRef.current.lastTime >= 1000) {
-          setFps(fpsRef.current.count);
-          fpsRef.current.count = 0;
-          fpsRef.current.lastTime = now;
-        }
-
-        if (!isProcessing) {
+        if (!isProcessing && !document.hidden && Date.now() >= nextPoseAt.current) {
           isProcessing = true;
           const ctx = canvas.getContext('2d');
           if (ctx) {
             ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
             canvas.toBlob(
               async (blob) => {
-                if (!blob) {
+                if (!blob || signal.aborted || document.hidden) {
                   isProcessing = false;
                   return;
                 }
@@ -835,19 +833,50 @@ export function FaceRegistrationModal({
                   try {
                     const formData = new FormData();
                     formData.append('image', blob, 'frame.jpg');
-                    const res = await fetch('/api/face/detect-pose', {
-                      method: 'POST',
-                      body: formData,
+                    // Leave room for other API calls under the shared 300/min limit.
+                    nextPoseAt.current = Date.now() + 400;
+                    const res = await apiClient.post('/face/detect-pose', formData, {
+                      signal,
+                      headers: { 'Content-Type': 'multipart/form-data' },
+                      timeout: 8000,
                     });
-                    if (res.ok) {
-                      data = await res.json();
+                    if (signal.aborted) return;
+                    retryMs = 1000;
+                    if (res.data) {
+                      data = res.data;
                     }
-                  } catch {
-                    // Fallback handled cleanly below
+                  } catch (err: any) {
+                    if (signal.aborted) return;
+                    const limited = err.response?.status === 429;
+                    const seconds = Number(err.response?.headers?.['retry-after']);
+                    const delay = limited
+                      ? (Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 60000)
+                      : retryMs;
+                    retryMs = Math.min(30000, retryMs * 2);
+                    nextPoseAt.current = Date.now() + Math.max(1000, delay);
+                    holdCounterRef.current = 0;
+                    setFps(0);
+                    overlay.getContext('2d')?.clearRect(0, 0, overlay.width, overlay.height);
+                    setFaceInFrame(false);
+                    const notice = limited
+                      ? 'Đạt giới hạn quét. Hệ thống sẽ tự thử lại.'
+                      : 'Kết nối bị gián đoạn. Đang thử lại…';
+                    setCurrentDetectedPose('Tạm dừng quét');
+                    setLiveMetrics({ ...INITIAL_LIVE_METRICS, blockerText: notice });
+                    setTelemetry(prev => ({ ...prev, isTargetMet: false, progress: 0, guidanceText: notice }));
+                    return;
                   }
 
                   if (!data || !data.face_detected) {
                     data = generateClientBiometricHUD(video.videoWidth, video.videoHeight);
+                  }
+
+                  fpsRef.current.count++;
+                  const now = performance.now();
+                  if (now - fpsRef.current.lastTime >= 1000) {
+                    setFps(fpsRef.current.count);
+                    fpsRef.current.count = 0;
+                    fpsRef.current.lastTime = now;
                   }
 
                   drawFaceIDHUD(data, overlay);
@@ -876,6 +905,10 @@ export function FaceRegistrationModal({
   };
 
   const startCamera = async () => {
+    stopCamera();
+    const controller = new AbortController();
+    cameraController.current = controller;
+    const { signal } = controller;
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error('Trình duyệt không hỗ trợ truy cập Camera.');
@@ -892,9 +925,14 @@ export function FaceRegistrationModal({
           },
         });
       } catch {
+        if (signal.aborted) return;
         stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
         });
+      }
+      if (signal.aborted) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
       }
       streamRef.current = stream;
       if (videoRef.current) {
@@ -915,7 +953,7 @@ export function FaceRegistrationModal({
         const totalMs = warmupSec * 1000;
         if (warmupSec > 1) {
           setTimeout(() => {
-            setInitialWarmupSeconds((v) => Math.max(1, v - 1));
+            if (!signal.aborted) setInitialWarmupSeconds((v) => Math.max(1, v - 1));
           }, Math.round(totalMs / 2));
         }
         warmupTimerRef.current = setTimeout(() => {
@@ -924,8 +962,9 @@ export function FaceRegistrationModal({
         }, totalMs);
       }
 
-      startProcessingLoop();
+      startProcessingLoop(signal);
     } catch (err: any) {
+      if (signal.aborted) return;
       console.error('Camera error:', err);
       setErrorMsg('Không thể mở Camera: ' + err.message + '. Bạn có thể dùng tab "Tải Ảnh Lên".');
       setIsCameraActive(false);

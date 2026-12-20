@@ -202,7 +202,7 @@ export default function Permissions() {
         fetchRoles();
       }
     } catch (error) {
-      toast.error("Vai trò đã tồn tại hoặc lỗi server");
+      toast.error("Vai trò đã tồn tại hoặc thao tác chưa thể hoàn tất.");
     } finally {
       setAddingRole(false);
     }

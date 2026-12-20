@@ -16,6 +16,20 @@ const {
   getRecentDeliveries,
   getWebhookConfig
 } = require('../services/masterWebhook.service');
+const { maskStreamUrl } = require('../configs/envValidator');
+
+function sanitizeIntegrationRoom(room) {
+  if (!room) return room;
+  const copy = { ...room };
+  if (copy.rtspCameraUrl) copy.rtspCameraUrl = maskStreamUrl(copy.rtspCameraUrl);
+  if (Array.isArray(copy.cameras)) {
+    copy.cameras = copy.cameras.map((cam) => ({
+      ...cam,
+      streamUrl: cam.streamUrl ? maskStreamUrl(cam.streamUrl) : cam.streamUrl
+    }));
+  }
+  return copy;
+}
 
 // =========================================================================
 // HELPERS
@@ -376,7 +390,7 @@ exports.getAcademicCatalog = async (req, res) => {
           classes,
           courses,
           campuses,
-          rooms,
+          rooms: rooms.map(sanitizeIntegrationRoom),
           summary: {
             studentsTotal: studentsCount,
             teachersTotal: teachersCount,
@@ -459,10 +473,12 @@ exports.getAcademicCatalog = async (req, res) => {
         Campus.countDocuments(updatedFilter)
       ]);
     } else if (entity === 'rooms') {
-      [items, total] = await Promise.all([
+      const [rawRooms, roomTotal] = await Promise.all([
         ExamRoom.find(updatedFilter).skip(skip).limit(limit).lean(),
         ExamRoom.countDocuments(updatedFilter)
       ]);
+      items = rawRooms.map(sanitizeIntegrationRoom);
+      total = roomTotal;
     } else {
       return res.status(400).json({
         success: false,

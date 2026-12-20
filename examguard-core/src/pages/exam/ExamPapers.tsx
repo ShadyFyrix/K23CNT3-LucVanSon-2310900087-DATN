@@ -1174,19 +1174,7 @@ export default function ExamPapers() {
                 className="flex items-center space-x-1.5 px-4 py-2 eg-glass-pill text-xs rounded-lg cursor-pointer"
               >
                 <Edit3 className="w-3.5 h-3.5 text-[var(--color-accent)]" aria-hidden="true" />
-                <span>Soạn đề trực quan</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setBuilderMode('DUAL_VIEW');
-                  setIsQuizModeForBuilder(false);
-                  handleOpenCreateModal();
-                }}
-                className="flex items-center space-x-1.5 px-4 py-2 eg-glass-pill-subtle rounded-lg text-xs cursor-pointer"
-              >
-                <SplitSquareVertical className="w-3.5 h-3.5 text-[var(--color-accent)]" aria-hidden="true" />
-                <span>Chế Độ Kép PDF</span>
+                <span>Soạn đề thi</span>
               </button>
             </>
           }
@@ -1559,7 +1547,33 @@ export default function ExamPapers() {
               <div className="flex items-center space-x-2">
                 <button
                   type="button"
-                  onClick={() => setBuilderMode('EDUTECH')}
+                  onClick={() => {
+                    const mappedBuilderQuestions: BuilderQuestion[] = configuredQuestions.map((q, idx) => ({
+                      stt: q.stt || idx + 1,
+                      type: (q.type === 'ESSAY' ? 'ESSAY' : 'MULTIPLE_CHOICE') as BuilderQuestion['type'],
+                      score: Number(q.score) || 0.25,
+                      prompt: q.prompt || q.content || '',
+                      options: q.type === 'ESSAY' ? [] : (q.options && q.options.length > 0 ? q.options : ['A', 'B', 'C', 'D']),
+                      selectionMode: q.selectionMode || 'SINGLE',
+                      correctAnswers: Array.isArray(q.correctAnswers) ? q.correctAnswers : [0],
+                      imageUrl: q.image || '',
+                      minWords: q.minWords || 0,
+                      explanation: q.explanation || '',
+                      gradingGuide: q.gradingGuide || '',
+                    }));
+                    setEditingEduTechData({
+                      id: editingPaperId || undefined,
+                      title: newTitle || '',
+                      code: newCode || `DE-EXAM-${Date.now().toString().slice(-4)}`,
+                      duration: Number(newDuration) || 60,
+                      courseId: selectedCourseId || (courses[0]?._id || ''),
+                      questions: mappedBuilderQuestions,
+                      isQuizArena: false,
+                      containsEmbeddedAnswers,
+                      hideOriginalFile,
+                    });
+                    setBuilderMode('EDUTECH');
+                  }}
                   className="flex items-center space-x-1.5 px-3 py-1.5 eg-glass-pill-subtle rounded-xl text-xs font-bold transition cursor-pointer"
                   title="Chuyển sang trình soạn đề đa khối"
                 >
@@ -1684,14 +1698,30 @@ export default function ExamPapers() {
                       <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-5 sm:p-7 text-[var(--color-ink)] shadow-sm space-y-6 max-w-4xl mx-auto">
                         {/* Header đề thi học thuật */}
                         <div className="grid grid-cols-2 gap-4 pb-4 border-b-2 border-[var(--color-rule)]">
-                          <div className="text-center font-serif space-y-0.5">
-                            <p className="text-[11px] uppercase tracking-wider text-[var(--color-ink-2)]">TRƯỜNG ĐẠI HỌC CÔNG NGHỆ</p>
-                            <p className="text-xs font-bold uppercase text-[var(--color-ink)]">KHOA CÔNG NGHỆ THÔNG TIN</p>
+                          <div className="text-center font-sans space-y-0.5">
+                            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-ink-2)]">
+                              {(() => {
+                                try {
+                                  const raw = window.localStorage.getItem('examguard_system_settings');
+                                  const parsed = raw ? JSON.parse(raw) : null;
+                                  return parsed?.orgName || 'TRƯỜNG ĐẠI HỌC NGUYỄN TRÃI';
+                                } catch {
+                                  return 'TRƯỜNG ĐẠI HỌC NGUYỄN TRÃI';
+                                }
+                              })()}
+                            </p>
+                            <p className="text-xs font-bold uppercase text-[var(--color-ink)]">
+                              TRUNG TÂM KHẢO THÍ &amp; ĐẢM BẢO CHẤT LƯỢNG
+                            </p>
                             <div className="w-16 h-0.5 bg-[var(--color-rule)] mx-auto mt-1"></div>
                           </div>
-                          <div className="text-center font-serif space-y-0.5">
-                            <p className="text-xs font-bold uppercase text-cyan-700 dark:text-cyan-400">ĐỀ THI KẾT THÚC HỌC PHẦN</p>
-                            <p className="text-[11px] text-[var(--color-ink)]">Năm học 2025 - 2026</p>
+                          <div className="text-center font-sans space-y-0.5">
+                            <p className="text-xs font-bold uppercase text-cyan-700 dark:text-cyan-400">
+                              {newTitle?.trim() || 'ĐỀ THI KẾT THÚC HỌC PHẦN'}
+                            </p>
+                            <p className="text-[11px] text-[var(--color-ink)]">
+                              Năm học {new Date().getMonth() >= 7 ? `${new Date().getFullYear()} - ${new Date().getFullYear() + 1}` : `${new Date().getFullYear() - 1} - ${new Date().getFullYear()}`}
+                            </p>
                             <p className="text-[11px] text-[var(--color-ink-2)] italic">
                               (Đề thi gồm {configuredQuestions.length} câu • {newTotalScore} điểm)
                             </p>

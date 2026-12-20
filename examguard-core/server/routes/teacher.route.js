@@ -4,67 +4,31 @@ const router = express.Router();
 const teacherController = require('../controllers/teacher.controller');
 const authMiddleware = require('../middlewares/authMiddleware');
 const { checkPermission } = require('../middlewares/permission.middleware');
-
+const { requireStaffOrAdmin } = require('../middlewares/examAuth.middleware');
+const { PERMISSIONS } = require('../constants/permissions');
 
 /**
  * [PUBLIC] Giảng viên hiển thị trên Landing Page
  */
 router.get('/landing', teacherController.getLandingTeachers);
 
+// Các route bên dưới đều yêu cầu đăng nhập
+router.use(authMiddleware);
 
-/**
- * [PROTECTED] Lấy thông tin teacher của user đang đăng nhập (dựa trên userId)
- */
-router.get(
-  '/me',
-  authMiddleware,
-  teacherController.getMyTeacherProfile
-);
+router.get('/me', teacherController.getMyTeacherProfile);
 
-
-/**
- * [PROTECTED - Admin] Cập nhật cấu hình Landing Page cho giảng viên
- */
 router.put(
   '/landing/config',
-  authMiddleware,
-  checkPermission('all'),
+  checkPermission(PERMISSIONS.SUPER_ADMIN),
   teacherController.updateLandingConfig
 );
 
-
-router.post('/bulk-create-accounts', authMiddleware, teacherController.bulkCreateAccounts);
-
-/**
- * Create teacher
- */
-router.post('/', teacherController.createTeacher);
-
-
-/**
- * Get teachers
- */
-router.get('/', teacherController.getTeachers);
-
-
-/**
- * Get teacher by id
- */
-router.get('/:id', teacherController.getTeacherById);
-
-
-/**
- * Update teacher
- */
-router.put('/:id', teacherController.updateTeacher);
-router.patch('/:id', teacherController.updateTeacher);
-
-
-
-/**
- * Delete teacher
- */
-router.delete('/:id', teacherController.deleteTeacher);
-
+router.post('/bulk-create-accounts', checkPermission(PERMISSIONS.TEACHERS.MANAGE), teacherController.bulkCreateAccounts);
+router.post('/', checkPermission(PERMISSIONS.TEACHERS.MANAGE), teacherController.createTeacher);
+router.get('/', requireStaffOrAdmin, teacherController.getTeachers);
+router.get('/:id', requireStaffOrAdmin, teacherController.getTeacherById);
+router.put('/:id', checkPermission(PERMISSIONS.TEACHERS.MANAGE), teacherController.updateTeacher);
+router.patch('/:id', checkPermission(PERMISSIONS.TEACHERS.MANAGE), teacherController.updateTeacher);
+router.delete('/:id', checkPermission(PERMISSIONS.TEACHERS.MANAGE), teacherController.deleteTeacher);
 
 module.exports = router;

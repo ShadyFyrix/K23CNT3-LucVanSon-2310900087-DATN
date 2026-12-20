@@ -70,10 +70,31 @@ function verifyIntegrationAuth(req, res, next) {
       });
     }
 
-    const canonical = `${tsHeader}.${req.method.toUpperCase()}.${req.originalUrl}`;
-    const expectedSig = crypto.createHmac('sha256', secret).update(canonical).digest('hex');
+    const method = req.method.toUpperCase();
+    const hasMutatingMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+    const rawBody = typeof req.rawBody === 'string'
+      ? req.rawBody
+      : (hasMutatingMethod && req.body && Object.keys(req.body).length > 0 ? JSON.stringify(req.body) : '');
 
-    if (!timingSafeEqualStr(sigHeader.toLowerCase(), expectedSig.toLowerCase())) {
+    let signatureMatched = false;
+    if (hasMutatingMethod) {
+      const bodyHash = crypto.createHash('sha256').update(rawBody).digest('hex');
+      const canonicalWithBody = `${tsHeader}.${method}.${req.originalUrl}.${bodyHash}`;
+      const expectedWithBody = crypto.createHmac('sha256', secret).update(canonicalWithBody).digest('hex');
+      signatureMatched = timingSafeEqualStr(sigHeader.toLowerCase(), expectedWithBody.toLowerCase());
+
+      if (!signatureMatched && process.env.NODE_ENV !== 'production' && !rawBody) {
+        const legacyCanonical = `${tsHeader}.${method}.${req.originalUrl}`;
+        const legacyExpected = crypto.createHmac('sha256', secret).update(legacyCanonical).digest('hex');
+        signatureMatched = timingSafeEqualStr(sigHeader.toLowerCase(), legacyExpected.toLowerCase());
+      }
+    } else {
+      const canonical = `${tsHeader}.${method}.${req.originalUrl}`;
+      const expectedSig = crypto.createHmac('sha256', secret).update(canonical).digest('hex');
+      signatureMatched = timingSafeEqualStr(sigHeader.toLowerCase(), expectedSig.toLowerCase());
+    }
+
+    if (!signatureMatched) {
       return res.status(401).json({
         success: false,
         code: 'INVALID_HMAC_SIGNATURE',

@@ -87,6 +87,16 @@ const formatDateTime = (val?: string | Date | null): string => {
   }
 };
 
+// Chống CSV / Excel Formula Injection (=, +, -, @, Tab, CR ở đầu ô)
+const FORMULA_INJECTION_REGEX = /^[=+\-@\t\r]/;
+const sanitizeSpreadsheetCell = (val: any): any => {
+  if (typeof val !== 'string') return val;
+  if (FORMULA_INJECTION_REGEX.test(val)) {
+    return `'${val}`;
+  }
+  return val;
+};
+
 // Chuẩn hóa dữ liệu dòng cho cả Excel và CSV
 export const prepareStudentRows = (students: StudentExportItem[]) => {
   return students.map((s, idx) => {
@@ -186,7 +196,7 @@ const HEADERS = [
 export const exportStudentsToExcel = (students: StudentExportItem[], filename = 'Danh_Sach_Sinh_Vien_ExamGuard') => {
   const rows = prepareStudentRows(students);
 
-  // Tạo mảng dữ liệu với hàng đầu là Tiêu đề
+  // Tạo mảng dữ liệu với hàng đầu là Tiêu đề (đã chống Formula Injection)
   const data = [
     HEADERS,
     ...rows.map(r => [
@@ -219,7 +229,7 @@ export const exportStudentsToExcel = (students: StudentExportItem[], filename = 
       r.referrer,
       r.note,
       r.createdAt
-    ])
+    ].map(sanitizeSpreadsheetCell))
   ];
 
   const ws = XLSX.utils.aoa_to_sheet(data);
@@ -302,15 +312,16 @@ export const exportStudentsToCSV = (students: StudentExportItem[], filename = 'D
 
   const escapeCSV = (val: any) => {
     if (val === null || val === undefined) return '""';
-    const str = String(val).replace(/"/g, '""');
+    const neutralized = sanitizeSpreadsheetCell(String(val));
+    const str = String(neutralized).replace(/"/g, '""');
     return `"${str}"`;
   };
 
-  // Với số điện thoại trong CSV, thêm tiền tố ="09xxx" để Excel hiểu là dạng Text và giữ nguyên số 0 đầu
+  // Với số điện thoại trong CSV, dùng tiền tố dấu nháy đơn trong chuỗi chuẩn để giữ số 0 mà không dùng công thức =
   const escapePhoneCSV = (val: any) => {
     if (!val) return '""';
-    const str = String(val).trim();
-    return `="""${str}"""`;
+    const digitsSafe = String(val).trim().replace(/^=+/, '').replace(/"/g, '""');
+    return `"'${digitsSafe}"`;
   };
 
   const csvRows = rows.map(r => [

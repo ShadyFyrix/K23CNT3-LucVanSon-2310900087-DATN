@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   RefreshCw,
   Building2,
@@ -7,11 +7,9 @@ import {
   Eye,
   FileCheck2,
   ScanFace,
-  CheckCircle2,
   Activity,
   BookOpen,
   ChevronRight,
-  ShieldAlert,
   Sliders,
   CalendarRange,
   Search
@@ -28,7 +26,6 @@ import {
 } from 'recharts';
 import { apiClient } from '../api/apiClient';
 import { useAuth } from '../context/AuthContext';
-import { toast } from 'react-hot-toast';
 import { Link } from 'react-router-dom';
 import StudentDashboard from './dashboard/StudentDashboard';
 import LecturerDashboard from './dashboard/LecturerDashboard';
@@ -68,24 +65,45 @@ export default function Dashboard() {
   const [statsData, setStatsData] = useState<any>(null);
   const [sessionSearch, setSessionSearch] = useState('');
 
-  const fetchDashboardStats = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await apiClient.get('/dashboard/stats');
-      if (res.data.success) {
-        setStatsData(res.data.data);
-      }
-    } catch (error) {
-      console.error('Error fetching dashboard stats:', error);
-      toast.error('Không thể tải dữ liệu tổng quan');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const isStudent = hasRole('student') && !hasRole('admin');
+  const isTeacher = hasRole('teacher') && !hasRole('admin');
+
+  const showSchool = adminViewOverride === 'ADMIN' ||
+    (adminViewOverride === 'AUTO' && !isStudent && !isTeacher);
+  const [days, setDays] = useState('all');
+  const [refresh, setRefresh] = useState(0);
+  const [syncFailed, setSyncFailed] = useState(false);
 
   useEffect(() => {
-    fetchDashboardStats();
-  }, [fetchDashboardStats]);
+    if (!showSchool) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let pending = false;
+    const load = async () => {
+      if (pending || signal.aborted) return;
+      pending = true;
+      setLoading(true);
+      try {
+        const res = await apiClient.get('/dashboard/stats', { params: { days }, signal });
+        if (!res.data.success) throw new Error('Dashboard unavailable');
+        if (!signal.aborted) {
+          setStatsData(res.data.data);
+          setSyncFailed(false);
+        }
+      } catch {
+        if (!signal.aborted) setSyncFailed(true);
+      } finally {
+        pending = false;
+        if (!signal.aborted) setLoading(false);
+      }
+    };
+    load();
+    const timer = window.setInterval(load, 30000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [days, refresh, showSchool]);
 
   const summary = statsData?.summary || {};
   const recentSessions = statsData?.recentSessions || [];
@@ -108,10 +126,7 @@ export default function Dashboard() {
     );
   });
 
-  const activeSession = recentSessions.find((s: any) => s.status === 'IN_PROGRESS') || recentSessions[0];
-
-  const isStudent = hasRole('student') && !hasRole('admin');
-  const isTeacher = hasRole('teacher') && !hasRole('admin');
+  const activeSession = statsData?.featuredSession;
 
   if (isStudent && adminViewOverride === 'AUTO') {
     return <StudentDashboard />;
@@ -168,11 +183,6 @@ export default function Dashboard() {
       ? summary.avgTrustScore
       : '—';
 
-  const kycPercent =
-    summary.totalStudents > 0
-      ? `${Math.round(((summary.kycStudents || 0) / summary.totalStudents) * 100)}%`
-      : '—';
-
   return (
     <div className="space-y-5 w-full pb-12 font-sans">
       {/* ─── 1. MONOGRAPH HEADER BAR ─── */}
@@ -202,7 +212,8 @@ export default function Dashboard() {
 
           <button
             type="button"
-            onClick={fetchDashboardStats}
+            onClick={() => setRefresh(n => n + 1)}
+            disabled={loading}
             aria-label="Làm mới dữ liệu"
             title="Làm mới dữ liệu"
             className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:border-[var(--color-electric)] transition-colors cursor-pointer"
@@ -228,6 +239,31 @@ export default function Dashboard() {
         </div>
       </header>
 
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--color-muted)]">
+        <label className="flex items-center gap-2">
+          <CalendarRange className="w-4 h-4" />
+          Ngày bắt đầu ca thi (GMT+7)
+          <select value={days} className="rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper-2)] px-3 py-2 font-semibold text-[var(--color-ink)]"
+            onChange={e => {
+              setStatsData(null);
+              setSyncFailed(false);
+              setSessionSearch('');
+              setDays(e.target.value);
+            }}>
+            <option value="all">Tất cả thời gian</option>
+            <option value="1">Hôm nay</option>
+            <option value="7">7 ngày qua</option>
+            <option value="30">30 ngày qua</option>
+          </select>
+        </label>
+        <span role="status">
+          {syncFailed && <span className="text-[var(--color-electric)]">Không thể cập nhật · </span>}
+          {statsData?.syncedAt && <>Đồng bộ lúc {new Date(statsData.syncedAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} · </>}
+          {loading ? 'Đang cập nhật…' : 'Tự cập nhật mỗi 30 giây'}
+        </span>
+      </div>
+
+      {statsData && <>
       {/* ─── 2. TOP-RULED 4-COL KPI FOLIO ─── */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="eg-cyber-card eg-folio-accent p-4">
@@ -261,13 +297,13 @@ export default function Dashboard() {
             <span className="text-xs font-mono text-[var(--color-muted)]">/100</span>
           </div>
           <div className="mt-2 text-[11px] font-medium text-[var(--color-muted)]">
-            Trung bình toàn trường
+            Theo lượt dự thi
           </div>
         </div>
 
         <div className="eg-cyber-card eg-folio-accent p-4">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
-            <span>Xác thực khuôn mặt</span>
+            <span>Sinh viên đã đăng ký khuôn mặt</span>
             <ScanFace className="w-4 h-4 text-[var(--color-electric)]" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
@@ -276,23 +312,23 @@ export default function Dashboard() {
             </span>
           </div>
           <div className="mt-2 text-[11px] font-medium text-[var(--color-muted)]">
-            Sinh viên đã đăng ký KYC
+            Toàn trường hiện tại · Không theo bộ lọc
           </div>
         </div>
 
         <div className="eg-cyber-card eg-folio-emerald p-4">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted)]">
-            <span>Chấm thi hoàn tất</span>
+            <span>Đã duyệt điểm</span>
             <FileCheck2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-              {summary.completedSessions ?? 0}
+              {summary.approvedSessions ?? 0}
             </span>
-            <span className="text-xs font-medium text-[var(--color-muted)]">ca hoàn tất</span>
+            <span className="text-xs font-medium text-[var(--color-muted)]">ca thi</span>
           </div>
           <div className="mt-2 text-[11px] font-medium text-[var(--color-muted)]">
-            Rọc phách ẩn danh
+            Đã duyệt hoặc công bố
           </div>
         </div>
       </div>
@@ -327,21 +363,21 @@ export default function Dashboard() {
               <div className="flex flex-wrap items-center gap-4 shrink-0">
                 <div className="flex items-center gap-4 px-3.5 py-2 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs">
                   <div>
-                    <span className="block text-[11px] uppercase text-[var(--color-muted)] font-semibold">Quy mô</span>
+                    <span className="block text-[11px] uppercase text-[var(--color-muted)] font-semibold">Thí sinh</span>
                     <span className="font-mono font-bold tabular-nums text-[var(--color-ink)]">
-                      {activeSession.room?.capacity ? `${activeSession.room.capacity} máy` : '—'}
+                      {activeSession.candidates}
                     </span>
                   </div>
                   <div className="h-6 w-px bg-[var(--color-rule)]" />
                   <div>
-                    <span className="block text-[11px] uppercase text-[var(--color-muted)] font-semibold">Xác thực</span>
-                    <span className="font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{kycPercent}</span>
+                    <span className="block text-[11px] uppercase text-[var(--color-muted)] font-semibold">Đã check-in</span>
+                    <span className="font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{activeSession.checkedIn}/{activeSession.candidates}</span>
                   </div>
                   <div className="h-6 w-px bg-[var(--color-rule)]" />
                   <div>
-                    <span className="block text-[11px] uppercase text-[var(--color-muted)] font-semibold">Vi phạm</span>
+                    <span className="block text-[11px] uppercase text-[var(--color-muted)] font-semibold">Cảnh báo</span>
                     <span className="font-mono font-bold tabular-nums text-[var(--color-electric)]">
-                      {summary.activeViolations ?? 0} ca
+                      {activeSession.violations} lượt
                     </span>
                   </div>
                 </div>
@@ -360,10 +396,10 @@ export default function Dashboard() {
             <div className="eg-hero-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-[var(--color-ink)]">
-                  Chưa có ca thi
+                  Chưa có ca thi bắt đầu trong khoảng đã chọn
                 </h2>
                 <p className="text-xs text-[var(--color-muted)] mt-0.5">
-                  Tạo ca thi và gán phòng máy để bắt đầu giám sát.
+                  Các ca đã hủy không hiển thị tại đây.
                 </p>
               </div>
               <Link
@@ -442,7 +478,8 @@ export default function Dashboard() {
                         </td>
                         <td className="px-4 py-3">
                           <span className="block font-mono tabular-nums font-medium text-[var(--color-ink)]">
-                            {new Date(session.startTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} – {new Date(session.endTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                            <span className="block text-[11px] text-[var(--color-muted)]">{new Date(session.startTime).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</span>
+                            {new Date(session.startTime).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })} – {new Date(session.endTime).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })}
                           </span>
                           <span className="text-[11px] text-[var(--color-muted)] font-mono tabular-nums">{session.durationMinutes} phút</span>
                         </td>
@@ -458,7 +495,7 @@ export default function Dashboard() {
                             </span>
                           ) : (
                             <span className="eg-state-cell eg-state-cell--accent">
-                              Sắp tới
+                              {session.status === 'CHECKING_IN' ? 'Đang check-in' : 'Chưa bắt đầu'}
                             </span>
                           )}
                         </td>
@@ -482,7 +519,7 @@ export default function Dashboard() {
                   ) : (
                     <tr>
                       <td colSpan={5} className="px-5 py-10 text-center text-[var(--color-muted)]">
-                        Chưa có ca thi phù hợp. Mở “Lịch &amp; Ca thi” để tạo mới.
+                        Không có ca thi phù hợp.
                       </td>
                     </tr>
                   )}
@@ -538,10 +575,10 @@ export default function Dashboard() {
             <div>
               <h2 className="text-sm font-bold text-[var(--color-ink)] flex items-center gap-2">
                 <BarChart3 className="w-4 h-4 text-[var(--color-electric)]" />
-                Cảnh báo AI
+                Cảnh báo toàn trường
               </h2>
               <p className="text-[11px] text-[var(--color-muted)] mt-0.5">
-                Phân bổ theo loại vi phạm
+                {summary.activeViolations} lượt chưa bác bỏ · Theo ca trong khoảng đã chọn
               </p>
             </div>
 
@@ -575,38 +612,15 @@ export default function Dashboard() {
               <div className="h-52 rounded-lg border border-dashed border-[var(--color-rule-strong)] bg-[var(--color-paper)] flex flex-col items-center justify-center text-center px-4">
                 <ShieldCheck className="w-8 h-8 text-emerald-700 dark:text-emerald-400 mb-2" />
                 <p className="text-xs font-medium text-[var(--color-ink-2)]">
-                  Chưa ghi nhận cảnh báo AI nào trong hệ thống.
+                  Không có cảnh báo trong khoảng đã chọn.
                 </p>
               </div>
             )}
 
-            <div className="bg-[var(--color-paper)] rounded-lg p-3.5 border border-[var(--color-rule)] space-y-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--color-ink)]">
-                <ShieldAlert className="w-3.5 h-3.5 text-[var(--color-electric)]" />
-                <span>Quy tắc bảo mật</span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5 text-[11px] text-[var(--color-ink-2)]">
-                <div className="flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                  <span>Rọc phách điện tử</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                  <span>Khóa quyền ngoài giờ</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                  <span>Giám thị ghé: 0đ phạt</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                  <span>Nhật ký bất biến</span>
-                </div>
-              </div>
-            </div>
           </div>
         </div>
       </div>
+      </>}
     </div>
   );
 }

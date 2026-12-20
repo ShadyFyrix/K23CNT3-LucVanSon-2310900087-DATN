@@ -116,7 +116,7 @@ export default function GradingReview() {
   const fetchWorkspace = async () => {
     try {
       setLoading(true);
-      const targetId = sessionId || 'fallback_session';
+      const targetId = sessionId || 'latest';
       const res = await apiClient.get(`/api/grading/review/${targetId}`);
       if (res.data && res.data.success) {
         setData(res.data.data);
@@ -170,11 +170,19 @@ export default function GradingReview() {
   const handleConfirmAdjust = async () => {
     if (!data || !selectedAlert) return;
     try {
+      const rawAns = String(selectedAlert.mostChosenAnswer ?? '').trim().toUpperCase();
+      let parsedOptionIdx = Number.isInteger(Number(rawAns)) && rawAns !== ''
+        ? Number(rawAns)
+        : rawAns.charCodeAt(0) - 65;
+      if (!Number.isInteger(parsedOptionIdx) || parsedOptionIdx < 0 || parsedOptionIdx > 25) {
+        parsedOptionIdx = 0;
+      }
+
       const payload = {
         sessionId: data.session.id,
         questionId: selectedAlert.questionId,
         action: adjustAction,
-        acceptedAnswers: [selectedAlert.mostChosenAnswer.charCodeAt(0) - 65], // Convert A -> 0, B -> 1
+        acceptedAnswers: [parsedOptionIdx],
         reason: adjustReason || 'Giảng viên công nhận thêm phương án sau khi rà soát phổ điểm'
       };
 
@@ -182,6 +190,7 @@ export default function GradingReview() {
       if (res.data && res.data.success) {
         toast.success(res.data.message);
         setSelectedAlert(null);
+        setAdjustReason('');
         // Tự động kích hoạt recalculate ngay
         handleRecalculate();
       }
@@ -399,8 +408,12 @@ export default function GradingReview() {
               <span className="font-semibold text-[11px] uppercase tracking-wider">Độ tin cậy</span>
               <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
             </div>
-            <div className="text-3xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">100%</div>
-            <p className="text-[11px] text-[var(--color-muted)] mt-1 font-mono">Xác thực khuôn mặt</p>
+            <div className="text-3xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+              {students.length > 0
+                ? `${Math.round(students.reduce((sum, s) => sum + (Number(s.trustScore) || 0), 0) / students.length)}%`
+                : '—'}
+            </div>
+            <p className="text-[11px] text-[var(--color-muted)] mt-1 font-mono">Điểm uy tín TB ca thi</p>
           </div>
         </div>
 
@@ -446,6 +459,7 @@ export default function GradingReview() {
                       onClick={() => {
                         setSelectedAlert(alert);
                         setAdjustAction('ADD_VALID_ANSWER');
+                        setAdjustReason('');
                       }}
                       className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-xl shadow-sm transition shrink-0 cursor-pointer"
                     >

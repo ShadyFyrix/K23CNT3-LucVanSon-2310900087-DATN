@@ -20,10 +20,22 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from app import app as flask_app
+from surveillance.config import SurveillanceConfig
+from surveillance.auth_helper import compute_flask_hmac
 from surveillance.behavior_analyzer import RoomBehaviorAnalyzer
+from surveillance.cctv_worker import validate_stream_url
 from surveillance.multi_person_tracker import MultiPersonTracker
 from surveillance.routes import cctv_manager, posture_classifier
 from surveillance.yolo_onnx_engine import get_onnx_engine
+
+
+def _auth_headers(method: str, path: str) -> dict:
+    ts = str(int(time.time()))
+    sig = compute_flask_hmac(SurveillanceConfig.INTERNAL_AI_SECRET, method, path, ts)
+    return {
+        "x-internal-timestamp": ts,
+        "x-internal-signature": sig,
+    }
 
 
 def _make_keypoints(base_x: float, base_y: float, scale: float = 1.0, mode: str = "NORMAL"):
@@ -180,80 +192,145 @@ class TestSurveillanceOnnx(unittest.TestCase):
 
     def test_04_multi_camera_concurrent_and_flask_endpoints(self):
         client = flask_app.test_client()
+        prev_allow_local = SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES
+        SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES = True
 
-        # 1. Test connection endpoint
-        r_test = client.post("/api/surveillance/cctv/test-connection", json={"streamUrl": self.video_path})
-        self.assertEqual(r_test.status_code, 200)
-        d_test = r_test.get_json()
-        self.assertTrue(d_test["success"])
-        self.assertEqual(d_test["resolution"], "640x360")
-        self.assertTrue(d_test["preview_base64"].startswith("data:image/jpeg;base64,"))
+        try:
+            # 1. Test connection endpoint
+            r_test = client.post(
+                "/api/surveillance/cctv/test-connection",
+                json={"streamUrl": self.video_path},
+                headers=_auth_headers("POST", "/api/surveillance/cctv/test-connection"),
+            )
+            self.assertEqual(r_test.status_code, 200)
+            d_test = r_test.get_json()
+            self.assertTrue(d_test["success"])
+            self.assertEqual(d_test["resolution"], "640x360")
+            self.assertTrue(d_test["preview_base64"].startswith("data:image/jpeg;base64,"))
 
-        # 2. Register 2 concurrent cameras on the same room P302
-        r1 = client.post(
-            "/api/surveillance/cctv/register",
-            json={"roomId": "P302", "cameraId": "P302_CAM1", "cameraName": "Goc Truoc", "streamUrl": self.video_path, "targetFps": 4.0},
-        )
-        r2 = client.post(
-            "/api/surveillance/cctv/register",
-            json={"roomId": "P302", "cameraId": "P302_CAM2", "cameraName": "Goc Sau", "streamUrl": self.video_path, "targetFps": 4.0},
-        )
-        self.assertEqual(r1.status_code, 200)
-        self.assertEqual(r2.status_code, 200)
+            # 2. Register 2 concurrent cameras on the same room P302
+            r1 = client.post(
+                "/api/surveillance/cctv/register",
+                json={"roomId": "P302", "cameraId": "P302_CAM1", "cameraName": "Goc Truoc", "streamUrl": self.video_path, "targetFps": 4.0},
+                headers=_auth_headers("POST", "/api/surveillance/cctv/register"),
+            )
+            r2 = client.post(
+                "/api/surveillance/cctv/register",
+                json={"roomId": "P302", "cameraId": "P302_CAM2", "cameraName": "Goc Sau", "streamUrl": self.video_path, "targetFps": 4.0},
+                headers=_auth_headers("POST", "/api/surveillance/cctv/register"),
+            )
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r2.status_code, 200)
 
-        # Wait up to 4 seconds for both workers to read & encode annotated frames
-        ready = False
-        for _ in range(40):
-            s1 = cctv_manager.get_camera("P302_CAM1")
-            s2 = cctv_manager.get_camera("P302_CAM2")
-            if s1 and s2 and s1.frames_analyzed >= 1 and s2.frames_analyzed >= 1 and s1.get_latest_jpeg(True) and s2.get_latest_jpeg(True):
-                ready = True
-                break
-            time.sleep(0.1)
+            # Wait up to 4 seconds for both workers to read & encode annotated frames
+            ready = False
+            for _ in range(40):
+                s1 = cctv_manager.get_camera("P302_CAM1")
+                s2 = cctv_manager.get_camera("P302_CAM2")
+                if s1 and s2 and s1.frames_analyzed >= 1 and s2.frames_analyzed >= 1 and s1.get_latest_jpeg(True) and s2.get_latest_jpeg(True):
+                    ready = True
+                    break
+                time.sleep(0.1)
 
-        self.assertTrue(ready, "Both concurrent cameras must analyze frames and generate JPEG overlays")
+            self.assertTrue(ready, "Both concurrent cameras must analyze frames and generate JPEG overlays")
 
-        # 3. Verify streams list reports 2 independent cameras for P302
-        r_list = client.get("/api/surveillance/cctv/streams?roomId=P302")
-        self.assertEqual(r_list.status_code, 200)
-        d_list = r_list.get_json()
-        self.assertEqual(d_list["total_active_cameras"], 2)
+            # 3. Verify streams list reports 2 independent cameras for P302
+            r_list = client.get(
+                "/api/surveillance/cctv/streams?roomId=P302",
+                headers=_auth_headers("GET", "/api/surveillance/cctv/streams"),
+            )
+            self.assertEqual(r_list.status_code, 200)
+            d_list = r_list.get_json()
+            self.assertEqual(d_list["total_active_cameras"], 2)
 
-        # 4. Verify snapshot endpoint returns valid JPEG header
-        r_snap1 = client.get("/api/surveillance/cctv/snapshot/P302_CAM1?overlay=1")
-        r_snap2 = client.get("/api/surveillance/cctv/snapshot/P302_CAM2?overlay=1")
-        self.assertEqual(r_snap1.status_code, 200)
-        self.assertEqual(r_snap2.status_code, 200)
-        self.assertTrue(r_snap1.data.startswith(b"\xff\xd8"))
-        self.assertTrue(r_snap2.data.startswith(b"\xff\xd8"))
+            # 4. Verify snapshot endpoint returns valid JPEG header
+            r_snap1 = client.get(
+                "/api/surveillance/cctv/snapshot/P302_CAM1?overlay=1",
+                headers=_auth_headers("GET", "/api/surveillance/cctv/snapshot/P302_CAM1"),
+            )
+            r_snap2 = client.get(
+                "/api/surveillance/cctv/snapshot/P302_CAM2?overlay=1",
+                headers=_auth_headers("GET", "/api/surveillance/cctv/snapshot/P302_CAM2"),
+            )
+            self.assertEqual(r_snap1.status_code, 200)
+            self.assertEqual(r_snap2.status_code, 200)
+            self.assertTrue(r_snap1.data.startswith(b"\xff\xd8"))
+            self.assertTrue(r_snap2.data.startswith(b"\xff\xd8"))
 
-        # 5. Verify metrics endpoint
-        r_metrics = client.get("/api/surveillance/metrics")
-        self.assertEqual(r_metrics.status_code, 200)
-        d_metrics = r_metrics.get_json()
-        self.assertEqual(d_metrics["engine"], "YOLO11_ONNX_CPU")
-        self.assertTrue(d_metrics["pose_ready"])
-        self.assertTrue(d_metrics["detect_ready"])
-        self.assertEqual(d_metrics["active_cctv_streams"], 2)
+            # 5. Verify metrics endpoint
+            r_metrics = client.get(
+                "/api/surveillance/metrics",
+                headers=_auth_headers("GET", "/api/surveillance/metrics"),
+            )
+            self.assertEqual(r_metrics.status_code, 200)
+            d_metrics = r_metrics.get_json()
+            self.assertEqual(d_metrics["engine"], "YOLO11_ONNX_CPU")
+            self.assertTrue(d_metrics["pose_ready"])
+            self.assertTrue(d_metrics["detect_ready"])
+            self.assertEqual(d_metrics["active_cctv_streams"], 2)
 
-        # 6. Verify candidate webcam inspect-frame endpoint
-        frm = np.zeros((240, 320, 3), dtype=np.uint8)
-        ok, jpg_buf = cv2.imencode(".jpg", frm)
-        self.assertTrue(ok)
-        import io
-        r_cand = client.post(
-            "/api/surveillance/candidate/inspect-frame",
-            data={"sessionStudentId": "test_sv_01", "frame": (io.BytesIO(jpg_buf.tobytes()), "frame.jpg")},
-            content_type="multipart/form-data",
-        )
-        self.assertEqual(r_cand.status_code, 200)
-        self.assertEqual(r_cand.get_json()["engine"], "YOLO11_ONNX_CPU")
+            # 6. Verify candidate webcam inspect-frame endpoint
+            frm = np.zeros((240, 320, 3), dtype=np.uint8)
+            ok, jpg_buf = cv2.imencode(".jpg", frm)
+            self.assertTrue(ok)
+            import io
+            r_cand = client.post(
+                "/api/surveillance/candidate/inspect-frame",
+                data={"sessionStudentId": "test_sv_01", "frame": (io.BytesIO(jpg_buf.tobytes()), "frame.jpg")},
+                content_type="multipart/form-data",
+                headers=_auth_headers("POST", "/api/surveillance/candidate/inspect-frame"),
+            )
+            self.assertEqual(r_cand.status_code, 200)
+            self.assertEqual(r_cand.get_json()["engine"], "YOLO11_ONNX_CPU")
 
-        # 7. Stop all cameras in room P302
-        r_stop = client.post("/api/surveillance/cctv/stop-room", json={"roomId": "P302"})
-        self.assertEqual(r_stop.status_code, 200)
-        self.assertEqual(r_stop.get_json()["stopped_count"], 2)
-        self.assertEqual(len(cctv_manager.get_all_status("P302")), 0)
+            # 7. Stop all cameras in room P302
+            r_stop = client.post(
+                "/api/surveillance/cctv/stop-room",
+                json={"roomId": "P302"},
+                headers=_auth_headers("POST", "/api/surveillance/cctv/stop-room"),
+            )
+            self.assertEqual(r_stop.status_code, 200)
+            self.assertEqual(r_stop.get_json()["stopped_count"], 2)
+            self.assertEqual(len(cctv_manager.get_all_status("P302")), 0)
+        finally:
+            SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES = prev_allow_local
+
+    def test_05_internal_auth_and_ssrf_protection(self):
+        client = flask_app.test_client()
+
+        # 1. Unauthenticated access to /api/flask/* and /api/surveillance/* must be blocked (403)
+        self.assertEqual(client.get("/api/flask/rooms").status_code, 403)
+        self.assertEqual(client.post("/api/flask/sync-from-mongo").status_code, 403)
+        self.assertEqual(client.get("/api/surveillance/metrics").status_code, 403)
+
+        # 2. /api/flask/health stays accessible but must NOT leak MONGO_URI
+        r_health = client.get("/api/flask/health")
+        self.assertEqual(r_health.status_code, 200)
+        body = r_health.get_json()
+        self.assertNotIn("mongo_uri", body)
+        self.assertNotIn("MONGO_URI", str(body))
+
+        # 3. SSRF & Local file stream validation when ALLOW_LOCAL_CCTV_SOURCES=False
+        prev_allow = SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES
+        SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES = False
+        try:
+            for bad_url in [
+                "file:///etc/passwd",
+                self.video_path,
+                "usb://0",
+                "rtsp://127.0.0.1:8554/stream",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://mongo:27017/",
+            ]:
+                with self.assertRaises(ValueError, msg=f"Expected {bad_url} to be blocked"):
+                    validate_stream_url(bad_url)
+
+            # Valid LAN IP camera RTSP URL should be allowed
+            src, src_type = validate_stream_url("rtsp://192.168.1.50:554/stream1")
+            self.assertEqual(src, "rtsp://192.168.1.50:554/stream1")
+            self.assertEqual(src_type, "RTSP")
+        finally:
+            SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES = prev_allow
 
 
 if __name__ == "__main__":

@@ -1,5 +1,62 @@
 const crypto = require('crypto');
+const net = require('net');
 const axios = require('axios');
+
+const BLOCKED_INTERNAL_HOSTS = new Set([
+  'localhost',
+  'mongo',
+  'mongodb',
+  'mysql',
+  'redis',
+  'examguard-ai',
+  'examguard-flask',
+  'examguard-core',
+  'metadata.google.internal'
+]);
+
+function isPrivateOrBlockedIp(ip) {
+  if (!ip) return true;
+  const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
+  if (clean === '::1' || clean === '0:0:0:0:0:0:0:1' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) {
+    return true;
+  }
+  const v4 = clean.startsWith('::ffff:') ? clean.slice(7) : clean;
+  if (net.isIPv4(v4)) {
+    const parts = v4.split('.').map(Number);
+    if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+  }
+  return false;
+}
+
+function validateWebhookTargetUrl(urlStr) {
+  let parsed;
+  try {
+    parsed = new URL(String(urlStr || '').trim());
+  } catch (_) {
+    return { valid: false, reason: 'URL webhook đích không hợp lệ' };
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    return { valid: false, reason: 'Chỉ hỗ trợ giao thức http:// hoặc https:// cho webhook' };
+  }
+  const allowPrivateDev =
+    process.env.NODE_ENV !== 'production' &&
+    String(process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS || '').toLowerCase() === 'true';
+
+  const host = parsed.hostname.toLowerCase();
+  if (!allowPrivateDev) {
+    if (BLOCKED_INTERNAL_HOSTS.has(host) || host.endsWith('.local') || host.endsWith('.internal')) {
+      return { valid: false, reason: 'Bị chặn SSRF: Không cho phép gọi webhook tới host nội bộ' };
+    }
+    if (net.isIP(host.replace(/^\[|\]$/g, '')) && isPrivateOrBlockedIp(host)) {
+      return { valid: false, reason: 'Bị chặn SSRF: Không cho phép gọi webhook tới dải IP nội bộ/loopback' };
+    }
+  }
+  return { valid: true, parsed };
+}
 
 /**
  * Master Webhook Push Service
@@ -77,12 +134,28 @@ async function sendWithRetry(url, bodyObj, headers, timeoutMs, maxRetries = 2) {
  */
 async function dispatchMasterEvent(eventName, data, options = {}) {
   const cfg = getWebhookConfig();
-  const targetUrl = (options.overrideUrl || cfg.url || '').trim();
+  const useOverride = Boolean(options.overrideUrl) && process.env.NODE_ENV !== 'production';
+  const targetUrl = (useOverride ? options.overrideUrl : cfg.url || '').trim();
 
-  if (!targetUrl || (!cfg.enabled && !options.overrideUrl)) {
+  if (options.overrideUrl && process.env.NODE_ENV === 'production') {
+    return {
+      skipped: true,
+      reason: 'Không cho phép truyền overrideUrl trong môi trường production'
+    };
+  }
+
+  if (!targetUrl || (!cfg.enabled && !useOverride)) {
     return {
       skipped: true,
       reason: 'MASTER_WEBHOOK_URL chưa được cấu hình hoặc đang tắt'
+    };
+  }
+
+  const urlCheck = validateWebhookTargetUrl(targetUrl);
+  if (!urlCheck.valid) {
+    return {
+      skipped: true,
+      reason: urlCheck.reason
     };
   }
 
@@ -134,7 +207,7 @@ async function dispatchMasterEvent(eventName, data, options = {}) {
     console.log(`📡 [MasterWebhook] Delivered event=${eventName} -> ${targetUrl} (${result.status}, ${durationMs}ms)`);
   }
 
-  return { ...logEntry, responseData: result.responseData };
+  return { ...logEntry };
 }
 
 /**

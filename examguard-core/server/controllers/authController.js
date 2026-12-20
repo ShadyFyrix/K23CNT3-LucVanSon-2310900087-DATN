@@ -1,28 +1,43 @@
 // controllers/authController.js
 const authService = require('../services/authService');
-const User = require('../models/user.model'); // Import Model
+const User = require('../models/user.model');
+const AuditLog = require('../models/auditLog.model');
+const jwt = require('jsonwebtoken');
+const jwtConfig = require('../configs/jwt');
 
-const getCookieOptions = (maxAge) => ({
+const isSecureRequest = (req) => {
+  if (process.env.COOKIE_SECURE === 'true') return true;
+  if (process.env.COOKIE_SECURE === 'false') return false;
+  const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(req?.secure || forwardedProto === 'https');
+};
+
+const getCookieOptions = (req, maxAge) => ({
   httpOnly: true,
-  secure: process.env.NODE_ENV === 'production' && !process.env.COOKIE_DOMAIN?.includes('localhost'),
+  secure: isSecureRequest(req),
   sameSite: 'lax',
+  path: '/',
   domain: process.env.COOKIE_DOMAIN || undefined,
   maxAge
 });
 
-const clearCookieOptions = {
+const getClearCookieOptions = (req) => ({
   httpOnly: true,
-  secure: process.env.NODE_ENV === 'production' && !process.env.COOKIE_DOMAIN?.includes('localhost'),
+  secure: isSecureRequest(req),
   sameSite: 'lax',
+  path: '/',
   domain: process.env.COOKIE_DOMAIN || undefined
-};
+});
 
 const register = async (req, res) => {
     try {
         await authService.registerUser(req.body);
-        res.status(201).json({ message: 'Đăng ký thành công!' });
+        res.status(201).json({ success: true, message: 'Đăng ký thành công!' });
     } catch (error) {
-        res.status(400).json({ message: error.message });
+        res.status(error.status || 400).json({ success: false, message: error.message });
     }
 };
 
@@ -36,7 +51,7 @@ const login = async (req, res) => {
     console.log(`✅ [ExamGuard AI Auth] Đăng nhập thành công: ${result.user.email} (${result.user.role?.name || 'User'})`);
 
     // Refresh token → httpOnly Cookie (JS không thể đọc được)
-    res.cookie('refreshToken', result.refreshToken, getCookieOptions(7 * 24 * 60 * 60 * 1000));
+    res.cookie('refreshToken', result.refreshToken, getCookieOptions(req, 7 * 24 * 60 * 60 * 1000));
     // KHÔNG set accessToken cookie - lưu trong RAM phía client (Zustand)
 
     res.json({
@@ -100,7 +115,10 @@ const getMe = async (req, res) => {
 // [GET] Lấy danh sách users (Trừ password)
 const getAllUsers = async (req, res) => {
     try {
-        const users = await User.find().select('-password').sort({ createdAt: -1 });
+        const users = await User.find()
+            .select('-password -faceAngles -faceDescriptor')
+            .populate('role', 'name description')
+            .sort({ createdAt: -1 });
         res.json(users);
     } catch (error) {
         res.status(500).json({ message: 'Lỗi lấy danh sách user' });
@@ -133,12 +151,12 @@ const refresh = async (req, res) => {
 
     const result = await authService.refreshToken(refreshToken);
 
-    res.cookie('accessToken', result.accessToken, getCookieOptions(24 * 60 * 60 * 1000));
-
+    // KHÔNG ghi accessToken vào cookie (chỉ giữ trong RAM phía client để chống CSRF)
     res.json({
       success: true,
       data: {
-        accessToken: result.accessToken
+        accessToken: result.accessToken,
+        user: result.user,
       }
     });
   } catch (err) {
@@ -149,8 +167,40 @@ const refresh = async (req, res) => {
   }
 };
 const logout = async (req, res) => {
-  res.clearCookie('accessToken', clearCookieOptions);
-  res.clearCookie('refreshToken', clearCookieOptions);
+  try {
+    const authHeader = req.headers?.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const rawRefresh = req.cookies?.refreshToken || req.body?.refreshToken || null;
+    let userId = null;
+    let userEmail = '';
+
+    if (bearer) {
+      try {
+        const dec = jwt.verify(bearer, jwtConfig.secret, { algorithms: ['HS256'] });
+        userId = dec.id || dec.userId || dec._id;
+        userEmail = dec.email || '';
+      } catch (_) {}
+    }
+    if (!userId && rawRefresh) {
+      try {
+        const dec = jwt.verify(rawRefresh, jwtConfig.refreshSecret, { algorithms: ['HS256'] });
+        userId = dec.userId || dec.id || dec._id;
+      } catch (_) {}
+    }
+    if (userId) {
+      await TokenBlacklist.create({
+        userId,
+        userEmail: userEmail || 'self-logout',
+        type: 'ALL_TOKENS',
+        invalidatedBefore: new Date(),
+        reason: 'User logged out',
+      }).catch(() => {});
+    }
+  } catch (_) {}
+
+  const clearOpts = getClearCookieOptions(req);
+  res.clearCookie('accessToken', clearOpts);
+  res.clearCookie('refreshToken', clearOpts);
   res.json({ success: true });
 };
 
@@ -181,16 +231,20 @@ const forceLogoutUser = async (req, res) => {
       reason: reason || `Force logout by admin ${req.user.email}`
     });
 
-    // Ghi log vào LoginLog
+    // Ghi nhật ký kiểm toán AuditLog
     try {
-      await LoginLog.create({
-        user: targetUser._id,
-        userEmail: targetUser.email,
-        userName: targetUser.fullName || targetUser.email,
+      await AuditLog.create({
+        user: req.user._id,
+        userEmail: req.user.email,
+        userName: req.user.fullName || req.user.email,
+        action: 'FORCE_LOGOUT_USER',
+        module: 'AUTH',
+        targetId: String(targetUser._id),
+        details: {
+          targetEmail: targetUser.email,
+          reason: reason || 'Quản trị viên thu hồi quyền truy cập',
+        },
         ipAddress: (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(),
-        userAgent: req.headers['user-agent'] || 'Admin Action',
-        status: 'FAILED',
-        failReason: `⚡ FORCE LOGOUT by Admin [${req.user.email}]: ${reason || 'Quản trị viên thu hồi quyền truy cập'}`
       });
     } catch (_) {}
 
@@ -229,15 +283,19 @@ const forceLogoutAll = async (req, res) => {
       await TokenBlacklist.insertMany(bulkInsert, { ordered: false });
     }
 
-    // Ghi log
+    // Ghi nhật ký kiểm toán AuditLog
     try {
-      await LoginLog.create({
-        userEmail: 'SYSTEM',
-        userName: `FORCE LOGOUT ALL by [${req.user.email}]`,
+      await AuditLog.create({
+        user: req.user._id,
+        userEmail: req.user.email,
+        userName: req.user.fullName || req.user.email,
+        action: 'FORCE_LOGOUT_ALL',
+        module: 'AUTH',
+        details: {
+          affectedCount: users.length,
+          reason: reason || 'Thu hồi toàn bộ phiên đăng nhập',
+        },
         ipAddress: (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(),
-        userAgent: req.headers['user-agent'] || 'Admin Action',
-        status: 'FAILED',
-        failReason: `⚡ FORCE LOGOUT ALL USERS - Admin: ${req.user.email} | Lý do: ${reason || 'Thu hồi toàn bộ phiên đăng nhập'}`
       });
     } catch (_) {}
 
@@ -372,9 +430,10 @@ const updateProfile = async (req, res) => {
       { $set: { ...(fullName ? { fullName } : {}), ...(phone ? { phone } : {}) } }
     );
 
-    res.json({ success: true, message: 'Cập nhật thông tin thành công!', data: user });
+    const safeUser = authService.stripSensitiveUserFields(user.toObject());
+    res.json({ success: true, message: 'Cập nhật thông tin thành công!', data: safeUser });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, message: 'Không thể cập nhật thông tin cá nhân.' });
   }
 };
 
@@ -382,9 +441,12 @@ const updateProfile = async (req, res) => {
 const changePassword = async (req, res) => {
   try {
     const userId = req.user.id || req.user._id;
-    const { currentPassword, newPassword } = req.body;
-    if (!currentPassword || !newPassword) {
-      return res.status(400).json({ success: false, message: 'Vui lòng cung cấp mật khẩu cũ và mới' });
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || !currentPassword || !newPassword) {
+      return res.status(400).json({ success: false, message: 'Vui lòng cung cấp mật khẩu cũ và mới hợp lệ.' });
+    }
+    if (newPassword.length < 8) {
+      return res.status(400).json({ success: false, message: 'Mật khẩu mới phải có tối thiểu 8 ký tự.' });
     }
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ success: false, message: 'Người dùng không tồn tại' });
@@ -399,9 +461,18 @@ const changePassword = async (req, res) => {
     user.password = await bcrypt.hash(newPassword, salt);
     await user.save();
 
-    res.json({ success: true, message: 'Đổi mật khẩu thành công!' });
+    // Thu hồi toàn bộ token cũ sau khi đổi mật khẩu
+    await TokenBlacklist.create({
+      userId: user._id,
+      userEmail: user.email,
+      type: 'ALL_TOKENS',
+      invalidatedBefore: new Date(),
+      reason: 'Password changed by user',
+    }).catch(() => {});
+
+    res.json({ success: true, message: 'Đổi mật khẩu thành công! Vui lòng đăng nhập lại trên các thiết bị khác.' });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, message: 'Không thể đổi mật khẩu lúc này.' });
   }
 };
 

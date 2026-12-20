@@ -43,7 +43,12 @@ const ExamRoomSchema = new mongoose.Schema({
     podiumPosition: { type: String, enum: ['TOP_CENTER', 'TOP_LEFT', 'TOP_RIGHT'], default: 'TOP_CENTER' },
     disabledSeats: { type: [String], default: [] }, // Các ghế hỏng hoặc không dùng (VD: ['1-4'])
     customLabels: { type: mongoose.Schema.Types.Mixed, default: {} }, // Tên tùy biến từng bàn (VD: {'1-1': 'PC-01'})
-    viewMode: { type: String, enum: ['MATRIX', 'OVERLAY'], default: 'MATRIX' }
+    viewMode: { type: String, enum: ['MATRIX', 'OVERLAY', 'FREEFORM'], default: 'MATRIX' },
+    fixtures: {
+      entrance: { x: { type: Number, default: 12 }, y: { type: Number, default: 7 } },
+      podium: { x: { type: Number, default: 50 }, y: { type: Number, default: 7 } },
+      exitDoor: { x: { type: Number, default: 88 }, y: { type: Number, default: 7 } }
+    }
   },
   roomPhoto: { 
     type: String, 

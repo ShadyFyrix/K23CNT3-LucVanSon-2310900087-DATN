@@ -278,8 +278,9 @@ export default function ExamResult() {
     }
   };
 
-  // 1. Tải danh sách ca thi cho Giảng viên
+  // 1. Tải danh sách ca thi cho Giảng viên (chỉ gọi khi không phải sinh viên)
   const fetchSessionList = async () => {
+    if (isStudentRole) return;
     try {
       const res = await apiClient.get('/api/exam/sessions');
       if (res.data && res.data.success) {
@@ -297,7 +298,8 @@ export default function ExamResult() {
 
   // 2. Tải bảng điểm & thống kê ca thi cho Giảng viên & Admin
   const fetchLecturerWorkspace = async (sessionId?: string) => {
-    const targetSessionId = sessionId || selectedSessionId || 'fallback_session';
+    if (isStudentRole) return;
+    const targetSessionId = sessionId || selectedSessionId || 'latest';
     try {
       setLecturerLoading(true);
       const res = await apiClient.get(`/api/grading/review/${targetSessionId}`);
@@ -381,16 +383,18 @@ export default function ExamResult() {
     }
   };
 
-  // Khởi động dữ liệu ban đầu
+  // Khởi động dữ liệu ban đầu (chỉ tải danh sách ca thi & workspace cho cán bộ/giảng viên)
   useEffect(() => {
-    fetchSessionList();
-  }, []);
+    if (!isStudentRole) {
+      fetchSessionList();
+    }
+  }, [isStudentRole]);
 
   useEffect(() => {
-    if (selectedSessionId) {
+    if (!isStudentRole && selectedSessionId) {
       fetchLecturerWorkspace(selectedSessionId);
     }
-  }, [selectedSessionId]);
+  }, [selectedSessionId, isStudentRole]);
 
   useEffect(() => {
     if (viewMode === 'student') {

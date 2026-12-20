@@ -143,7 +143,7 @@ class ProctorBatchItem(BaseModel):
     expected_student_id: Optional[str] = None
 
 class ProctorBatchAnalyzeRequest(BaseModel):
-    frames: List[ProctorBatchItem]
+    frames: List[ProctorBatchItem] = Field(..., max_length=25)
 
 class ProctorBatchItemResult(BaseModel):
     frame_id: str

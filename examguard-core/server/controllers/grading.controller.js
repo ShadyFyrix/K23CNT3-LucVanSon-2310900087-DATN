@@ -3,6 +3,7 @@ const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
 const ExamSubmission = require('../models/examSubmission.model');
 const mongoose = require('mongoose');
+const { emitMasterEventAsync } = require('../services/masterWebhook.service');
 
 /**
  * =========================================================================
@@ -14,12 +15,13 @@ const mongoose = require('mongoose');
 // 1. Tự động chấm điểm toàn bộ bài thi trong ca thi (Batch Auto-Grade)
 exports.autoGradeSession = async (req, res) => {
   try {
-    const result = await gradingService.autoGradeSession(req.params.sessionId);
-    emitMasterEventAsync('grade.published', {
+    const { sessionId } = req.params;
+    const result = await gradingService.autoGradeSession(sessionId);
+    emitMasterEventAsync('grade.auto_graded', {
       sessionId: String(sessionId),
-      gradingStatus: 'PUBLISHED',
-      publishedAt: new Date().toISOString(),
-      result
+      gradingStatus: result?.gradingStatus || 'REVIEWING',
+      gradedAt: new Date().toISOString(),
+      gradedCount: result?.gradedCount || 0
     });
 
     return res.json({ success: true, ...result });
@@ -50,11 +52,11 @@ exports.adjustQuestion = async (req, res) => {
       reason,
       userId: req.user ? req.user._id : null
     });
-    emitMasterEventAsync('grade.published', {
+    emitMasterEventAsync('grade.question_adjusted', {
       sessionId: String(sessionId),
-      gradingStatus: 'PUBLISHED',
-      publishedAt: new Date().toISOString(),
-      result
+      questionId: String(questionId),
+      action,
+      adjustedAt: new Date().toISOString()
     });
 
     return res.json({ success: true, ...result });
@@ -66,12 +68,12 @@ exports.adjustQuestion = async (req, res) => {
 // 4. Chấm lại Tự động Toàn bộ Ca thi sau khi Sửa Đáp án (< 1.5 giây)
 exports.recalculateSession = async (req, res) => {
   try {
-    const result = await gradingService.recalculateSession(req.params.sessionId);
-    emitMasterEventAsync('grade.published', {
+    const { sessionId } = req.params;
+    const result = await gradingService.recalculateSession(sessionId);
+    emitMasterEventAsync('grade.recalculated', {
       sessionId: String(sessionId),
-      gradingStatus: 'PUBLISHED',
-      publishedAt: new Date().toISOString(),
-      result
+      recalculatedAt: new Date().toISOString(),
+      updatedCount: result?.updatedCount || 0
     });
 
     return res.json({ success: true, ...result });
@@ -79,8 +81,6 @@ exports.recalculateSession = async (req, res) => {
     return res.status(error.status || 500).json({ success: false, message: error.message });
   }
 };
-
-const { emitMasterEventAsync } = require('../services/masterWebhook.service');
 
 // 5. Giảng viên Phê duyệt Bảng điểm (Khóa Sửa Điểm)
 exports.approveGrades = async (req, res) => {
@@ -157,16 +157,20 @@ exports.overrideStudentScore = async (req, res) => {
   try {
     const { sessionStudentId, officialScore, questionId, isCorrect } = req.body;
 
-    let examStudent;
-    if (!sessionStudentId || sessionStudentId === 'fallback_student' || !mongoose.Types.ObjectId.isValid(sessionStudentId)) {
-      examStudent = await ExamStudent.findOne({ status: { $in: ['SUBMITTED', 'GRADED', 'ASSIGNED', 'IN_EXAM'] } })
-        .sort({ updatedAt: -1 });
-    } else {
-      examStudent = await ExamStudent.findById(sessionStudentId);
+    if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
+      return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
     }
 
+    const examStudent = await ExamStudent.findById(sessionStudentId).populate('session');
     if (!examStudent) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thông tin thí sinh trong ca thi!' });
+    }
+
+    if (['APPROVED', 'PUBLISHED'].includes(examStudent.session?.gradingStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Bảng điểm đã được phê duyệt/công bố, không thể chỉnh sửa điểm thí sinh!'
+      });
     }
 
     if (questionId !== undefined && isCorrect !== undefined) {

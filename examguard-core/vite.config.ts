@@ -52,7 +52,7 @@ export default defineConfig(({ mode }) => {
     server: {
       host: '0.0.0.0',
       port: Number(env.VITE_PORT) || 5173,
-      cors: true,
+      cors: false,
       allowedHosts: [
         domain,
         'shadyfyrix.id.vn',
@@ -81,7 +81,7 @@ export default defineConfig(({ mode }) => {
     preview: {
       host: '0.0.0.0',
       port: 3011,
-      cors: true,
+      cors: false,
       allowedHosts: [
         domain,
         'shadyfyrix.id.vn',

@@ -5,6 +5,9 @@
 # ==============================================================================
 
 import os
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16777216")
+import re
+import secrets
 import sys
 import datetime
 from decimal import Decimal
@@ -28,19 +31,42 @@ load_dotenv()
 
 # Nạp Blueprint Giám sát Tư thế & Camera Phòng Thi (Surveillance Microservice)
 from surveillance import surveillance_bp
+from surveillance.auth_helper import verify_flask_request
 
 app = Flask(__name__)
-CORS(app)
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB cap
+
+_cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+if _cors_origins:
+    CORS(app, origins=_cors_origins, supports_credentials=False)
+
 app.register_blueprint(surveillance_bp)
 
 # Cấu hình kết nối
 MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")
 MYSQL_PORT = int(os.getenv("MYSQL_PORT", 3306))
 MYSQL_USER = os.getenv("MYSQL_USER", "root")
-MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "lvson2005")
+MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
 MYSQL_DATABASE = os.getenv("MYSQL_DATABASE", "examguard_db")
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/examguard_ai_db")
 FLASK_PORT = int(os.getenv("FLASK_PORT", 5000))
+FLASK_HOST = os.getenv("FLASK_HOST", "127.0.0.1")
+
+_MONGO_CLIENT = None
+
+
+def _mask_rtsp_url(url):
+    if not url or not isinstance(url, str):
+        return url
+    return re.sub(r"(?i)^((?:rtsps?|https?)://)([^:@/\s]+):([^@/\s]+)@", r"\1***:***@", url)
+
+
+@app.before_request
+def _global_internal_auth_guard():
+    """Protect all Flask & Surveillance endpoints except sanitized /api/flask/health."""
+    if request.path == "/api/flask/health":
+        return None
+    return verify_flask_request()
 
 # Custom JSON Encoder để xử lý datetime, Decimal và ObjectId
 def serialize_data(data):
@@ -70,9 +96,11 @@ def get_mysql_connection():
     )
 
 def get_mongo_db():
-    """Tạo kết nối tới cơ sở dữ liệu MongoDB"""
-    client = MongoClient(MONGO_URI)
-    return client.get_database()
+    """Tái sử dụng một kết nối MongoClient duy nhất toàn cục để tránh rò rỉ socket."""
+    global _MONGO_CLIENT
+    if _MONGO_CLIENT is None:
+        _MONGO_CLIENT = MongoClient(MONGO_URI, serverSelectionTimeoutMS=2500)
+    return _MONGO_CLIENT.get_database()
 
 # ------------------------------------------------------------------------------
 # 1. ROOT & HEALTHCHECK ENDPOINTS
@@ -122,16 +150,16 @@ def healthcheck():
             mysql_status = "CONNECTED"
             mysql_version = f"MySQL {res['ver']} (DB: {res['db']})"
         conn.close()
-    except Exception as e:
-        mysql_status = f"ERROR: {str(e)}"
+    except Exception:
+        mysql_status = "ERROR"
 
     # Kiểm tra MongoDB
     try:
         db = get_mongo_db()
         db.command("ping")
         mongo_status = "CONNECTED"
-    except Exception as e:
-        mongo_status = f"ERROR: {str(e)}"
+    except Exception:
+        mongo_status = "ERROR"
 
     return jsonify({
         "success": True,
@@ -141,11 +169,9 @@ def healthcheck():
         "mysql": {
             "status": mysql_status,
             "version": mysql_version,
-            "host": f"{MYSQL_HOST}:{MYSQL_PORT}"
         },
         "mongodb": {
             "status": mongo_status,
-            "uri": MONGO_URI
         },
         "server_time": datetime.datetime.now().isoformat()
     })
@@ -283,7 +309,11 @@ def get_rooms():
             rooms = cursor.fetchall()
             for r in rooms:
                 cursor.execute("SELECT * FROM camera_phong_thi WHERE phong_thi_id = %s;", (r["id"],))
-                r["cameras"] = cursor.fetchall()
+                cams = cursor.fetchall()
+                for c in cams:
+                    if "rtsp_url" in c:
+                        c["rtsp_url"] = _mask_rtsp_url(c["rtsp_url"])
+                r["cameras"] = cams
         conn.close()
         return jsonify({
             "success": True,
@@ -361,19 +391,21 @@ def sync_from_mongo():
                     cursor.execute("SELECT id FROM users WHERE username = %s;", (email,))
                     u = cursor.fetchone()
                     if not u:
+                        # Non-login placeholder hash (passwords must be set via Core Auth Service)
+                        unusable_hash = f"!disabled_{secrets.token_hex(24)}"
                         cursor.execute("""
                             INSERT INTO users (username, password_hash, role, ho_ten, email)
-                            VALUES (%s, '$2b$10$w85xN.22U3QzJzU6i92tCOp4KjP4BskrJq3M1c4fO/y0n8R2sD/Vq', 'student', %s, %s);
-                        """, (email, name, email))
+                            VALUES (%s, %s, 'student', %s, %s);
+                        """, (email, unusable_hash, name, email))
                         user_id = cursor.lastrowid
                         synced_items["users"] += 1
                     else:
                         user_id = u["id"]
 
-                    # Cập nhật hoặc thêm vào bảng sinh_vien
+                    # Cập nhật hoặc thêm vào bảng sinh_vien (giữ trạng thái PENDING thay vì tự duyệt APPROVED)
                     cursor.execute("""
                         INSERT INTO sinh_vien (user_id, ma_sv, ho_ten, email, lop_id, face_status)
-                        VALUES (%s, %s, %s, %s, 1, 'APPROVED')
+                        VALUES (%s, %s, %s, %s, 1, 'PENDING')
                         ON DUPLICATE KEY UPDATE ho_ten = VALUES(ho_ten), email = VALUES(email);
                     """, (user_id, msv, name, email))
                     synced_items["students"] += 1
@@ -390,8 +422,6 @@ def sync_from_mongo():
 if __name__ == "__main__":
     print("=" * 70)
     print("[INIT] EXAMGUARD AI - FLASK CORE REGISTRY SERVICE STARTING...")
-    print(f"[*] Flask Service URL:   http://127.0.0.1:{FLASK_PORT}")
-    print(f"[*] MySQL Database:      {MYSQL_USER}@{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DATABASE}")
-    print(f"[*] MongoDB Database:    {MONGO_URI}")
+    print(f"[*] Flask Service URL:   http://{FLASK_HOST}:{FLASK_PORT}")
     print("=" * 70)
-    app.run(host="0.0.0.0", port=FLASK_PORT, debug=True, threaded=True, use_reloader=False)
+    app.run(host=FLASK_HOST, port=FLASK_PORT, debug=False, threaded=True, use_reloader=False)

@@ -128,7 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const responseData = res.data.data || res.data;
     const { user: u, accessToken } = responseData;
 
-    if (!accessToken) throw new Error('Máy chủ không trả về mã truy cập');
+    if (!accessToken) throw new Error('Không thể khởi tạo phiên đăng nhập. Vui lòng thử lại.');
 
     // ✅ Access token → RAM (Zustand) - KHÔNG localStorage
     // ✅ Refresh token → httpOnly cookie (server đã set tự động)

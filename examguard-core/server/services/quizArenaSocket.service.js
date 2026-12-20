@@ -16,8 +16,9 @@ function calculateScore(isCorrect, timeSpentMs, totalTimeSec, streak, rules) {
 
   const basePoints = 500;
   const maxSpeedBonus = 500;
-  const timeLimitMs = (totalTimeSec || 30) * 1000;
-  const remainingMs = Math.max(0, timeLimitMs - timeSpentMs);
+  const timeLimitMs = Math.max(1000, (totalTimeSec || 30) * 1000);
+  const clampedSpentMs = Math.min(timeLimitMs, Math.max(0, Number(timeSpentMs) || 0));
+  const remainingMs = Math.min(timeLimitMs, Math.max(0, timeLimitMs - clampedSpentMs));
   const timeRatio = remainingMs / timeLimitMs;
 
   let speedBonus = 0;
@@ -49,7 +50,7 @@ async function getOrCreateArena(sessionId) {
     .populate('examPaper')
     .populate('subject');
 
-  if (!session) return null;
+  if (!session || !session.isGamifiedQuiz) return null;
 
   const questions = session.examPaper?.questions || [];
   const rules = session.gameRules || {
@@ -74,6 +75,7 @@ async function getOrCreateArena(sessionId) {
     questions,
     rules,
     timeRemaining: rules.secondsPerQuestion || 30,
+    questionStartedAt: null,
     isPaused: false,
     timerInterval: null,
     participants: new Map(), // studentId -> Participant
@@ -90,27 +92,42 @@ async function getOrCreateArena(sessionId) {
  */
 function registerQuizArenaHandlers(io, socket) {
   // 1. Tham gia phòng đấu trường
-  socket.on('arena:join', async ({ sessionId, role, studentId, studentName, candidateCode }) => {
+  socket.on('arena:join', async ({ sessionId, role, studentId, studentName, candidateCode, pin }) => {
     try {
-      if (!sessionId) return;
-      const arena = await getOrCreateArena(sessionId);
-      if (!arena) {
-        socket.emit('arena:error', { message: 'Không tìm thấy ca thi đấu trường!' });
+      if (!sessionId || !socket.isAuthenticated) {
+        socket.emit('arena:error', { message: 'Vui lòng đăng nhập để tham gia Đấu trường Quiz!' });
         return;
       }
+      const arena = await getOrCreateArena(sessionId);
+      if (!arena) {
+        socket.emit('arena:error', { message: 'Không tìm thấy phòng đấu trường Quiz hợp lệ!' });
+        return;
+      }
+
+      const effectiveRole = role === 'host' && socket.isStaff ? 'host' : 'student';
+      if (effectiveRole === 'student' && pin && String(pin).trim() !== String(arena.pin)) {
+        socket.emit('arena:error', { message: 'Mã PIN phòng đấu không chính xác!' });
+        return;
+      }
+
+      // Luôn gắn định danh người chơi theo socket.userId đã xác thực (ngăn mạo danh/đánh rớt tim đối thủ)
+      const verifiedStudentId = effectiveRole === 'student'
+        ? String(socket.userId || socket.user?._id || '')
+        : null;
+      const verifiedName = socket.user?.fullName || studentName || 'Thí sinh';
 
       const room = `arena_${sessionId}`;
       socket.join(room);
       socket.arenaSessionId = sessionId;
-      socket.arenaRole = role;
-      socket.arenaStudentId = studentId;
+      socket.arenaRole = effectiveRole;
+      socket.arenaStudentId = verifiedStudentId;
 
-      if (role === 'student' && studentId) {
-        if (!arena.participants.has(studentId)) {
-          arena.participants.set(studentId, {
-            studentId,
+      if (effectiveRole === 'student' && verifiedStudentId) {
+        if (!arena.participants.has(verifiedStudentId)) {
+          arena.participants.set(verifiedStudentId, {
+            studentId: verifiedStudentId,
             socketId: socket.id,
-            name: studentName || 'Thí sinh',
+            name: verifiedName,
             candidateCode: candidateCode || 'SBD-001',
             score: 0,
             streak: 0,
@@ -122,12 +139,10 @@ function registerQuizArenaHandlers(io, socket) {
             usedPowerUps: []
           });
         } else {
-          // Reconnect
-          const p = arena.participants.get(studentId);
+          const p = arena.participants.get(verifiedStudentId);
           p.socketId = socket.id;
         }
 
-        // Báo cho Host và cả phòng cập nhật danh sách
         io.to(room).emit('arena:participant_joined', {
           total: arena.participants.size,
           participants: Array.from(arena.participants.values()).map(p => ({
@@ -141,10 +156,9 @@ function registerQuizArenaHandlers(io, socket) {
         });
       }
 
-      // Trả lại trạng thái hiện tại cho người vừa join
       socket.emit('arena:sync_state', {
         status: arena.status,
-        pin: arena.pin,
+        ...(effectiveRole === 'host' ? { pin: arena.pin } : {}),
         title: arena.title,
         subjectName: arena.subjectName,
         currentQuestionIndex: arena.currentQuestionIndex,
@@ -152,10 +166,10 @@ function registerQuizArenaHandlers(io, socket) {
         rules: arena.rules,
         timeRemaining: arena.timeRemaining,
         isPaused: arena.isPaused,
-        currentQuestion: arena.status === 'QUESTION_ACTIVE' || arena.status === 'QUESTION_REVEALED' 
+        currentQuestion: arena.status === 'QUESTION_ACTIVE' || arena.status === 'QUESTION_REVEALED'
           ? sanitizeArenaQuestion(arena.questions[arena.currentQuestionIndex], arena.status === 'QUESTION_REVEALED')
           : null,
-        myStats: studentId && arena.participants.get(studentId)
+        myStats: verifiedStudentId && arena.participants.get(verifiedStudentId)
       });
     } catch (err) {
       console.error('Lỗi arena:join:', err);
@@ -165,6 +179,7 @@ function registerQuizArenaHandlers(io, socket) {
   // 2. Host phát lệnh Bắt đầu trận đấu
   socket.on('arena:host_start', async ({ sessionId }) => {
     try {
+      if (!socket.isAuthenticated || !socket.isStaff) return;
       const arena = activeArenas.get(sessionId);
       if (!arena) return;
 
@@ -192,36 +207,41 @@ function registerQuizArenaHandlers(io, socket) {
   });
 
   // 3. Thí sinh nộp đáp án cho câu hỏi hiện tại
-  socket.on('arena:submit_answer', async ({ sessionId, studentId, questionIndex, selectedOption, timeSpentMs }) => {
+  socket.on('arena:submit_answer', async ({ sessionId, questionIndex, selectedOption }) => {
     try {
-      const arena = activeArenas.get(sessionId);
+      if (!socket.isAuthenticated || !socket.arenaStudentId) return;
+      const targetSessionId = socket.arenaSessionId || sessionId;
+      const arena = activeArenas.get(targetSessionId);
       if (!arena || arena.status !== 'QUESTION_ACTIVE') return;
       if (questionIndex !== arena.currentQuestionIndex) return;
 
-      const participant = arena.participants.get(studentId);
+      const participant = arena.participants.get(socket.arenaStudentId);
       if (!participant || participant.answeredCurrent || participant.isKnockedOut) return;
 
       participant.answeredCurrent = true;
 
       const q = arena.questions[arena.currentQuestionIndex];
-      // Kiểm tra đáp án đúng (hỗ trợ cả mảng validOptions nếu Host đã hotfix)
-      const correctAnswers = arena.validOptions.length > 0 
-        ? arena.validOptions 
+      const correctAnswers = arena.validOptions.length > 0
+        ? arena.validOptions
         : [q.correctAnswer];
 
       const isCorrect = correctAnswers.includes(selectedOption);
 
-      // Cập nhật phân bố đáp án cho Host quan sát
       if (arena.distribution[selectedOption] !== undefined) {
         arena.distribution[selectedOption]++;
       }
 
-      // Tính điểm
+      // Tính thời gian trả lời thuần túy phía máy chủ (chống gian lận timeSpentMs âm)
+      const totalTimeSec = arena.rules.secondsPerQuestion || 30;
+      const serverElapsedMs = arena.questionStartedAt
+        ? Math.max(0, Date.now() - arena.questionStartedAt)
+        : totalTimeSec * 1000;
+
       const { points, speedBonus, newStreak, multiplier } = calculateScore(
-        isCorrect, 
-        timeSpentMs || 5000, 
-        arena.rules.secondsPerQuestion || 30, 
-        participant.streak, 
+        isCorrect,
+        serverElapsedMs,
+        totalTimeSec,
+        participant.streak,
         arena.rules
       );
 
@@ -270,6 +290,7 @@ function registerQuizArenaHandlers(io, socket) {
   // 4. Host phát lệnh Chuyển sang câu tiếp theo
   socket.on('arena:host_next', async ({ sessionId }) => {
     try {
+      if (!socket.isAuthenticated || !socket.isStaff) return;
       const arena = activeArenas.get(sessionId);
       if (!arena) return;
 
@@ -322,6 +343,7 @@ function registerQuizArenaHandlers(io, socket) {
 
   // 5. Host Tạm dừng / Tiếp tục đếm ngược
   socket.on('arena:host_toggle_pause', ({ sessionId }) => {
+    if (!socket.isAuthenticated || !socket.isStaff) return;
     const arena = activeArenas.get(sessionId);
     if (!arena) return;
 
@@ -329,12 +351,14 @@ function registerQuizArenaHandlers(io, socket) {
     io.to(`arena_${sessionId}`).emit('arena:pause_toggled', { isPaused: arena.isPaused });
   });
 
-  // 6. Host Cộng bù giờ cho cả lớp (+10s hoặc +15s)
+  // 6. Host Cộng bù giờ cho cả lớp (+5s tới +120s)
   socket.on('arena:host_add_time', ({ sessionId, extraSeconds }) => {
+    if (!socket.isAuthenticated || !socket.isStaff) return;
     const arena = activeArenas.get(sessionId);
     if (!arena || arena.status !== 'QUESTION_ACTIVE') return;
 
-    const addSec = Number(extraSeconds) || 15;
+    const rawAdd = Number(extraSeconds);
+    const addSec = Number.isFinite(rawAdd) ? Math.max(5, Math.min(120, Math.round(rawAdd))) : 15;
     arena.timeRemaining += addSec;
     io.to(`arena_${sessionId}`).emit('arena:time_added', {
       added: addSec,
@@ -345,10 +369,11 @@ function registerQuizArenaHandlers(io, socket) {
   // 7. Host Sửa đề nóng (Hot-fix Answer) — Công nhận thêm đáp án hợp lệ
   socket.on('arena:host_hotfix_answer', async ({ sessionId, questionIndex, validOptions }) => {
     try {
+      if (!socket.isAuthenticated || !socket.isStaff) return;
       const arena = activeArenas.get(sessionId);
       if (!arena) return;
 
-      arena.validOptions = validOptions || [];
+      arena.validOptions = Array.isArray(validOptions) ? validOptions : [];
       io.to(`arena_${sessionId}`).emit('arena:hotfix_applied', {
         questionIndex,
         validOptions: arena.validOptions,
@@ -361,6 +386,7 @@ function registerQuizArenaHandlers(io, socket) {
 
   // 8. Host Trục xuất / Cảnh báo Thí sinh
   socket.on('arena:host_moderate_student', ({ sessionId, studentId, action, reason }) => {
+    if (!socket.isAuthenticated || !socket.isStaff) return;
     const arena = activeArenas.get(sessionId);
     if (!arena) return;
 
@@ -373,19 +399,20 @@ function registerQuizArenaHandlers(io, socket) {
       io.to(`arena_${sessionId}`).emit('arena:participant_left', { studentId });
     } else if (action === 'PENALTY_HEART') {
       p.hearts = Math.max(0, p.hearts - 1);
-      io.to(p.socketId).emit('arena:warned', { 
+      io.to(p.socketId).emit('arena:warned', {
         message: 'Bạn bị phạt trừ 1 Tim do vi phạm nội quy!',
-        hearts: p.hearts 
+        hearts: p.hearts
       });
     }
   });
 
   // 9. Thí sinh sử dụng Quyền trợ giúp (Power-up)
-  socket.on('arena:use_powerup', ({ sessionId, studentId, powerUpType }) => {
-    const arena = activeArenas.get(sessionId);
+  socket.on('arena:use_powerup', ({ sessionId, powerUpType }) => {
+    if (!socket.isAuthenticated || !socket.arenaStudentId) return;
+    const arena = activeArenas.get(socket.arenaSessionId || sessionId);
     if (!arena || !arena.rules.enablePowerUps) return;
 
-    const p = arena.participants.get(studentId);
+    const p = arena.participants.get(socket.arenaStudentId);
     if (!p || p.usedPowerUps.includes(powerUpType)) return;
 
     p.usedPowerUps.push(powerUpType);
@@ -411,6 +438,7 @@ function startQuestionTimer(io, arena) {
   if (arena.timerInterval) clearInterval(arena.timerInterval);
 
   arena.timeRemaining = arena.rules.secondsPerQuestion || 30;
+  arena.questionStartedAt = Date.now();
   arena.isPaused = false;
 
   arena.timerInterval = setInterval(() => {

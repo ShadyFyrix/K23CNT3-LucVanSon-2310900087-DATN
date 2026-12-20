@@ -1,60 +1,51 @@
-// exports.checkPermission = (resource, action) => {
-
-//   return async (req,res,next)=>{
-
-//     const user = req.user;
-
-//     const roles = user.roles;
-
-//     for(const role of roles){
-
-//       const r = await Role.findById(role).populate('permissions');
-
-//       const allowed = r.permissions.some(p => 
-//         p.resource === resource && p.action === action
-//       );
-
-//       if(allowed) return next();
-
-//     }
-
-//     return res.status(403).json({
-//       message:'Permission denied'
-//     });
-
-//   }
-
-// }
-
 const { PERMISSIONS } = require('../constants/permissions');
 
-/**
- * checkPermission: Kiểm tra quyền cụ thể
- * @param {String} requiredPermission - Mã quyền cần kiểm tra (lấy từ PERMISSIONS constant)
- */
+function collectUserPermissions(user) {
+  const permSet = new Set();
+  if (!user) return permSet;
+  if (user.role && typeof user.role === 'object' && Array.isArray(user.role.permissions)) {
+    user.role.permissions.forEach((p) => permSet.add(p));
+  }
+  if (Array.isArray(user.roles)) {
+    for (const r of user.roles) {
+      if (r && typeof r === 'object' && Array.isArray(r.permissions)) {
+        r.permissions.forEach((p) => permSet.add(p));
+      }
+    }
+  }
+  if (Array.isArray(user.permissions)) {
+    user.permissions.forEach((p) => permSet.add(p));
+  }
+  return permSet;
+}
+
 exports.checkPermission = (requiredPermission) => {
+  const requiredList = Array.isArray(requiredPermission) ? requiredPermission : [requiredPermission];
   return (req, res, next) => {
-    // 1. Kiểm tra xem thông tin user và role có tồn tại (đã qua middleware protect chưa)
-    if (!req.user || !req.user.role) {
-      return res.status(500).json({ success: false, message: 'Lỗi hệ thống: Không tìm thấy thông tin phân quyền' });
+    if (!req.user) {
+      return res.status(401).json({ success: false, message: 'Vui lòng đăng nhập để thực hiện thao tác này.' });
     }
 
-    const userPermissions = req.user.role.permissions || [];
+    const permSet = collectUserPermissions(req.user);
+    const primaryRoleName = (
+      typeof req.user.role === 'object' ? req.user.role?.name : req.user.role
+    )?.toLowerCase();
 
-    // 2. Logic kiểm tra:
-    // - Nếu user có quyền 'all' (SUPER_ADMIN) -> Cho qua luôn
-    // - Nếu user có mã quyền cụ thể trong danh sách -> Cho qua
-    const hasAccess = userPermissions.includes(PERMISSIONS.SUPER_ADMIN) || 
-                      userPermissions.includes(requiredPermission);
+    const hasAccess =
+      primaryRoleName === 'admin' ||
+      permSet.has(PERMISSIONS.SUPER_ADMIN) ||
+      requiredList.some((perm) => permSet.has(perm));
 
     if (!hasAccess) {
-      return res.status(403).json({ 
-        success: false, 
-        message: `Bạn không có quyền thực hiện hành động: ${requiredPermission}` 
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_PERMISSION',
+        message: `Bạn không có quyền thực hiện hành động: ${requiredList.join(' hoặc ')}`
       });
     }
 
-    // 3. Hợp lệ
-    next();
+    return next();
   };
 };
+
+exports.collectUserPermissions = collectUserPermissions;

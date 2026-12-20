@@ -1,7 +1,8 @@
 import os
-from fastapi import FastAPI
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16777216")
+
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from app.config import settings
 from app.api.routes import router as api_router
@@ -10,21 +11,25 @@ from app.core.hmac_auth import HmacInternalAuthMiddleware
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
-    description="ExamGuard AI - Face AI Proctoring Microservice with 3D Vector Mesh & ArcFace Recognition"
+    description="ExamGuard AI - Face AI Proctoring Microservice with 3D Vector Mesh & ArcFace Recognition",
+    docs_url="/docs" if settings.DEBUG else None,
+    redoc_url="/redoc" if settings.DEBUG else None,
+    openapi_url="/openapi.json" if settings.DEBUG else None,
 )
 
 # Thêm Middleware HMAC Bảo mật Service-to-Service (Node.js <-> Python AI)
 app.add_middleware(HmacInternalAuthMiddleware)
 
-# Cấu hình CORS: Cho phép các domain CRM chính thức, localhost và dải IP LAN nội bộ
-app.add_middleware(
-    CORSMiddleware,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|.*\.deepcode\.vn)(:\d+)?$",
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-)
+# Cấu hình CORS chặt chẽ (chỉ bật khi khai báo explicit CORS_ORIGINS hoặc chế độ DEBUG)
+_raw_cors = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
+if _raw_cors:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_raw_cors,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "x-internal-timestamp", "x-internal-signature", "x-internal-request-id"],
+    )
 
 app.include_router(api_router)
 app.include_router(api_router, prefix="/api")
@@ -32,19 +37,31 @@ app.include_router(api_router, prefix="/api")
 
 @app.get("/health", tags=["System"])
 def health_check():
+    minifasnet_exists = os.path.exists(settings.MINIFASNET_MODEL_PATH)
+    configured_mode = str(getattr(settings, "LIVENESS_MODE", "OPENCV_MULTICUE")).upper()
+    active_liveness_engine = (
+        "ONNX_MINIFASNET"
+        if (configured_mode == "ONNX_MINIFASNET" and minifasnet_exists)
+        else ("OFF" if configured_mode == "OFF" else "OPENCV_MULTICUE")
+    )
     return {
         "status": "healthy",
         "app_name": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "storage_type": settings.STORAGE_TYPE,
+        "liveness_mode": configured_mode,
+        "active_liveness_engine": active_liveness_engine,
         "models": {
             "yunet_exists": os.path.exists(settings.YUNET_MODEL_PATH),
-            "arcface_exists": os.path.exists(settings.ARCFACE_MODEL_PATH)
+            "arcface_exists": os.path.exists(settings.ARCFACE_MODEL_PATH),
+            "minifasnet_exists": minifasnet_exists,
         }
     }
 
 @app.get("/", response_class=HTMLResponse, tags=["Web UI"])
 def index():
+    if not settings.DEBUG:
+        raise HTTPException(status_code=404, detail="Debug UI is disabled in production.")
     html_content = """<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -1348,24 +1365,54 @@ def index():
                 const res = await fetch('/v1/faces/list');
                 const list = await res.json();
                 const tbody = document.getElementById('empTableBody');
+                tbody.textContent = '';
                 if (!list || list.length === 0) {
-                    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color: var(--text-muted);">Chưa có nhân viên nào được lưu khuôn mặt.</td></tr>`;
+                    const tr = document.createElement('tr');
+                    const td = document.createElement('td');
+                    td.colSpan = 4;
+                    td.style.textAlign = 'center';
+                    td.style.color = 'var(--text-muted)';
+                    td.textContent = 'Chưa có nhân viên nào được lưu khuôn mặt.';
+                    tr.appendChild(td);
+                    tbody.appendChild(tr);
                     return;
                 }
-                tbody.innerHTML = list.map(item => {
-                    const angles = item.registered_angles || ['straight'];
-                    const anglesBadge = angles.map(a => `<span style="background:#1e293b; color:#38bdf8; border:1px solid #334155; padding:1px 5px; border-radius:4px; font-size:10px; margin-right:3px;">${a}</span>`).join('');
-                    return `
-                    <tr>
-                        <td style="font-weight:600; color:#93c5fd;">${item.employee_id}</td>
-                        <td>${item.full_name || '—'}<br>${anglesBadge}</td>
-                        <td>${item.department || '—'}</td>
-                        <td>
-                            <button class="danger" style="padding:4px 8px; font-size:12px;" onclick="deleteEmployee('${item.employee_id}')">Xoá</button>
-                        </td>
-                    </tr>
-                    `;
-                }).join('');
+                list.forEach(item => {
+                    const tr = document.createElement('tr');
+
+                    const tdId = document.createElement('td');
+                    tdId.style.fontWeight = '600';
+                    tdId.style.color = '#93c5fd';
+                    tdId.textContent = String(item.employee_id || '');
+
+                    const tdName = document.createElement('td');
+                    tdName.appendChild(document.createTextNode(String(item.full_name || '—')));
+                    tdName.appendChild(document.createElement('br'));
+                    const angles = Array.isArray(item.registered_angles) ? item.registered_angles : ['straight'];
+                    angles.forEach(a => {
+                        const span = document.createElement('span');
+                        span.style.cssText = 'background:#1e293b; color:#38bdf8; border:1px solid #334155; padding:1px 5px; border-radius:4px; font-size:10px; margin-right:3px;';
+                        span.textContent = String(a);
+                        tdName.appendChild(span);
+                    });
+
+                    const tdDept = document.createElement('td');
+                    tdDept.textContent = String(item.department || '—');
+
+                    const tdAct = document.createElement('td');
+                    const btn = document.createElement('button');
+                    btn.className = 'danger';
+                    btn.style.cssText = 'padding:4px 8px; font-size:12px;';
+                    btn.textContent = 'Xoá';
+                    btn.addEventListener('click', () => deleteEmployee(String(item.employee_id || '')));
+                    tdAct.appendChild(btn);
+
+                    tr.appendChild(tdId);
+                    tr.appendChild(tdName);
+                    tr.appendChild(tdDept);
+                    tr.appendChild(tdAct);
+                    tbody.appendChild(tr);
+                });
             } catch (err) {
                 console.error(err);
             }

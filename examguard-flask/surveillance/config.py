@@ -78,3 +78,19 @@ class SurveillanceConfig:
     # 6. ĐÍCH WEBHOOK & TÍCH HỢP HỆ THỐNG
     NODE_CORE_WEBHOOK_URL = os.getenv("NODE_CORE_WEBHOOK_URL", "http://localhost:3011/api/proctor/webhook")
     INTERNAL_AI_SECRET = os.getenv("INTERNAL_AI_SECRET", "ExamGuard_AI_Internal_Microservice_Secret_Key_999")
+    ALLOW_LOCAL_CCTV_SOURCES = os.getenv("ALLOW_LOCAL_CCTV_SOURCES", "false").strip().lower() in ("true", "1", "yes")
+
+
+_WEAK_FLASK_SECRETS = {
+    "",
+    "ExamGuard_AI_Internal_Microservice_Secret_Key_999",
+    "ChangeMe_Internal_Secret_2026!",
+}
+_IS_PROD_FLASK = (
+    os.getenv("FLASK_ENV", "").strip().lower() == "production"
+    or os.getenv("NODE_ENV", "").strip().lower() == "production"
+)
+if _IS_PROD_FLASK and SurveillanceConfig.INTERNAL_AI_SECRET.strip() in _WEAK_FLASK_SECRETS:
+    raise RuntimeError(
+        "SECURITY ERROR: INTERNAL_AI_SECRET must be set to a strong non-default secret in production."
+    )

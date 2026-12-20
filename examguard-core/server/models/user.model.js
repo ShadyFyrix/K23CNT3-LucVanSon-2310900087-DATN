@@ -127,7 +127,9 @@ const UserSchema = new mongoose.Schema({
     faceDescriptor: { type: [Number], default: [] }
 }, { timestamps: true });
 
-// Tự động chuẩn hóa roles và role trước khi Mongoose validate để tránh lỗi CastError
+const { escapeRegex } = require('../configs/envValidator');
+
+// Tự động chuẩn hóa roles và role trước khi Mongoose validate để tránh lỗi CastError & Regex Injection
 UserSchema.pre('validate', async function() {
   try {
     const Role = mongoose.models.Role || require('./role.model');
@@ -136,7 +138,7 @@ UserSchema.pre('validate', async function() {
     if (this.role && typeof this.role === 'string') {
       const cleanRole = String(this.role).replace(/[\[\]'"`]/g, '').trim();
       if (!/^[0-9a-fA-F]{24}$/.test(cleanRole)) {
-        const found = await Role.findOne({ name: { $regex: new RegExp(`^${cleanRole}$`, 'i') } });
+        const found = await Role.findOne({ name: { $regex: new RegExp(`^${escapeRegex(cleanRole)}$`, 'i') } });
         if (found) {
           this.role = found._id;
         } else {
@@ -163,7 +165,7 @@ UserSchema.pre('validate', async function() {
           validRoleIds.push(new mongoose.Types.ObjectId(rStr));
         } else if (rStr) {
           // Thử tìm role theo name
-          const found = await Role.findOne({ name: { $regex: new RegExp(`^${rStr}$`, 'i') } });
+          const found = await Role.findOne({ name: { $regex: new RegExp(`^${escapeRegex(rStr)}$`, 'i') } });
           if (found) {
             validRoleIds.push(found._id);
           }

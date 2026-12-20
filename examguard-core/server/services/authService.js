@@ -1,47 +1,73 @@
-
-
 const User = require('../models/user.model');
+const TokenBlacklist = require('../models/tokenBlacklist.model');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const jwtConfig = require('../configs/jwt');
 
-const loginUser = async (email, password) => {
-  // 1. Tìm user và lôi thông tin Role + Roles + Permissions đi kèm
-  const user = await User.findOne({ email }).populate('role').populate('roles');
+function stripSensitiveUserFields(userObj) {
+  if (!userObj || typeof userObj !== 'object') return userObj;
+  delete userObj.password;
+  delete userObj.faceAngles;
+  delete userObj.faceDescriptor;
+  delete userObj.faceEmbedding;
+  delete userObj.faceEmbeddings;
+  delete userObj.face_embedding;
+  delete userObj.face_embeddings;
+  delete userObj.mean_embedding;
+  return userObj;
+}
 
-  if (!user) {
-    throw new Error("Sai email hoặc mật khẩu");
-  }
-
-  // 2. Kiểm tra password
-  const isMatch = await bcrypt.compare(password, user.password);
-  if (!isMatch) {
-    throw new Error("Sai email hoặc mật khẩu");
-  }
-
-  // 3. Tổng hợp danh sách quyền và tên tất cả vai trò được gán
+function aggregateRolesAndPermissions(user) {
   const permSet = new Set();
   const roleNames = [];
 
   if (user.role) {
     if (user.role.name) roleNames.push(user.role.name);
-    if (user.role.permissions && Array.isArray(user.role.permissions)) {
-      user.role.permissions.forEach(p => permSet.add(p));
+    if (Array.isArray(user.role.permissions)) {
+      user.role.permissions.forEach((p) => permSet.add(p));
     }
   }
 
-  if (user.roles && Array.isArray(user.roles)) {
-    user.roles.forEach(r => {
-      if (r.name && !roleNames.includes(r.name)) {
+  if (Array.isArray(user.roles)) {
+    user.roles.forEach((r) => {
+      if (r && r.name && !roleNames.includes(r.name)) {
         roleNames.push(r.name);
       }
-      if (r.permissions && Array.isArray(r.permissions)) {
-        r.permissions.forEach(p => permSet.add(p));
+      if (r && Array.isArray(r.permissions)) {
+        r.permissions.forEach((p) => permSet.add(p));
       }
     });
   }
 
-  const permissions = Array.from(permSet);
-  const primaryRoleName = roleNames.length > 0 ? roleNames[0] : 'No Role';
+  return {
+    permissions: Array.from(permSet),
+    roleNames,
+    primaryRoleName: roleNames.length > 0 ? roleNames[0] : 'No Role',
+  };
+}
+
+const loginUser = async (email, password) => {
+  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+    throw new Error('Email và mật khẩu không hợp lệ');
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const user = await User.findOne({ email: normalizedEmail }).populate('role').populate('roles');
+
+  if (!user) {
+    throw new Error('Sai email hoặc mật khẩu');
+  }
+
+  if (user.status && user.status !== 'active') {
+    throw new Error('Tài khoản đã bị khóa hoặc chưa được kích hoạt');
+  }
+
+  const isMatch = await bcrypt.compare(password, user.password);
+  if (!isMatch) {
+    throw new Error('Sai email hoặc mật khẩu');
+  }
+
+  const { permissions, roleNames, primaryRoleName } = aggregateRolesAndPermissions(user);
 
   const accessToken = jwt.sign(
     {
@@ -49,20 +75,19 @@ const loginUser = async (email, password) => {
       email: user.email,
       role: primaryRoleName,
       roles: roleNames,
-      permissions: permissions
+      permissions,
     },
-    process.env.JWT_SECRET || "examguard_default_secret",
-    { expiresIn: process.env.JWT_EXPIRES_IN || "1d" }
+    jwtConfig.secret,
+    { expiresIn: jwtConfig.expiresIn, algorithm: 'HS256' }
   );
 
   const refreshToken = jwt.sign(
-    { userId: user._id },
-    process.env.JWT_REFRESH_SECRET || "examguard_default_refresh_secret",
-    { expiresIn: process.env.JWT_REFRESH_EXPIRES || "7d" }
+    { id: user._id, userId: user._id },
+    jwtConfig.refreshSecret,
+    { expiresIn: jwtConfig.refreshExpiresIn, algorithm: 'HS256' }
   );
 
-  const userObj = user.toObject();
-  delete userObj.password;
+  const userObj = stripSensitiveUserFields(user.toObject());
 
   return {
     user: {
@@ -70,19 +95,30 @@ const loginUser = async (email, password) => {
       role: user.role || { name: primaryRoleName },
       roles: user.roles && user.roles.length > 0 ? user.roles : [user.role].filter(Boolean),
       roleNames,
-      permissions
+      permissions,
     },
     accessToken,
-    refreshToken
+    refreshToken,
   };
 };
 
-
 const registerUser = async (userData) => {
+  if (
+    process.env.NODE_ENV === 'production' &&
+    String(process.env.ALLOW_PUBLIC_REGISTER || 'false').toLowerCase() !== 'true'
+  ) {
+    const err = new Error('Chức năng tự đăng ký bị vô hiệu hóa trên môi trường chính thức. Vui lòng liên hệ Phòng Đào tạo / Quản trị viên.');
+    err.status = 403;
+    throw err;
+  }
 
-  const { email, password, fullName } = userData;
+  const { email, password, fullName } = userData || {};
+  if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || password.length < 6) {
+    throw new Error('Email hợp lệ và mật khẩu tối thiểu 6 ký tự là bắt buộc');
+  }
 
-  const existingUser = await User.findOne({ email });
+  const normalizedEmail = email.trim().toLowerCase();
+  const existingUser = await User.findOne({ email: normalizedEmail });
 
   if (existingUser) {
     throw new Error('Email này đã được sử dụng');
@@ -91,14 +127,16 @@ const registerUser = async (userData) => {
   const salt = await bcrypt.genSalt(10);
   const hashedPassword = await bcrypt.hash(password, salt);
 
+  // Luôn khóa cứng vai trò 'student' cho tài khoản tự đăng ký
   const Role = require('../models/role.model');
-  const defaultRole = await Role.findOne({ name: { $in: ['user', 'student', 'staff'] } });
+  const studentRole = await Role.findOne({ name: 'student' });
 
   const newUser = new User({
-    email,
+    email: normalizedEmail,
     password: hashedPassword,
-    fullName,
-    ...(defaultRole ? { role: defaultRole._id, roles: [defaultRole._id] } : {})
+    fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : normalizedEmail.split('@')[0],
+    status: 'active',
+    ...(studentRole ? { role: studentRole._id, roles: [studentRole._id] } : {}),
   });
 
   const savedUser = await newUser.save();
@@ -107,78 +145,96 @@ const registerUser = async (userData) => {
     _id: savedUser._id,
     email: savedUser.email,
     fullName: savedUser.fullName,
-    role: savedUser.role
+    role: savedUser.role,
   };
-
 };
 
-// Cập nhật luôn hàm getUserById để luôn lấy kèm quyền
 const getUserById = async (userId) => {
   const user = await User.findById(userId)
-    .select('-password')
-    .populate('role');
+    .select('-password -faceAngles -faceDescriptor')
+    .populate('role')
+    .populate('roles');
 
   if (!user) {
     throw new Error('User không tồn tại');
   }
 
+  const { permissions, roleNames, primaryRoleName } = aggregateRolesAndPermissions(user);
+  const userObj = stripSensitiveUserFields(user.toObject());
+
   return {
-    ...user._doc,
-    role: user.role ? user.role.name : null,
-    permissions: user.role ? user.role.permissions : []
+    ...userObj,
+    role: user.role || { name: primaryRoleName },
+    roles: user.roles && user.roles.length > 0 ? user.roles : [user.role].filter(Boolean),
+    roleNames,
+    permissions,
   };
 };
 
-
-
-
-/**
- * Lấy Access Token mới từ Refresh Token
- */
 const refreshToken = async (token) => {
   try {
-    // 1. Verify Refresh Token
-    const decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET || "examguard_default_refresh_secret");
+    const decoded = jwt.verify(token, jwtConfig.refreshSecret, { algorithms: ['HS256'] });
+    const userId = decoded.userId || decoded.id || decoded._id;
+    if (!userId) {
+      throw new Error('Token payload không hợp lệ');
+    }
 
-    // 2. Tìm User và lấy kèm thông tin Role/Permissions
-    const user = await User.findById(decoded.id).populate('role');
+    const user = await User.findById(userId).populate('role').populate('roles');
 
     if (!user) {
       throw new Error('User không tồn tại');
     }
 
-    if (user.status === 'inactive') {
+    if (user.status && user.status !== 'active') {
       throw new Error('Tài khoản đã bị khóa');
     }
 
-    // 3. Chuẩn bị dữ liệu cho Access Token mới
-    const permissions = user.role ? user.role.permissions : [];
-    const roleName = user.role ? user.role.name : 'No Role';
+    // Kiểm tra TokenBlacklist để đảm bảo phiên đã bị thu hồi / đổi mật khẩu / logout không thể làm mới
+    const tokenIssuedAt = decoded.iat ? new Date(decoded.iat * 1000) : new Date(0);
+    const blacklistEntry = await TokenBlacklist.findOne({
+      userId: user._id,
+      invalidatedBefore: { $gt: tokenIssuedAt },
+    }).lean();
+
+    if (blacklistEntry) {
+      throw new Error('Phiên đăng nhập đã bị thu hồi');
+    }
+
+    const { permissions, roleNames, primaryRoleName } = aggregateRolesAndPermissions(user);
 
     const newAccessToken = jwt.sign(
       {
         id: user._id,
         email: user.email,
-        role: roleName,
-        permissions: permissions
+        role: primaryRoleName,
+        roles: roleNames,
+        permissions,
       },
-      process.env.JWT_SECRET || "examguard_default_secret",
-      { expiresIn: process.env.JWT_EXPIRES_IN || "1h" }
+      jwtConfig.secret,
+      { expiresIn: jwtConfig.expiresIn, algorithm: 'HS256' }
     );
 
+    const userObj = stripSensitiveUserFields(user.toObject());
+
     return {
-      accessToken: newAccessToken
+      accessToken: newAccessToken,
+      user: {
+        ...userObj,
+        role: user.role || { name: primaryRoleName },
+        roles: user.roles && user.roles.length > 0 ? user.roles : [user.role].filter(Boolean),
+        roleNames,
+        permissions,
+      },
     };
   } catch (err) {
-    // Nếu token hết hạn hoặc sai, ném lỗi để Controller xử lý
     throw new Error('Refresh Token không hợp lệ hoặc đã hết hạn');
   }
 };
-
 
 module.exports = {
   registerUser,
   loginUser,
   getUserById,
-  refreshToken
+  refreshToken,
+  stripSensitiveUserFields,
 };

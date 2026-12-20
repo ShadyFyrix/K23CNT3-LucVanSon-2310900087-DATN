@@ -347,10 +347,11 @@ export default function Login() {
               </div>
             </form>
 
-            {/* Tactile Demo Role Selector */}
+            {/* Tactile Demo Role Selector (chỉ hiển thị ở môi trường phát triển DEV) */}
+            {import.meta.env.DEV && (
             <div className="mt-6 pt-5 border-t border-[var(--color-rule)] space-y-2.5">
               <div className="flex items-center justify-between text-[11px] text-[var(--color-muted)]">
-                <span className="font-semibold">Tài khoản trải nghiệm ĐATN</span>
+                <span className="font-semibold">Tài khoản trải nghiệm ĐATN (DEV)</span>
                 <span className="font-mono">Điền nhanh 1 chạm</span>
               </div>
               <div className="grid grid-cols-3 gap-2">
@@ -389,6 +390,7 @@ export default function Login() {
                 })}
               </div>
             </div>
+            )}
           </div>
         </motion.div>
 

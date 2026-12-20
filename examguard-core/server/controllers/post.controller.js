@@ -1,5 +1,33 @@
 const Post = require('../models/post.model');
 const { getUserRoleNames, userHasAnyRole } = require('../utils/roleHelper');
+const { escapeRegex } = require('../configs/envValidator');
+
+function sanitizeSafeUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+  } catch (_) {}
+  return '';
+}
+
+function canUserViewPost(user, post) {
+  if (!post) return false;
+  if (post.targetType === 'all' || !post.targetType) return true;
+  if (!user) return false;
+  if (userHasAnyRole(user, ['admin', 'superadmin', 'manager'])) return true;
+  if (post.author && String(post.author) === String(user._id)) return true;
+  if (post.targetType === 'department' && user.department && (post.targetDepartments || []).includes(user.department)) return true;
+  if (post.targetType === 'roles') {
+    const roles = getUserRoleNames(user);
+    if (roles.some((r) => (post.targetRoles || []).includes(r))) return true;
+  }
+  if (post.targetType === 'users' && (post.targetUsers || []).some((u) => String(u) === String(user._id))) return true;
+  return false;
+}
 
 // 1. Lấy danh sách tin tức (Lọc theo phân quyền người xem)
 exports.getPosts = async (req, res) => {
@@ -21,10 +49,11 @@ exports.getPosts = async (req, res) => {
       filter.isPinned = true;
     }
 
-    if (search) {
+    if (search && typeof search === 'string') {
+      const safeSearch = escapeRegex(search.trim());
       filter.$or = [
-        { title: { $regex: search, $options: 'i' } },
-        { content: { $regex: search, $options: 'i' } }
+        { title: { $regex: safeSearch, $options: 'i' } },
+        { content: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
@@ -87,6 +116,11 @@ exports.createPost = async (req, res) => {
       });
     }
 
+    const safeAttachments = Array.isArray(attachments)
+      ? attachments.map((a) => (typeof a === 'string' ? sanitizeSafeUrl(a) : '')).filter(Boolean)
+      : [];
+    const safeActionLink = sanitizeSafeUrl(actionLink);
+
     const post = await Post.create({
       title,
       content,
@@ -97,8 +131,8 @@ exports.createPost = async (req, res) => {
       targetDepartments,
       targetRoles,
       targetUsers,
-      attachments,
-      actionLink: actionLink || '',
+      attachments: safeAttachments,
+      actionLink: safeActionLink,
       actionText: actionText || '',
       examSessionCode: examSessionCode || ''
     });
@@ -143,7 +177,24 @@ exports.updatePost = async (req, res) => {
       });
     }
 
-    const updated = await Post.findByIdAndUpdate(id, { $set: req.body }, { returnDocument: 'after' })
+    const allowedFields = [
+      'title', 'content', 'category', 'isPinned', 'targetType',
+      'targetDepartments', 'targetRoles', 'targetUsers', 'actionText', 'examSessionCode',
+    ];
+    const updatePayload = {};
+    for (const k of allowedFields) {
+      if (req.body[k] !== undefined) updatePayload[k] = req.body[k];
+    }
+    if (req.body.actionLink !== undefined) {
+      updatePayload.actionLink = sanitizeSafeUrl(req.body.actionLink);
+    }
+    if (Array.isArray(req.body.attachments)) {
+      updatePayload.attachments = req.body.attachments
+        .map((a) => (typeof a === 'string' ? sanitizeSafeUrl(a) : ''))
+        .filter(Boolean);
+    }
+
+    const updated = await Post.findByIdAndUpdate(id, { $set: updatePayload }, { returnDocument: 'after' })
       .populate('author', 'fullName email avatar department role roles')
       .populate('comments.user', 'fullName email avatar');
 
@@ -213,6 +264,9 @@ exports.toggleLike = async (req, res) => {
         message: 'Không tìm thấy bài viết'
       });
     }
+    if (!canUserViewPost(req.user, post)) {
+      return res.status(403).json({ success: false, message: 'Bạn không thuộc phạm vi xem bản tin này.' });
+    }
 
     const userIdStr = userId.toString();
     const hasLiked = post.likes.some(u => (u._id || u).toString() === userIdStr);
@@ -256,6 +310,9 @@ exports.addComment = async (req, res) => {
         success: false,
         message: 'Không tìm thấy bài viết'
       });
+    }
+    if (!canUserViewPost(req.user, post)) {
+      return res.status(403).json({ success: false, message: 'Bạn không thuộc phạm vi xem bản tin này.' });
     }
 
     post.comments.push({

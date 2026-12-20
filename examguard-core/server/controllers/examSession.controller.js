@@ -28,6 +28,42 @@ const {
   parseStudentListFile,
   buildStudentTemplateBuffer,
 } = require('../utils/studentListFileParser');
+const { escapeRegex, maskStreamUrl } = require('../configs/envValidator');
+const { isAdminUser } = require('../middlewares/examAuth.middleware');
+
+function sanitizeRoomCredentials(roomObj, isAdmin) {
+  if (!roomObj || isAdmin) return roomObj;
+  const copy = typeof roomObj.toObject === 'function' ? roomObj.toObject() : { ...roomObj };
+  if (copy.rtspCameraUrl) copy.rtspCameraUrl = maskStreamUrl(copy.rtspCameraUrl);
+  if (Array.isArray(copy.cameras)) {
+    copy.cameras = copy.cameras.map((cam) => ({
+      ...(typeof cam.toObject === 'function' ? cam.toObject() : cam),
+      streamUrl: cam.streamUrl ? maskStreamUrl(cam.streamUrl) : cam.streamUrl
+    }));
+  }
+  return copy;
+}
+
+const DISCIPLINE_MULTIPLIERS = {
+  NONE: 1.0,
+  REPRIMAND_25: 0.75,
+  WARNING_50: 0.5,
+  SUSPENSION_0: 0.0
+};
+
+function remapShuffledOptionChoice(choice, perm) {
+  if (!Array.isArray(perm) || perm.length === 0 || choice === undefined || choice === null || choice === '') {
+    return choice;
+  }
+  if (Array.isArray(choice)) {
+    return choice.map((v) => {
+      const idx = Number(v);
+      return Number.isInteger(idx) && perm[idx] !== undefined ? perm[idx] : v;
+    });
+  }
+  const idx = Number(choice);
+  return Number.isInteger(idx) && perm[idx] !== undefined ? perm[idx] : choice;
+}
 
 function buildProctorConfig(examType = 'LAB_PC', customConfig = {}) {
   const type = String(examType || 'LAB_PC').toUpperCase();
@@ -340,9 +376,15 @@ async function autoSubmitRemainingStudents(sessionId, reason = 'AUTO_TIME_EXPIRE
         for (let i = 0; i < examPaper.questions.length; i++) {
           const q = examPaper.questions[i];
           const qKey = q._id ? q._id.toString() : String(i);
-          const studentChoice = submittedAnswers[qKey] !== undefined
+          const rawChoice = submittedAnswers[qKey] !== undefined
             ? submittedAnswers[qKey]
             : submittedAnswers[i];
+          const perm = examStudent.shuffleMapping
+            ? (typeof examStudent.shuffleMapping.get === 'function'
+                ? examStudent.shuffleMapping.get(qKey)
+                : examStudent.shuffleMapping[qKey])
+            : null;
+          const studentChoice = remapShuffledOptionChoice(rawChoice, perm);
 
           const qType = q.type || 'MULTIPLE_CHOICE';
           const qScore = Number(q.score) || 1;
@@ -407,11 +449,14 @@ async function autoSubmitRemainingStudents(sessionId, reason = 'AUTO_TIME_EXPIRE
         }
         await existingSub.save();
 
-        examStudent.status = 'SUBMITTED';
+        const mult = DISCIPLINE_MULTIPLIERS[examStudent.disciplinePenalty || 'NONE'] ?? 1.0;
+        const penalizedScore = parseFloat((calculatedScore * mult).toFixed(2));
+        examStudent.status = examStudent.disciplinePenalty === 'SUSPENSION_0' ? 'SUSPENDED' : 'SUBMITTED';
         examStudent.submittedAt = examStudent.submittedAt || nowTs;
         examStudent.autoGradeScore = calculatedScore;
-        if (examStudent.adjustedScore === null || examStudent.adjustedScore === undefined) {
-          examStudent.officialScore = calculatedScore;
+        examStudent.adjustedScore = penalizedScore;
+        if (examStudent.officialScore === null || examStudent.officialScore === undefined) {
+          examStudent.officialScore = penalizedScore;
         }
         await examStudent.save();
       }
@@ -1175,9 +1220,10 @@ exports.getExamSessions = async (req, res) => {
       ];
     }
     if (search) {
+      const safeSearch = escapeRegex(search);
       const searchConditions = [
-        { code: { $regex: search, $options: 'i' } },
-        { title: { $regex: search, $options: 'i' } },
+        { code: { $regex: safeSearch, $options: 'i' } },
+        { title: { $regex: safeSearch, $options: 'i' } },
       ];
       if (filter.$or) {
         filter.$and = [{ $or: filter.$or }, { $or: searchConditions }];
@@ -1216,36 +1262,11 @@ exports.getExamSessions = async (req, res) => {
       statsMap.set(String(st._id), st);
     }
 
-    const now = new Date();
-    for (const session of sessions) {
-      const startTime = session.startTime ? new Date(session.startTime) : new Date();
-      const durationMs = (session.durationMinutes || 60) * 60 * 1000;
-      const endTime = session.endTime ? new Date(session.endTime) : new Date(startTime.getTime() + durationMs);
-      const sStats = statsMap.get(String(session._id));
-      const maxExtraMs = (Number(sStats?.maxExtraMinutes) || 0) * 60 * 1000;
-      const effectiveEndMs = endTime.getTime() + maxExtraMs;
-
-      if (session.status !== 'COMPLETED' && session.status !== 'CANCELLED') {
-        if (now.getTime() > effectiveEndMs) {
-          session.status = 'COMPLETED';
-          if (session.gradingStatus === 'NOT_GRADED') {
-            session.gradingStatus = 'AUTO_GRADED';
-          }
-          await ExamSession.findByIdAndUpdate(session._id, {
-            status: 'COMPLETED',
-            gradingStatus: session.gradingStatus,
-          });
-          await autoSubmitRemainingStudents(session._id);
-        } else if (now.getTime() >= startTime.getTime() && now.getTime() <= effectiveEndMs && session.status === 'SCHEDULED') {
-          session.status = 'IN_PROGRESS';
-          await ExamSession.findByIdAndUpdate(session._id, { status: 'IN_PROGRESS' });
-        }
-      }
-    }
-
+    const isAdmin = isAdminUser(req.user);
     const enriched = sessions.map((s) => {
       const plain = s.toObject();
       plain.studentCount = statsMap.get(String(s._id))?.studentCount || 0;
+      if (plain.room) plain.room = sanitizeRoomCredentials(plain.room, isAdmin);
       return plain;
     });
 
@@ -1360,14 +1381,31 @@ exports.getExamSessionDetail = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
     }
 
-    const students = await ExamStudent.find({ session: session._id })
+    const studentsRaw = await ExamStudent.find({ session: session._id })
+      .select('-sessionAnchorEmbedding')
       .populate('student', 'fullName name studentCode email phone faceImage isFaceKyc avatar')
       .sort({ seatRow: 1, seatCol: 1 });
+
+    const isAdmin = isAdminUser(req.user);
+    const canRevealBlindCode = isAdmin || ['APPROVED', 'PUBLISHED'].includes(session.gradingStatus);
+
+    const sessionObj = session.toObject();
+    if (sessionObj.room) {
+      sessionObj.room = sanitizeRoomCredentials(sessionObj.room, isAdmin);
+    }
+
+    const students = studentsRaw.map((st) => {
+      const obj = st.toObject();
+      if (!canRevealBlindCode) {
+        obj.blindCode = '[ẨN PHÁCH]';
+      }
+      return obj;
+    });
 
     return res.json({
       success: true,
       data: {
-        session,
+        session: sessionObj,
         students,
       },
     });

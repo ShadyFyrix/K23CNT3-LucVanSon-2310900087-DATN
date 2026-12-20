@@ -1,22 +1,19 @@
 const express = require('express');
 const router = express.Router();
-
 const classController = require('../controllers/class.controller');
+const authMiddleware = require('../middlewares/authMiddleware');
+const { requireStaffOrAdmin } = require('../middlewares/examAuth.middleware');
+const { checkPermission } = require('../middlewares/permission.middleware');
+const { PERMISSIONS } = require('../constants/permissions');
 
-router.post('/', classController.createClass);
-
+router.use(authMiddleware);
 router.get('/', classController.getClasses);
-
 router.get('/:id', classController.getClassById);
-
-router.put('/:id', classController.updateClass);
-
-router.delete('/:id', classController.deleteClass);
-
-router.post('/:classId/students', classController.addStudent);
-
-router.delete('/:classId/students', classController.removeStudent);
-
-router.get('/:classId/students', classController.getClassStudents);
+router.get('/:classId/students', requireStaffOrAdmin, classController.getClassStudents);
+router.post('/', checkPermission(PERMISSIONS.CLASSES.MANAGE), classController.createClass);
+router.put('/:id', checkPermission(PERMISSIONS.CLASSES.MANAGE), classController.updateClass);
+router.delete('/:id', checkPermission(PERMISSIONS.CLASSES.MANAGE), classController.deleteClass);
+router.post('/:classId/students', checkPermission(PERMISSIONS.CLASSES.MANAGE), classController.addStudent);
+router.delete('/:classId/students', checkPermission(PERMISSIONS.CLASSES.MANAGE), classController.removeStudent);
 
 module.exports = router;

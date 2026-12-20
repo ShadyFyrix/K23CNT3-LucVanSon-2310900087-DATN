@@ -14,6 +14,8 @@ const STAFF_OR_ADMIN_ROLES = new Set([
   'proctor',
   'giam_thi',
   'staff',
+  'academic',
+  'giao_vu',
   'academic_staff',
   'inspector',
   'thanh_tra',
@@ -81,30 +83,95 @@ async function enforceProctorTimeWindow(req, res, next) {
     }
 
     let session = null;
-    const directSessionId = req.params.sessionId || req.body?.sessionId || req.query?.sessionId;
-    if (directSessionId) {
-      session = await ExamSession.findById(directSessionId).select('startTime endTime status code title proctorConfig');
-    } else if (req.params.examStudentId) {
-      const es = await ExamStudent.findById(req.params.examStudentId).populate('session', 'startTime endTime status code title proctorConfig');
+    const studentRefId =
+      req.params?.examStudentId ||
+      req.body?.examStudentId ||
+      req.body?.sessionStudentId ||
+      null;
+    const violationRefId =
+      req.params?.violationId ||
+      req.body?.violationId ||
+      null;
+    const paramSessionId = req.params?.sessionId || null;
+    const paramId = req.params?.id || null;
+
+    // Ưu tiên truy vết từ bản ghi mục tiêu (student / violation) để ngăn tham số ?sessionId= giả vượt rào
+    if (studentRefId) {
+      const es = await ExamStudent.findById(studentRefId).populate(
+        'session',
+        'startTime endTime status code title proctorConfig proctor1 proctor2 inspector'
+      );
       session = es?.session || null;
-    } else if (req.params.violationId) {
-      const v = await ExamViolation.findById(req.params.violationId).populate('session', 'startTime endTime status code title proctorConfig');
+    } else if (violationRefId) {
+      const v = await ExamViolation.findById(violationRefId).populate(
+        'session',
+        'startTime endTime status code title proctorConfig proctor1 proctor2 inspector'
+      );
       session = v?.session || null;
-    } else if (req.params.id) {
-      // Thử tìm theo ExamSession trước, nếu không thấy thì thử ExamStudent hoặc ExamViolation
-      session = await ExamSession.findById(req.params.id).select('startTime endTime status code title proctorConfig');
+    } else if (paramSessionId) {
+      session = await ExamSession.findById(paramSessionId).select(
+        'startTime endTime status code title proctorConfig proctor1 proctor2 inspector'
+      );
+    } else if (paramId) {
+      session = await ExamSession.findById(paramId).select(
+        'startTime endTime status code title proctorConfig proctor1 proctor2 inspector'
+      );
       if (!session) {
-        const es = await ExamStudent.findById(req.params.id).populate('session', 'startTime endTime status code title proctorConfig');
+        const es = await ExamStudent.findById(paramId).populate(
+          'session',
+          'startTime endTime status code title proctorConfig proctor1 proctor2 inspector'
+        );
         if (es?.session) session = es.session;
       }
       if (!session) {
-        const v = await ExamViolation.findById(req.params.id).populate('session', 'startTime endTime status code title proctorConfig');
+        const v = await ExamViolation.findById(paramId).populate(
+          'session',
+          'startTime endTime status code title proctorConfig proctor1 proctor2 inspector'
+        );
         if (v?.session) session = v.session;
       }
+    } else if (req.body?.sessionId) {
+      session = await ExamSession.findById(req.body.sessionId).select(
+        'startTime endTime status code title proctorConfig proctor1 proctor2 inspector'
+      );
     }
 
+    // Fail-closed: nếu tuyến can thiệp không truy ra được ca thi mục tiêu -> từ chối
     if (!session || !session.startTime || !session.endTime) {
-      return next();
+      return res.status(404).json({
+        success: false,
+        code: 'PROCTOR_SESSION_NOT_FOUND',
+        message: 'RULE-SEC-03: Không xác định được ca thi hợp lệ để thực hiện quyền coi thi.'
+      });
+    }
+
+    // Kiểm tra phân công coi thi nếu ca thi có gán danh sách giám thị/thanh tra cụ thể
+    const assignedStaff = [session.proctor1, session.proctor2, session.inspector]
+      .filter(Boolean)
+      .map((x) => String(typeof x === 'object' && x._id ? x._id : x));
+    if (assignedStaff.length > 0) {
+      const reqUserIds = new Set(
+        [req.user._id, req.user.id, req.user.teacherId].filter(Boolean).map(String)
+      );
+      let isAssigned = assignedStaff.some((sid) => reqUserIds.has(sid));
+      if (!isAssigned && req.user.email) {
+        try {
+          const Teacher = require('../models/teacher.model');
+          const tDoc = await Teacher.findOne({
+            $or: [{ userId: req.user._id }, { email: req.user.email }]
+          }).select('_id').lean();
+          if (tDoc && assignedStaff.includes(String(tDoc._id))) {
+            isAssigned = true;
+          }
+        } catch (_) {}
+      }
+      if (!isAssigned) {
+        return res.status(403).json({
+          success: false,
+          code: 'PROCTOR_NOT_ASSIGNED',
+          message: 'RULE-SEC-03: Bạn không được phân công coi thi / thanh tra cho ca thi này.'
+        });
+      }
     }
 
     const { resolveEffectiveSessionConfig } = require('../utils/proctorConfig.helper');
@@ -132,7 +199,7 @@ async function enforceProctorTimeWindow(req, res, next) {
   } catch (err) {
     return res.status(500).json({
       success: false,
-      message: 'Lỗi kiểm tra khung giờ coi thi: ' + err.message
+      message: 'Lỗi kiểm tra khung giờ coi thi.'
     });
   }
 }
@@ -160,9 +227,9 @@ function requireAdmin(req, res, next) {
 /**
  * Chống IDOR: Kiểm tra req.user có phải chính chủ của examStudent hoặc là Cán bộ/Admin không.
  */
-function verifyCandidateOwnership(user, examStudent) {
+function verifyCandidateOwnership(user, examStudent, options = { allowStaff: true }) {
   if (!user || !examStudent) return false;
-  if (isStaffOrAdminUser(user)) return true;
+  if (options?.allowStaff !== false && isStaffOrAdminUser(user)) return true;
 
   const reqUserId = user._id ? String(user._id) : null;
   const reqEmail = user.email ? String(user.email).trim().toLowerCase() : null;

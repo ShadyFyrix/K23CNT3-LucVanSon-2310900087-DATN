@@ -1,7 +1,10 @@
 const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const User = require('../models/user.model');
-const { isStaffOrAdminUser } = require('../middlewares/examAuth.middleware');
+const ExamStudent = require('../models/examStudent.model');
+const TokenBlacklist = require('../models/tokenBlacklist.model');
+const { isStaffOrAdminUser, verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
 
 let io = null;
 
@@ -17,10 +20,10 @@ function parseSocketCookie(cookieHeader = '', name = 'accessToken') {
 /**
  * Socket.IO Manager for ExamGuard AI Realtime Proctoring
  */
-function initSocket(server) {
+function initSocket(server, corsOptions) {
   io = new Server(server, {
-    cors: {
-      origin: true,
+    cors: corsOptions || {
+      origin: false,
       methods: ['GET', 'POST'],
       credentials: true
     },
@@ -40,35 +43,50 @@ function initSocket(server) {
       const cookieStr = socket.handshake.headers?.cookie || '';
       const authToken =
         socket.handshake.auth?.token ||
-        (socket.handshake.headers?.authorization && socket.handshake.headers.authorization.split(' ')[1]) ||
-        parseSocketCookie(cookieStr, 'accessToken');
+        (socket.handshake.headers?.authorization && socket.handshake.headers.authorization.split(' ')[1]);
       const refreshCookieToken = parseSocketCookie(cookieStr, 'refreshToken');
 
       const jwtConfig = require('../configs/jwt');
       let decoded = null;
+      let tokenUsed = null;
       if (authToken) {
         try {
-          decoded = jwt.verify(authToken, jwtConfig.secret);
+          decoded = jwt.verify(authToken, jwtConfig.secret, { algorithms: ['HS256'] });
+          tokenUsed = authToken;
         } catch (accessErr) {
           if (refreshCookieToken) {
-            decoded = jwt.verify(refreshCookieToken, process.env.JWT_REFRESH_SECRET || jwtConfig.secret);
+            decoded = jwt.verify(refreshCookieToken, jwtConfig.refreshSecret, { algorithms: ['HS256'] });
+            tokenUsed = refreshCookieToken;
           } else {
             throw accessErr;
           }
         }
       } else if (refreshCookieToken) {
-        decoded = jwt.verify(refreshCookieToken, process.env.JWT_REFRESH_SECRET || jwtConfig.secret);
+        decoded = jwt.verify(refreshCookieToken, jwtConfig.refreshSecret, { algorithms: ['HS256'] });
+        tokenUsed = refreshCookieToken;
       } else {
         // Cho phép khách Quiz Arena (PIN guest) kết nối; các event giám thị sẽ kiểm tra socket.isAuthenticated
         return next();
       }
 
       const userId = decoded?.id || decoded?.userId || decoded?._id;
+      if (tokenUsed) {
+        const tokenIssuedAt = decoded?.iat ? new Date(decoded.iat * 1000) : new Date(0);
+        const orConds = [{ token: tokenUsed }];
+        if (userId) {
+          orConds.push({ userId, invalidatedBefore: { $gt: tokenIssuedAt } });
+        }
+        const blacklisted = await TokenBlacklist.findOne({ $or: orConds }).lean();
+        if (blacklisted) {
+          return next(new Error('Unauthorized: Token revoked'));
+        }
+      }
+
       const user = userId
         ? await User.findById(userId).populate('role').populate('roles')
         : null;
 
-      if (!user || user.status === 'inactive') {
+      if (!user || user.status !== 'active') {
         return next(new Error('Unauthorized: Invalid or inactive socket user'));
       }
 
@@ -119,16 +137,44 @@ function initSocket(server) {
     registerQuizArenaHandlers(io, socket);
 
     // 1. Thí sinh hoặc Giám thị tham gia vào phòng thi (phân tách room Giám thị & phòng chung)
-    socket.on('join_session', ({ sessionId, role, studentId, examStudentId, candidateCode }) => {
+    socket.on('join_session', async ({ sessionId, role, studentId, examStudentId, candidateCode } = {}) => {
       if (!sessionId || !socket.isAuthenticated) return;
+      const effectiveRole = socket.isStaff && role !== 'student' ? (role || 'proctor') : 'student';
+
+      let verifiedExamStudentId = null;
+      let verifiedStudentId = null;
+      let verifiedCandidateCode = candidateCode || null;
+
+      if (effectiveRole === 'student') {
+        if (!examStudentId || !mongoose.Types.ObjectId.isValid(String(examStudentId))) {
+          return;
+        }
+        try {
+          const examStudent = await ExamStudent.findById(examStudentId).populate('student');
+          if (!examStudent || String(examStudent.session) !== String(sessionId)) {
+            return;
+          }
+          if (!verifyCandidateOwnership(socket.user, examStudent, { allowStaff: false })) {
+            return;
+          }
+          verifiedExamStudentId = String(examStudent._id);
+          verifiedStudentId = String(examStudent.student?._id || examStudent.student || '');
+          verifiedCandidateCode = examStudent.candidateCode || null;
+        } catch (_) {
+          return;
+        }
+      } else {
+        verifiedExamStudentId = examStudentId ? String(examStudentId) : null;
+        verifiedStudentId = studentId ? String(studentId) : null;
+      }
+
       const room = `session_${sessionId}`;
       socket.join(room);
-      socket.sessionId = sessionId;
-      // Chỉ tin cậy role proctor/staff khi JWT đã xác thực isStaff
-      const effectiveRole = socket.isStaff && role !== 'student' ? (role || 'proctor') : 'student';
+      socket.sessionId = String(sessionId);
       socket.userRole = effectiveRole;
-      socket.studentId = studentId ? String(studentId) : null;
-      socket.examStudentId = examStudentId ? String(examStudentId) : null;
+      socket.studentId = verifiedStudentId;
+      socket.examStudentId = verifiedExamStudentId;
+      socket.candidateCode = verifiedCandidateCode;
 
       if (effectiveRole !== 'student' && socket.isStaff) {
         socket.join(`proctors_${sessionId}`);
@@ -142,9 +188,12 @@ function initSocket(server) {
         }
       } else if (socket.examStudentId) {
         socket.join(`student_${socket.examStudentId}`);
+        if (socket.studentId) {
+          socket.join(`student_uid_${socket.studentId}`);
+        }
       }
 
-      console.log(`🔌 [Socket.IO] ${effectiveRole} ${candidateCode || socket.userId || socket.id} joined ${room}`);
+      console.log(`🔌 [Socket.IO] ${effectiveRole} ${socket.candidateCode || socket.userId || socket.id} joined ${room}`);
 
       // Thông báo cho Giám thị trong phòng biết có thí sinh vừa online
       if (effectiveRole === 'student') {
@@ -154,7 +203,7 @@ function initSocket(server) {
         io.to(`proctors_${sessionId}`).emit('student:online', {
           studentId: socket.studentId,
           examStudentId: socket.examStudentId,
-          candidateCode,
+          candidateCode: socket.candidateCode,
           socketId: socket.id,
           timestamp: new Date()
         });
@@ -171,33 +220,35 @@ function initSocket(server) {
       }
     });
 
-    // 2. Thí sinh gửi heartbeat / ping giữ kết nối
-    socket.on('student:heartbeat', ({ sessionId, studentId, examStudentId, candidateCode, currentQuestion, trustScore }) => {
-      if (!sessionId || !socket.isAuthenticated) return;
-      io.to(`proctors_${sessionId}`).emit('proctor:student_heartbeat', {
-        studentId,
-        examStudentId: examStudentId || socket.examStudentId,
-        candidateCode,
+    // 2. Thí sinh gửi heartbeat / ping giữ kết nối (bỏ qua ID & trustScore do client tự gửi)
+    socket.on('student:heartbeat', ({ currentQuestion } = {}) => {
+      if (!socket.isAuthenticated || !socket.sessionId || !socket.examStudentId) return;
+      io.to(`proctors_${socket.sessionId}`).emit('proctor:student_heartbeat', {
+        studentId: socket.studentId,
+        examStudentId: socket.examStudentId,
+        candidateCode: socket.candidateCode,
         currentQuestion,
-        trustScore,
         lastActive: new Date()
       });
     });
 
-    // 3. Giám thị gửi cảnh báo trực tiếp đến thí sinh (Chỉ Staff/Admin)
-    socket.on('proctor:send_warning', ({ sessionId, studentId, message, penalty }) => {
+    // 3. Giám thị gửi cảnh báo trực tiếp đến thí sinh (Chỉ Staff/Admin, gửi đích danh room thí sinh)
+    socket.on('proctor:send_warning', ({ sessionId, studentId, examStudentId, message, penalty } = {}) => {
       if (!sessionId || !socket.isStaff) return;
-      io.to(`session_${sessionId}`).emit(`student:warning:${studentId}`, {
+      const targetRoom = examStudentId
+        ? `student_${String(examStudentId)}`
+        : (studentId ? `student_uid_${String(studentId)}` : null);
+      if (!targetRoom) return;
+      io.to(targetRoom).emit(`student:warning:${studentId}`, {
         message: message || 'Yêu cầu tập trung làm bài, nhìn thẳng vào màn hình!',
         penalty: penalty || 5,
         timestamp: new Date()
       });
     });
 
-    // 3b. Giám thị bật/tắt luồng webcam trực tiếp theo yêu cầu (Chỉ Staff/Admin)
-    socket.on('proctor:watch_student', ({ sessionId, studentId, examStudentId }) => {
+    // 3b. Giám thị bật/tắt luồng webcam trực tiếp theo yêu cầu (Chỉ Staff/Admin, gửi riêng room thí sinh)
+    socket.on('proctor:watch_student', ({ sessionId, studentId, examStudentId } = {}) => {
       if (!sessionId || !socket.isStaff) return;
-      // Đảm bảo socket giám thị chắc chắn nằm trong room proctors_${sessionId} để nhận frame trả về
       socket.join(`session_${sessionId}`);
       socket.join(`proctors_${sessionId}`);
       if (examStudentId) {
@@ -205,14 +256,17 @@ function initSocket(server) {
         if (!activeSeatWatchers.has(key)) activeSeatWatchers.set(key, new Set());
         activeSeatWatchers.get(key).add(socket.id);
       }
-      io.to(`session_${sessionId}`).emit('student:live_feed_request', {
+      const targetRoom = examStudentId
+        ? `student_${String(examStudentId)}`
+        : (studentId ? `student_uid_${String(studentId)}` : `session_${sessionId}`);
+      io.to(targetRoom).emit('student:live_feed_request', {
         enabled: true,
         studentId: studentId ? String(studentId) : undefined,
         examStudentId: examStudentId ? String(examStudentId) : undefined
       });
     });
 
-    socket.on('proctor:unwatch_student', ({ sessionId, studentId, examStudentId }) => {
+    socket.on('proctor:unwatch_student', ({ sessionId, studentId, examStudentId } = {}) => {
       if (!sessionId || !socket.isStaff) return;
       let stillWatched = false;
       if (examStudentId) {
@@ -228,7 +282,10 @@ function initSocket(server) {
         }
       }
       if (!stillWatched) {
-        io.to(`session_${sessionId}`).emit('student:live_feed_request', {
+        const targetRoom = examStudentId
+          ? `student_${String(examStudentId)}`
+          : (studentId ? `student_uid_${String(studentId)}` : `session_${sessionId}`);
+        io.to(targetRoom).emit('student:live_feed_request', {
           enabled: false,
           studentId: studentId ? String(studentId) : undefined,
           examStudentId: examStudentId ? String(examStudentId) : undefined
@@ -236,12 +293,12 @@ function initSocket(server) {
       }
     });
 
-    // Khung hình webcam thí sinh CHỈ gửi tới room riêng của Giám thị (dùng volatile tránh dồn hàng đợi gây giật lag)
-    socket.on('student:live_frame', ({ sessionId, examStudentId, studentId, frameBase64, pose, timestamp }) => {
-      if (!sessionId || !frameBase64 || !socket.isAuthenticated) return;
-      io.volatile.to(`proctors_${sessionId}`).emit('proctor:student_live_frame', {
-        examStudentId: examStudentId || socket.examStudentId,
-        studentId: studentId || socket.studentId,
+    // Khung hình webcam thí sinh CHỈ gửi tới room riêng của Giám thị (ID lấy từ phiên xác thực)
+    socket.on('student:live_frame', ({ frameBase64, pose, timestamp } = {}) => {
+      if (!frameBase64 || !socket.isAuthenticated || !socket.sessionId || !socket.examStudentId) return;
+      io.volatile.to(`proctors_${socket.sessionId}`).emit('proctor:student_live_frame', {
+        examStudentId: socket.examStudentId,
+        studentId: socket.studentId,
         frameBase64,
         pose: pose || null,
         timestamp: timestamp || Date.now()
@@ -257,7 +314,7 @@ function initSocket(server) {
             activeSeatWatchers.delete(key);
             const [sId, exId] = key.split(':');
             if (sId && exId) {
-              io.to(`session_${sId}`).emit('student:live_feed_request', {
+              io.to(`student_${exId}`).emit('student:live_feed_request', {
                 enabled: false,
                 examStudentId: exId
               });
@@ -305,11 +362,16 @@ function emitStudentUpdate(sessionId, studentData) {
 }
 
 /**
- * Phát cảnh báo đích danh tới thí sinh qua Socket.IO
+ * Phát cảnh báo đích danh tới thí sinh qua Socket.IO (riêng room thí sinh)
  */
-function emitDirectWarning(sessionId, studentId, warningData) {
+function emitDirectWarning(sessionId, studentId, warningData, examStudentId = null) {
   if (!io || !sessionId) return;
-  io.to(`session_${sessionId}`).emit(`student:warning:${studentId}`, warningData);
+  if (examStudentId) {
+    io.to(`student_${String(examStudentId)}`).emit(`student:warning:${studentId}`, warningData);
+  }
+  if (studentId) {
+    io.to(`student_uid_${String(studentId)}`).emit(`student:warning:${studentId}`, warningData);
+  }
 }
 
 /**

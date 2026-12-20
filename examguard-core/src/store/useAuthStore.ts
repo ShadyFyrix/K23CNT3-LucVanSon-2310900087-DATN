@@ -151,9 +151,16 @@ export const useAuthStore = create<AuthState>()(
       if (!user) return false;
 
       // Admin có mọi quyền
-      if (hasRole('admin') || user.permissions?.includes('all') || user.permissions?.includes('*')) return true;
+      if (hasRole('admin') || hasRole('superadmin') || user.permissions?.includes('all') || user.permissions?.includes('*')) {
+        return true;
+      }
 
-      // Giảng viên & Cán bộ Coi thi
+      // Ưu tiên tuyệt đối danh sách permissions chính thức từ server khi đã được cấp phát
+      if (Array.isArray(user.permissions) && user.permissions.length > 0) {
+        return user.permissions.includes(permissionCode);
+      }
+
+      // Fallback tối thiểu chỉ khi user chưa có mảng permissions từ server
       if (hasRole('teacher')) {
         const teacherDefaults = [
           'dashboard.view',
@@ -166,7 +173,6 @@ export const useAuthStore = create<AuthState>()(
         if (teacherDefaults.includes(permissionCode)) return true;
       }
 
-      // Giáo vụ & Quản lý Đào tạo
       if (hasRole('academic')) {
         const academicDefaults = [
           'dashboard.view', 'reports.view',
@@ -181,7 +187,6 @@ export const useAuthStore = create<AuthState>()(
         if (academicDefaults.includes(permissionCode)) return true;
       }
 
-      // Sinh viên / Thí sinh
       if (hasRole('student')) {
         const studentDefaults = [
           'dashboard.view',
@@ -194,8 +199,7 @@ export const useAuthStore = create<AuthState>()(
         if (studentDefaults.includes(permissionCode)) return true;
       }
 
-      if (!user.permissions || !Array.isArray(user.permissions)) return false;
-      return user.permissions.includes(permissionCode);
+      return false;
     }
   }))
 );

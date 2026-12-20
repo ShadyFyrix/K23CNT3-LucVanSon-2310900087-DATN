@@ -28,6 +28,8 @@ stop_system.bat
 **/*.log
 **/uploads
 **/registered_faces
+**/faces_vector_db.json
+examguard-ai/data/faces_vector_db.json
 *.docx
 *.pdf
 *.rar

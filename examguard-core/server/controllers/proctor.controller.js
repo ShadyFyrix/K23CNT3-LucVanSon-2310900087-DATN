@@ -1,6 +1,10 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
+const jwtConfig = require('../configs/jwt');
+const { timingSafeCompare } = require('../configs/envValidator');
 const ExamSession = require('../models/examSession.model');
 const ExamRoom = require('../models/examRoom.model');
 const ExamStudent = require('../models/examStudent.model');
@@ -108,6 +112,14 @@ exports.inspectCameraFrame = async (req, res) => {
     const { sessionStudentId } = req.body;
     const file = req.file;
 
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_FRAME',
+        message: 'Thiếu dữ liệu khung hình camera để phân tích!'
+      });
+    }
+
     const examStudent = await ExamStudent.findById(sessionStudentId)
       .populate('session')
       .populate('student');
@@ -116,7 +128,7 @@ exports.inspectCameraFrame = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Thí sinh không tồn tại!' });
     }
 
-    if (req.user && !verifyCandidateOwnership(req.user, examStudent)) {
+    if (req.user && !verifyCandidateOwnership(req.user, examStudent, { allowStaff: true })) {
       return res.status(403).json({
         success: false,
         message: 'Truy cập bị từ chối: Bạn không có quyền gửi khung hình cho thí sinh khác!'
@@ -133,8 +145,13 @@ exports.inspectCameraFrame = async (req, res) => {
       });
     }
 
+    // Ghi nhận nhịp heartbeat khung hình camera hợp lệ (dùng cho Camera Telemetry Watchdog)
+    examStudent.lastProctorFrameAt = new Date();
+    let countersDirty = true;
+
     // Kiểm tra Proctor Override: Nếu Giám thị đang đứng tại bàn trong khoảng thời gian override -> Miễn trừ AI
     if (examStudent.proctorOverrideUntil && new Date(examStudent.proctorOverrideUntil) > new Date()) {
+      await examStudent.save();
       return res.json({
         success: true,
         proctorOverrideActive: true,
@@ -168,7 +185,6 @@ exports.inspectCameraFrame = async (req, res) => {
     let isProctorPresence = false;
     let proctorName = '';
     let aiMetadata = { biometricMonitorMode: monitorMode };
-    let countersDirty = false;
     let earlyWarning = null;
 
     const student = examStudent.student;
@@ -764,7 +780,7 @@ exports.sendWarning = async (req, res) => {
       penalty: manualPenalty,
       newTrustScore: examStudent.trustScore,
       timestamp: new Date()
-    });
+    }, examStudent._id);
 
     // Cập nhật cho toàn bộ Giám thị
     socketService.emitStudentUpdate(examStudent.session, {
@@ -828,21 +844,29 @@ exports.addExtraTime = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
     }
 
-    const minutesToAdd = Math.min(15, Number(extraMinutes) || 5);
-    examStudent.extraTimeMinutes = (examStudent.extraTimeMinutes || 0) + minutesToAdd;
+    const minutesToAdd = Math.max(1, Math.min(15, Number(extraMinutes) || 5));
+    const currentExtra = Math.max(0, Number(examStudent.extraTimeMinutes) || 0);
+    if (currentExtra >= 60) {
+      return res.status(400).json({
+        success: false,
+        message: 'Thí sinh đã đạt giới hạn cộng bù giờ tối đa (60 phút) theo quy chế!'
+      });
+    }
+    const appliedAdd = Math.min(minutesToAdd, 60 - currentExtra);
+    examStudent.extraTimeMinutes = currentExtra + appliedAdd;
     await examStudent.save();
 
     socketService.emitRoomBroadcast(examStudent.session, 'student:extra_time', {
       examStudentId: examStudent._id,
       candidateCode: examStudent.candidateCode,
-      extraMinutes: minutesToAdd,
+      extraMinutes: appliedAdd,
       totalExtraMinutes: examStudent.extraTimeMinutes,
       reason: reason || 'Sự cố đường truyền'
     });
 
     return res.json({
       success: true,
-      message: `Đã cộng bù ${minutesToAdd} phút làm bài cho thí sinh ${examStudent.candidateCode}.`,
+      message: `Đã cộng bù ${appliedAdd} phút làm bài cho thí sinh ${examStudent.candidateCode}.`,
       totalExtraMinutes: examStudent.extraTimeMinutes
     });
   } catch (error) {
@@ -1249,11 +1273,39 @@ exports.handleSurveillanceWebhook = async (req, res) => {
   try {
     const { entity_id, event_type, severity, penalty, source, metadata, timestamp } = req.body;
 
-    // Kiểm tra khóa bảo mật nội bộ (Fail-Closed: từ chối nếu thiếu header hoặc sai key)
-    const internalKey = req.headers['x-internal-ai-key'];
-    const expectedKey = process.env.INTERNAL_AI_SECRET || 'ExamGuard_AI_Internal_Microservice_Secret_Key_999';
-    if (!internalKey || internalKey !== expectedKey) {
-      return res.status(403).json({ success: false, message: 'Forbidden: Missing or invalid internal AI key' });
+    // Kiểm tra xác thực nội bộ (HMAC-SHA256 ưu tiên; chỉ cho phép static key fallback ở môi trường dev/test)
+    const expectedSecret = (process.env.INTERNAL_AI_SECRET || '').trim() ||
+      (process.env.NODE_ENV === 'production' ? '' : 'ExamGuard_AI_Internal_Microservice_Secret_Key_999');
+    if (!expectedSecret) {
+      return res.status(503).json({ success: false, message: 'INTERNAL_AI_SECRET chưa được cấu hình' });
+    }
+
+    const tsHeader = String(req.headers['x-internal-timestamp'] || '').trim();
+    const sigHeader = String(req.headers['x-internal-signature'] || '').trim().replace(/^sha256=/i, '');
+    let webhookAuthorized = false;
+
+    if (tsHeader && sigHeader) {
+      const tsSec = Number(tsHeader);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (Number.isFinite(tsSec) && Math.abs(nowSec - tsSec) <= 60) {
+        const rawPayload = typeof req.rawBody === 'string' ? req.rawBody : JSON.stringify(req.body || {});
+        const expectedSig = crypto
+          .createHmac('sha256', expectedSecret)
+          .update(`${tsHeader}.${rawPayload}`)
+          .digest('hex');
+        if (timingSafeCompare(sigHeader.toLowerCase(), expectedSig.toLowerCase())) {
+          webhookAuthorized = true;
+        }
+      }
+    } else if (process.env.NODE_ENV !== 'production') {
+      const internalKey = String(req.headers['x-internal-ai-key'] || '').trim();
+      if (internalKey && timingSafeCompare(internalKey, expectedSecret)) {
+        webhookAuthorized = true;
+      }
+    }
+
+    if (!webhookAuthorized) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Missing or invalid internal webhook signature' });
     }
 
     if (!entity_id || !event_type) {
@@ -1770,7 +1822,24 @@ exports.stopSingleCamera = async (req, res) => {
   }
 };
 
-// 19. Proxy luồng video MJPEG trực tiếp về trình duyệt Giám thị (kèm hủy kết nối sạch khi đóng)
+// 19. Cấp vé ngắn hạn (60s) để trình duyệt mở luồng <img> MJPEG CCTV mà không lộ accessToken chính
+exports.issueCctvStreamTicket = (req, res) => {
+  try {
+    if (!req.user?._id) {
+      return res.status(401).json({ success: false, message: 'Chưa xác thực người dùng!' });
+    }
+    const ticket = jwt.sign(
+      { id: String(req.user._id), scope: 'cctv_stream' },
+      jwtConfig.secret,
+      { algorithm: 'HS256', expiresIn: '60s' }
+    );
+    return res.json({ success: true, ticket, expiresInSeconds: 60 });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// 19b. Proxy luồng video MJPEG trực tiếp về trình duyệt Giám thị (kèm hủy kết nối sạch khi đóng)
 exports.streamCctvProxy = (req, res) => {
   const { cameraId } = req.params;
   const overlay = req.query.overlay !== '0';
@@ -1903,6 +1972,9 @@ exports.getPublicProctorConfig = async (req, res) => {
         enableWindowBlurCheck: config.enableWindowBlurCheck,
         windowBlurGraceSeconds: config.windowBlurGraceSeconds,
         kioskFullscreenLock: config.kioskFullscreenLock,
+        tabLeaveLimit: config.tabLeaveLimit,
+        orgProfile: config.orgProfile,
+        notifications: config.notifications,
         enableEarlyEntryLimit: config.enableEarlyEntryLimit,
         earlyCheckInMinutes: config.earlyCheckInMinutes,
         enableLateLock15m: config.enableLateLock15m,

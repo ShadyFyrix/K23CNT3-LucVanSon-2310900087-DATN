@@ -12,6 +12,7 @@ const path = require('path');
 const mongoose = require('mongoose');
 const ExamPaper = require('../models/examPaper.model');
 const ExamSession = require('../models/examSession.model');
+const ExamStudent = require('../models/examStudent.model');
 const Course = require('../models/course.model');
 const User = require('../models/user.model');
 const { parseExamFile } = require('../utils/examFileParser');
@@ -19,6 +20,16 @@ const { analyzeSubjectTopicMatch } = require('../utils/subjectTopicMatcher');
 const codeRunnerService = require('../services/codeRunner.service');
 const aiQuizGeneratorService = require('../services/aiQuizGenerator.service');
 const documentRagService = require('../services/documentRag.service');
+const { isStaffOrAdminUser, verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
+const { escapeRegex } = require('../configs/envValidator');
+
+function isValidExamPaperFileUrl(url) {
+  if (!url) return true;
+  const s = String(url).trim();
+  if (!s.startsWith('/uploads/exam-papers/')) return false;
+  if (s.includes('..') || s.includes('\\') || s.includes('\0')) return false;
+  return true;
+}
 
 const VALID_PAPER_TYPES = new Set(['STRUCTURED_QUIZ', 'FILE_ATTACHED', 'STRUCTURED']);
 const VALID_SUBMISSION_MODES = new Set(['OMR_BUBBLE_SHEET', 'ESSAY_TEXT', 'FILE_UPLOAD', 'HYBRID', 'ONLINE_ONLY']);
@@ -199,8 +210,80 @@ exports.uploadQuestionMedia = async (req, res) => {
 // 1c. Chạy kiểm thử mã nguồn thật theo testCases
 exports.runCodeTests = async (req, res) => {
   try {
-    const { code, language, testCases } = req.body || {};
-    const result = await codeRunnerService.runCodeTests({ code, language, testCases });
+    const { code, language, testCases, sessionStudentId, questionId } = req.body || {};
+    const isStaff = isStaffOrAdminUser(req.user);
+
+    let effectiveTestCases = testCases;
+    let effectiveLanguage = language;
+
+    if (!isStaff) {
+      if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId)) || !questionId) {
+        return res.status(400).json({
+          success: false,
+          message: 'Thiếu sessionStudentId hoặc questionId để chạy kiểm thử bài thi!'
+        });
+      }
+
+      const examStudent = await ExamStudent.findById(sessionStudentId)
+        .populate('session')
+        .populate('student');
+      if (!examStudent) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh trong ca thi!' });
+      }
+      if (!verifyCandidateOwnership(req.user, examStudent, { allowStaff: false })) {
+        return res.status(403).json({
+          success: false,
+          message: 'Bạn không có quyền chạy kiểm thử cho thí sinh khác!'
+        });
+      }
+      if (!['IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Bài thi hiện không ở trạng thái đang làm để chạy kiểm thử!'
+        });
+      }
+
+      const session = examStudent.session?._id
+        ? examStudent.session
+        : await ExamSession.findById(examStudent.session);
+      const examPaper = session ? await ExamPaper.findById(session.examPaper) : null;
+      if (!examPaper || !Array.isArray(examPaper.questions)) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy đề thi tương ứng!' });
+      }
+
+      const qDoc = examPaper.questions.find(
+        (q) => String(q._id) === String(questionId) || (Number.isInteger(Number(questionId)) && q.stt === Number(questionId))
+      );
+      if (!qDoc) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy câu hỏi lập trình trong đề thi!' });
+      }
+
+      effectiveTestCases = Array.isArray(qDoc.testCases) ? qDoc.testCases : [];
+      if (!effectiveLanguage) {
+        effectiveLanguage = qDoc.codeLanguage || (Array.isArray(qDoc.languages) && qDoc.languages[0]) || 'python';
+      }
+    }
+
+    const result = await codeRunnerService.runCodeTests({
+      code,
+      language: effectiveLanguage,
+      testCases: effectiveTestCases
+    });
+
+    if (!isStaff && Array.isArray(result.results)) {
+      result.results = result.results.map((r) => {
+        if (!r.isHidden) return r;
+        return {
+          input: '[Test ẩn]',
+          expected: '[Ẩn]',
+          actual: r.passed ? '[Đạt]' : '[Không đạt]',
+          passed: Boolean(r.passed),
+          error: r.error ? 'Lỗi thực thi trên bộ kiểm thử ẩn' : null,
+          isHidden: true
+        };
+      });
+    }
+
     return res.json(result);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -395,6 +478,9 @@ exports.createExamPaper = async (req, res) => {
     if (!code || !title) {
       return res.status(400).json({ success: false, message: 'Vui lòng cung cấp đầy đủ Mã đề và Tiêu đề đề thi!' });
     }
+    if (fileUrl && !isValidExamPaperFileUrl(fileUrl)) {
+      return res.status(400).json({ success: false, message: 'Đường dẫn fileUrl đề thi không hợp lệ!' });
+    }
 
     const existing = await ExamPaper.findOne({ code: code.trim().toUpperCase() });
     if (existing) {
@@ -562,9 +648,10 @@ exports.getExamPapers = async (req, res) => {
     if (subject) filter.subject = subject;
     if (status) filter.status = status;
     if (search) {
+      const safeSearch = escapeRegex(search);
       filter.$or = [
-        { code: { $regex: search, $options: 'i' } },
-        { title: { $regex: search, $options: 'i' } }
+        { code: { $regex: safeSearch, $options: 'i' } },
+        { title: { $regex: safeSearch, $options: 'i' } }
       ];
     }
 
@@ -645,7 +732,12 @@ exports.updateExamPaper = async (req, res) => {
     if (paperType && VALID_PAPER_TYPES.has(paperType)) paper.paperType = paperType;
     if (submissionMode && VALID_SUBMISSION_MODES.has(submissionMode)) paper.submissionMode = submissionMode;
     if (structureType) paper.structureType = structureType;
-    if (fileUrl !== undefined) paper.fileUrl = fileUrl;
+    if (fileUrl !== undefined) {
+      if (fileUrl && !isValidExamPaperFileUrl(fileUrl)) {
+        return res.status(400).json({ success: false, message: 'Đường dẫn fileUrl đề thi không hợp lệ!' });
+      }
+      paper.fileUrl = fileUrl;
+    }
     if (fileName !== undefined) paper.fileName = fileName;
     if (fileSize !== undefined) paper.fileSize = Number(fileSize) || 0;
     if (containsEmbeddedAnswers !== undefined) paper.containsEmbeddedAnswers = Boolean(containsEmbeddedAnswers);
@@ -689,11 +781,14 @@ exports.deleteExamPaper = async (req, res) => {
       });
     }
 
-    if (paper.fileUrl && paper.fileUrl.startsWith('/uploads/')) {
-      const localPath = path.join(__dirname, '..', '..', paper.fileUrl.replace(/^\//, ''));
-      try {
-        if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
-      } catch (_) {}
+    if (paper.fileUrl && paper.fileUrl.startsWith('/uploads/exam-papers/')) {
+      const uploadsRoot = path.resolve(__dirname, '..', '..', 'uploads', 'exam-papers');
+      const targetFile = path.resolve(__dirname, '..', '..', paper.fileUrl.replace(/^\/+/, ''));
+      if (targetFile.startsWith(uploadsRoot + path.sep)) {
+        try {
+          if (fs.existsSync(targetFile)) fs.unlinkSync(targetFile);
+        } catch (_) {}
+      }
     }
 
     await ExamPaper.findByIdAndDelete(id);

@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const ProctorSetting = require('../models/proctorSetting.model');
 
 const DEFAULT_PENALTIES = {
@@ -65,6 +66,7 @@ const DEFAULT_PROCTOR_SETTINGS = {
   enableWindowBlurCheck: true,
   windowBlurGraceSeconds: 4,
   kioskFullscreenLock: true,
+  tabLeaveLimit: 3,
   enableEarlyEntryLimit: true,
   earlyCheckInMinutes: 30,
   enableLateLock15m: true,
@@ -107,6 +109,20 @@ const DEFAULT_PROCTOR_SETTINGS = {
   cctvPostureConfirmSec: 3,
 
   penalties: { ...DEFAULT_PENALTIES },
+
+  orgProfile: {
+    orgName: 'Trường Đại học Nguyễn Trãi · Trung tâm Khảo thí',
+    orgCode: 'NTU-EXAMGUARD',
+    orgEmail: 'khaothi@examguard.edu.vn',
+    orgPhone: '0987 654 321',
+    orgAddress: 'Tòa nhà Công nghệ, Hà Nội',
+  },
+  notifications: {
+    soundAlert: true,
+    webPush: true,
+    emailReport: true,
+    sosPopup: true,
+  },
 };
 
 const PROCTOR_PRESETS = {
@@ -329,6 +345,7 @@ function sanitizeProctorSettingsPayload(raw = {}, base = DEFAULT_PROCTOR_SETTING
       clampNum(src.windowBlurGraceSeconds ?? base.windowBlurGraceSeconds, 1, 30, 4)
     ),
     kioskFullscreenLock: pickBool('kioskFullscreenLock'),
+    tabLeaveLimit: Math.round(clampNum(src.tabLeaveLimit ?? base.tabLeaveLimit, 0, 20, 3)),
     enableEarlyEntryLimit: pickBool('enableEarlyEntryLimit'),
     earlyCheckInMinutes: Math.round(clampNum(src.earlyCheckInMinutes ?? base.earlyCheckInMinutes, 0, 240, 30)),
     enableLateLock15m: pickBool('enableLateLock15m'),
@@ -396,6 +413,21 @@ function sanitizeProctorSettingsPayload(raw = {}, base = DEFAULT_PROCTOR_SETTING
     ),
 
     penalties,
+
+    orgProfile: {
+      orgName: String(src.orgProfile?.orgName ?? base.orgProfile?.orgName ?? DEFAULT_PROCTOR_SETTINGS.orgProfile.orgName).trim().slice(0, 160),
+      orgCode: String(src.orgProfile?.orgCode ?? base.orgProfile?.orgCode ?? DEFAULT_PROCTOR_SETTINGS.orgProfile.orgCode).trim().slice(0, 60),
+      orgEmail: String(src.orgProfile?.orgEmail ?? base.orgProfile?.orgEmail ?? DEFAULT_PROCTOR_SETTINGS.orgProfile.orgEmail).trim().slice(0, 120),
+      orgPhone: String(src.orgProfile?.orgPhone ?? base.orgProfile?.orgPhone ?? DEFAULT_PROCTOR_SETTINGS.orgProfile.orgPhone).trim().slice(0, 40),
+      orgAddress: String(src.orgProfile?.orgAddress ?? base.orgProfile?.orgAddress ?? DEFAULT_PROCTOR_SETTINGS.orgProfile.orgAddress).trim().slice(0, 240),
+    },
+
+    notifications: {
+      soundAlert: src.notifications?.soundAlert !== undefined ? Boolean(src.notifications.soundAlert) : Boolean(base.notifications?.soundAlert ?? true),
+      webPush: src.notifications?.webPush !== undefined ? Boolean(src.notifications.webPush) : Boolean(base.notifications?.webPush ?? true),
+      emailReport: src.notifications?.emailReport !== undefined ? Boolean(src.notifications.emailReport) : Boolean(base.notifications?.emailReport ?? true),
+      sosPopup: src.notifications?.sosPopup !== undefined ? Boolean(src.notifications.sosPopup) : Boolean(base.notifications?.sosPopup ?? true),
+    },
   };
 }
 
@@ -403,6 +435,11 @@ async function getGlobalProctorSettings(forceRefresh = false) {
   const now = Date.now();
   if (!forceRefresh && cachedSettings && now - cachedAtMs < CACHE_TTL_MS) {
     return cachedSettings;
+  }
+
+  // Fallback an toàn khi MongoDB chưa kết nối (ví dụ chạy unit test độc lập)
+  if (!mongoose.connection || mongoose.connection.readyState !== 1) {
+    return sanitizeProctorSettingsPayload({}, DEFAULT_PROCTOR_SETTINGS);
   }
 
   let doc = await ProctorSetting.findOne({ key: 'GLOBAL_PROCTOR_CONFIG' }).lean();
@@ -461,6 +498,7 @@ function mergeSessionWithGlobalConfig(globalSettings, sessionDoc) {
     enableAntiCheatBrowser: pickSessionOverride('enableAntiCheatBrowser'),
     allowInternalCopyPaste: pickSessionOverride('allowInternalCopyPaste'),
     enableWindowBlurCheck: pickSessionOverride('enableWindowBlurCheck'),
+    tabLeaveLimit: Math.round(pickSessionNum('tabLeaveLimit', 0, 20, globalCfg.tabLeaveLimit ?? 3)),
     enableEarlyEntryLimit: pickSessionOverride('enableEarlyEntryLimit') !== false,
     earlyCheckInMinutes: Math.round(
       pickSessionNum('earlyCheckInMinutes', 0, 240, globalCfg.earlyCheckInMinutes ?? 30)

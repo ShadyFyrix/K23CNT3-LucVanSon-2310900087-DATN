@@ -2,11 +2,16 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const faceController = require('../controllers/face.controller');
+const authMiddleware = require('../middlewares/authMiddleware');
+const { requireAdmin, requireStaffOrAdmin } = require('../middlewares/examAuth.middleware');
+
+// Bắt buộc xác thực JWT cho toàn bộ tuyến sinh trắc học
+router.use(authMiddleware);
 
 // Memory storage để xử lý nhanh không cần ghi file tạm khi detect pose
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 }, // 15MB
+  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB per image
 });
 
 // Endpoint kiểm tra sức khoẻ dịch vụ Face AI
@@ -41,13 +46,13 @@ router.post(
 // Endpoint xác thực 1:1
 router.post('/verify', upload.single('image'), faceController.verifyFace);
 
-// Endpoint nhận diện 1:N
-router.post('/recognize', upload.single('image'), faceController.recognizeFace);
+// Endpoint nhận diện 1:N (chỉ Cán bộ / Admin)
+router.post('/recognize', requireStaffOrAdmin, upload.single('image'), faceController.recognizeFace);
 
-// Endpoint xóa khuôn mặt
-router.delete('/faces/:employeeId', faceController.deleteFace);
+// Endpoint xóa khuôn mặt (chỉ Admin)
+router.delete('/faces/:employeeId', requireAdmin, faceController.deleteFace);
 
-// Endpoint dọn sạch cache nhận diện khuôn mặt
-router.post('/clear-cache', faceController.clearCache);
+// Endpoint dọn sạch cache nhận diện khuôn mặt (chỉ Admin)
+router.post('/clear-cache', requireAdmin, faceController.clearCache);
 
 module.exports = router;

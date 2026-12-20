@@ -28,6 +28,12 @@ class ClientRateLimiter:
         """
         now = time.time()
         with self._lock:
+            if len(self._clients) > 500 or ((self._allowed_count + self._dropped_count) % 200 == 0 and self._clients):
+                cutoff = now - 300.0
+                stale_keys = [k for k, (t, _) in self._clients.items() if t < cutoff]
+                for k in stale_keys:
+                    del self._clients[k]
+
             if client_id in self._clients:
                 last_time, cached_result = self._clients[client_id]
                 elapsed = now - last_time

@@ -1,23 +1,40 @@
+const crypto = require('crypto');
 const http = require('http');
 
 const FLASK_SURVEILLANCE_URL = (
-  process.env.FLASK_SURVEILLANCE_URL || 'http://127.0.0.1:5000'
+  process.env.FLASK_SURVEILLANCE_URL || process.env.FLASK_URL || 'http://127.0.0.1:5000'
 ).replace(/\/$/, '');
 
-const INTERNAL_AI_SECRET =
-  process.env.INTERNAL_AI_SECRET || 'ExamGuard_AI_Internal_Microservice_Secret_Key_999';
+const WEAK_SECRETS = new Set([
+  '',
+  'ExamGuard_AI_Internal_Microservice_Secret_Key_999',
+  'ChangeMe_Internal_Secret_2026!',
+]);
+const rawSecret = String(process.env.INTERNAL_AI_SECRET || '').trim();
+if (process.env.NODE_ENV === 'production' && WEAK_SECRETS.has(rawSecret)) {
+  throw new Error('❌ BẢO MẬT: Bắt buộc cấu hình INTERNAL_AI_SECRET mạnh trên Production (surveillance.service)!');
+}
+const INTERNAL_AI_SECRET = rawSecret || 'ExamGuard_AI_Internal_Microservice_Secret_Key_999';
 
-function getInternalHeaders(extra = {}) {
+function getInternalHeaders(method = 'GET', path = '/', extra = {}) {
+  const cleanPath = String(path || '/').split('?')[0];
+  const ts = Math.floor(Date.now() / 1000).toString();
+  const signature = crypto
+    .createHmac('sha256', INTERNAL_AI_SECRET)
+    .update(`${String(method).toUpperCase()}:${cleanPath}:${ts}`)
+    .digest('hex');
   return {
-    'x-internal-ai-key': INTERNAL_AI_SECRET,
+    'x-internal-timestamp': ts,
+    'x-internal-signature': signature,
     ...extra,
   };
 }
 
 async function requestJson(path, options = {}, timeoutMs = 8000) {
+  const method = (options.method || 'GET').toUpperCase();
   const res = await fetch(`${FLASK_SURVEILLANCE_URL}${path}`, {
     ...options,
-    headers: getInternalHeaders(options.headers || {}),
+    headers: getInternalHeaders(method, path, options.headers || {}),
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
@@ -148,10 +165,11 @@ function getStreamUpstreamUrl(cameraId, overlay = true) {
 
 async function getSnapshotBuffer(cameraId, overlay = true) {
   const ov = overlay ? '1' : '0';
-  const url = `${FLASK_SURVEILLANCE_URL}/api/surveillance/cctv/snapshot/${encodeURIComponent(cameraId)}?overlay=${ov}`;
+  const reqPath = `/api/surveillance/cctv/snapshot/${encodeURIComponent(cameraId)}`;
+  const url = `${FLASK_SURVEILLANCE_URL}${reqPath}?overlay=${ov}`;
   const res = await fetch(url, {
     method: 'GET',
-    headers: getInternalHeaders(),
+    headers: getInternalHeaders('GET', reqPath),
     signal: AbortSignal.timeout(4000),
   });
   if (!res.ok) {
@@ -162,8 +180,9 @@ async function getSnapshotBuffer(cameraId, overlay = true) {
 }
 
 function proxyMjpegStream(cameraId, overlay, req, res) {
+  const reqPath = `/api/surveillance/cctv/stream/${encodeURIComponent(cameraId)}`;
   const upstreamUrl = getStreamUpstreamUrl(cameraId, overlay);
-  const upstreamReq = http.get(upstreamUrl, { headers: getInternalHeaders() }, (upstreamRes) => {
+  const upstreamReq = http.get(upstreamUrl, { headers: getInternalHeaders('GET', reqPath) }, (upstreamRes) => {
     if (upstreamRes.statusCode >= 400) {
       res.status(upstreamRes.statusCode || 502).json({
         success: false,

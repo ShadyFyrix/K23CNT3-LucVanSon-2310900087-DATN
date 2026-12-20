@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Class = require('../models/class.model');
 const Student = require('../models/student.model');
+const { escapeRegex } = require('../configs/envValidator');
 
 exports.createClass = async (data) => {
   return await Class.create(data);
@@ -15,9 +16,10 @@ exports.getClasses = async (query) => {
   if (course) filter.course = course;
   if (status) filter.status = status;
   if (search) {
+    const safeSearch = escapeRegex(search);
     filter.$or = [
-      { name: { $regex: search, $options: 'i' } },
-      { code: { $regex: search, $options: 'i' } }
+      { name: { $regex: safeSearch, $options: 'i' } },
+      { code: { $regex: safeSearch, $options: 'i' } }
     ];
   }
 

@@ -1,18 +1,33 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const vm = require('vm');
 const { spawn, spawnSync } = require('child_process');
 
 /**
  * =========================================================================
  * CODE RUNNER SERVICE
- * Thực thi kiểm thử (Testcase Sandbox) an toàn, giới hạn thời gian (2000ms)
+ * Thực thi kiểm thử (Testcase Sandbox) an toàn, cô lập tiến trình con +
+ * xóa sạch biến môi trường bí mật, giới hạn thời gian (2000ms) & bộ nhớ (64MB)
  * cho các bài lập trình Python, JavaScript và C/C++ (khi có g++/gcc).
  * =========================================================================
  */
 
 const EXECUTION_TIMEOUT_MS = 2000;
+const MAX_CODE_BYTES = 64 * 1024;
+const MAX_TEST_CASES = 20;
+
+function buildSandboxEnv() {
+  const env = {
+    PATH: process.env.PATH || '',
+    TEMP: process.env.TEMP || os.tmpdir(),
+    TMP: process.env.TMP || os.tmpdir(),
+    PYTHONIOENCODING: 'utf-8',
+    NODE_NO_WARNINGS: '1'
+  };
+  if (process.env.SYSTEMROOT) env.SYSTEMROOT = process.env.SYSTEMROOT;
+  if (process.env.COMSPEC) env.COMSPEC = process.env.COMSPEC;
+  return env;
+}
 
 function checkBinaryAvailable(bin) {
   try {
@@ -49,9 +64,13 @@ function parseInputValues(rawInput = '') {
   });
 }
 
-function runProcessWithTimeout(command, args, stdinText = '', timeoutMs = EXECUTION_TIMEOUT_MS) {
+function runProcessWithTimeout(command, args, stdinText = '', timeoutMs = EXECUTION_TIMEOUT_MS, cwd = os.tmpdir()) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, {
+      windowsHide: true,
+      cwd,
+      env: buildSandboxEnv()
+    });
     let stdout = '';
     let stderr = '';
     let finished = false;
@@ -114,68 +133,76 @@ function detectFirstPyFunctionName(code) {
 async function runJsTestCases(code, testCases) {
   const results = [];
   const fnName = detectFirstJsFunctionName(code);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-js-'));
 
-  for (const tc of testCases) {
-    const rawInput = String(tc.input ?? '');
-    const expected = String(tc.expectedOutput ?? '').trim();
-    const logs = [];
-    let error = null;
+  try {
+    for (let idx = 0; idx < testCases.length; idx++) {
+      const tc = testCases[idx];
+      const rawInput = String(tc.input ?? '');
+      const expected = String(tc.expectedOutput ?? '').trim();
+      const scriptPath = path.join(tmpDir, `run_${idx}.js`);
+      const parsedArgsJson = JSON.stringify(parseInputValues(rawInput));
 
-    try {
-      const stdinLines = rawInput.split(/\r?\n/);
-      let lineCursor = 0;
-
-      const sandbox = {
-        console: {
-          log: (...args) =>
-            logs.push(
-              args
-                .map((a) => (typeof a === 'object' && a !== null ? JSON.stringify(a) : String(a)))
-                .join(' ')
-            )
-        },
-        readline: () => (lineCursor < stdinLines.length ? stdinLines[lineCursor++] : ''),
-        input: () => (lineCursor < stdinLines.length ? stdinLines[lineCursor++] : ''),
-        Math,
-        JSON,
-        Number,
-        String,
-        Boolean,
-        Array,
-        Object,
-        Map,
-        Set,
-        parseInt,
-        parseFloat,
-        isNaN,
-        isFinite
-      };
-
-      const ctx = vm.createContext(sandbox);
-      vm.runInContext(code, ctx, { timeout: 1500 });
-
-      // Nếu code chỉ định nghĩa hàm mà chưa console.log -> tự gọi hàm với tham số trong input
-      if (logs.length === 0 && fnName && typeof ctx[fnName] === 'function') {
-        const args = parseInputValues(rawInput);
-        const ret = ctx[fnName](...args);
-        if (ret !== undefined) {
-          logs.push(typeof ret === 'object' && ret !== null ? JSON.stringify(ret) : String(ret));
-        }
+      const harness = `
+const __egLines = ${JSON.stringify(rawInput.split(/\r?\n/))};
+let __egCursor = 0;
+globalThis.readline = () => (__egCursor < __egLines.length ? __egLines[__egCursor++] : '');
+globalThis.input = globalThis.readline;
+const __egOrigLog = console.log.bind(console);
+let __egHasOutput = false;
+console.log = (...args) => {
+  __egHasOutput = true;
+  __egOrigLog(...args.map((a) => (typeof a === 'object' && a !== null ? JSON.stringify(a) : String(a))));
+};
+${code}
+;
+if (!__egHasOutput && ${JSON.stringify(fnName || '')}) {
+  try {
+    const __egFn = typeof ${fnName || '__eg_no_fn'} === 'function' ? ${fnName || '__eg_no_fn'} : null;
+    if (__egFn) {
+      const __egArgs = JSON.parse(${JSON.stringify(parsedArgsJson)});
+      const __egRet = __egFn(...__egArgs);
+      if (__egRet !== undefined) {
+        console.log(__egRet);
       }
-    } catch (err) {
-      error = err.message || 'Lỗi thực thi JavaScript';
     }
+  } catch (e) {
+    console.error(e && e.message ? e.message : String(e));
+    process.exit(1);
+  }
+}
+`;
+      fs.writeFileSync(scriptPath, harness, 'utf-8');
+      const runRes = await runProcessWithTimeout(
+        process.execPath,
+        ['--max-old-space-size=64', scriptPath],
+        rawInput,
+        EXECUTION_TIMEOUT_MS,
+        tmpDir
+      );
 
-    const actual = logs.join('\n').trim();
-    const passed = !error && actual === expected;
-    results.push({
-      input: rawInput,
-      expected,
-      actual: error ? `Lỗi: ${error}` : actual,
-      passed,
-      error,
-      isHidden: Boolean(tc.isHidden)
-    });
+      const actual = (runRes.stdout || '').trim();
+      let error = null;
+      if (runRes.timedOut) {
+        error = 'Quá thời gian thực thi (Time Limit Exceeded > 2s)';
+      } else if (runRes.code !== 0) {
+        error = (runRes.stderr || `Lỗi thực thi JavaScript (mã thoát ${runRes.code})`).trim();
+      }
+
+      const passed = !error && actual === expected;
+      results.push({
+        input: rawInput,
+        expected,
+        actual: error ? `Lỗi: ${error}` : actual,
+        passed,
+        error,
+        isHidden: Boolean(tc.isHidden)
+      });
+    }
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
   }
 
   return results;
@@ -219,7 +246,7 @@ async function runPythonTestCases(code, testCases) {
       }
 
       fs.writeFileSync(scriptPath, fullScript, 'utf-8');
-      const runRes = await runProcessWithTimeout(pyCmd, ['-I', '-B', scriptPath], stdinToSend);
+      const runRes = await runProcessWithTimeout(pyCmd, ['-I', '-B', scriptPath], stdinToSend, EXECUTION_TIMEOUT_MS, tmpDir);
 
       const actual = (runRes.stdout || '').trim();
       let error = null;
@@ -267,7 +294,7 @@ async function runCppOrCTestCases(code, lang, testCases) {
   try {
     fs.writeFileSync(srcPath, code, 'utf-8');
     const compileArgs = lang === 'c' ? [srcPath, '-O2', '-o', exePath] : [srcPath, '-std=c++17', '-O2', '-o', exePath];
-    const compRes = await runProcessWithTimeout(compiler, compileArgs, '', 5000);
+    const compRes = await runProcessWithTimeout(compiler, compileArgs, '', 5000, tmpDir);
 
     if (compRes.code !== 0) {
       const compileErr = (compRes.stderr || 'Lỗi biên dịch').trim();
@@ -292,7 +319,7 @@ async function runCppOrCTestCases(code, lang, testCases) {
         ? parseInputValues(rawInput).join('\n')
         : rawInput;
 
-      const runRes = await runProcessWithTimeout(exePath, [], stdinVal);
+      const runRes = await runProcessWithTimeout(exePath, [], stdinVal, EXECUTION_TIMEOUT_MS, tmpDir);
       const actual = (runRes.stdout || '').trim();
       let error = null;
       if (runRes.timedOut) {
@@ -325,7 +352,18 @@ async function runCodeTests({ code = '', language = 'python', testCases = [] }) 
       message: 'Chưa có mã nguồn để chạy kiểm thử!',
       results: [],
       passedCount: 0,
-      totalCount: testCases.length,
+      totalCount: Array.isArray(testCases) ? testCases.length : 0,
+      allPassed: false
+    };
+  }
+
+  if (Buffer.byteLength(String(code), 'utf8') > MAX_CODE_BYTES) {
+    return {
+      success: false,
+      message: 'Mã nguồn vượt quá giới hạn kích thước tối đa (64KB)!',
+      results: [],
+      passedCount: 0,
+      totalCount: 0,
       allPassed: false
     };
   }
@@ -337,6 +375,17 @@ async function runCodeTests({ code = '', language = 'python', testCases = [] }) 
       results: [],
       passedCount: 0,
       totalCount: 0,
+      allPassed: false
+    };
+  }
+
+  if (testCases.length > MAX_TEST_CASES) {
+    return {
+      success: false,
+      message: `Số lượng bộ kiểm thử vượt quá giới hạn tối đa (${MAX_TEST_CASES})!`,
+      results: [],
+      passedCount: 0,
+      totalCount: testCases.length,
       allPassed: false
     };
   }

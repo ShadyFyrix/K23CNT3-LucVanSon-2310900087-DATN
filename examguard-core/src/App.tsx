@@ -63,19 +63,23 @@ export default function App() {
       <ThemeProvider>
         <AuthProvider>
           <Toaster
-            position="top-right"
-            containerStyle={{ zIndex: 99999 }}
+            position="bottom-right"
+            gutter={8}
+            containerStyle={{ zIndex: 99999, bottom: 20, right: 20 }}
             toastOptions={{
-              duration: 4000,
+              duration: 3200,
               style: {
                 background: 'var(--color-paper-2)',
                 color: 'var(--color-ink)',
                 border: '1px solid var(--color-rule)',
-                borderRadius: '0.75rem',
-                fontSize: '0.875rem',
+                borderLeft: '3px solid var(--color-accent)',
+                borderRadius: '0.625rem',
+                fontSize: '0.8125rem',
                 fontWeight: 500,
-                padding: '12px 16px',
-                boxShadow: 'inset 0 2px 0 0 var(--color-accent), var(--shadow-card)',
+                lineHeight: 1.4,
+                padding: '9px 13px',
+                maxWidth: '360px',
+                boxShadow: '0 8px 24px -6px rgba(15, 23, 42, 0.22)',
               },
               success: {
                 iconTheme: {
@@ -84,7 +88,7 @@ export default function App() {
                 },
               },
               error: {
-                duration: 5000,
+                duration: 4500,
                 iconTheme: {
                   primary: '#b91c1c',
                   secondary: '#ffffff',
@@ -109,7 +113,7 @@ export default function App() {
                   <Route path="/exam-result" element={<ProtectedRoute><ExamResult /></ProtectedRoute>} />
 
                   {/* Đấu trường Quiz Gamification — Host & Player */}
-                  <Route path="/quiz-arena/host/:sessionId" element={<ProtectedRoute><QuizArenaHost /></ProtectedRoute>} />
+                  <Route path="/quiz-arena/host/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><QuizArenaHost /></ProtectedRoute>} />
                   <Route path="/quiz-arena/play/:sessionId" element={<ProtectedRoute><QuizArenaPlayer /></ProtectedRoute>} />
                   <Route path="/quiz-arena/play" element={<ProtectedRoute><QuizArenaPlayer /></ProtectedRoute>} />
 
@@ -122,33 +126,33 @@ export default function App() {
                             <Route path="/" element={<Dashboard />} />
 
                             {/* Khảo thí & Giám sát ExamGuard AI */}
-                            <Route path="/exam-sessions" element={<ExamSessions />} />
-                            <Route path="/exam-papers" element={<ExamPapers />} />
-                            <Route path="/live-proctor/:sessionId" element={<LiveProctor />} />
-                            <Route path="/live-proctor" element={<LiveProctor />} />
-                            <Route path="/grading-review/:sessionId" element={<GradingReview />} />
-                            <Route path="/grading-review" element={<GradingReview />} />
+                            <Route path="/exam-sessions" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><ExamSessions /></ProtectedRoute>} />
+                            <Route path="/exam-papers" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><ExamPapers /></ProtectedRoute>} />
+                            <Route path="/live-proctor/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><LiveProctor /></ProtectedRoute>} />
+                            <Route path="/live-proctor" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><LiveProctor /></ProtectedRoute>} />
+                            <Route path="/grading-review/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><GradingReview /></ProtectedRoute>} />
+                            <Route path="/grading-review" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><GradingReview /></ProtectedRoute>} />
 
                             {/* Cổng Cá nhân Chuyên biệt Sinh viên & Giảng viên */}
                             <Route path="/student" element={<StudentPortalPage />} />
                             <Route path="/student-portal" element={<StudentPortalPage />} />
-                            <Route path="/teacher" element={<TeacherPortalPage />} />
-                            <Route path="/teacher-portal" element={<TeacherPortalPage />} />
-                            <Route path="/lecturer" element={<TeacherPortalPage />} />
-                            <Route path="/lecturer-portal" element={<TeacherPortalPage />} />
+                            <Route path="/teacher" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><TeacherPortalPage /></ProtectedRoute>} />
+                            <Route path="/teacher-portal" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><TeacherPortalPage /></ProtectedRoute>} />
+                            <Route path="/lecturer" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><TeacherPortalPage /></ProtectedRoute>} />
+                            <Route path="/lecturer-portal" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><TeacherPortalPage /></ProtectedRoute>} />
 
                             {/* Quản lý Đào tạo theo Phân cấp */}
-                            <Route path="/students" element={<Students />} />
-                            <Route path="/teachers" element={<Teachers />} />
-                            <Route path="/classes" element={<Classes />} />
-                            <Route path="/courses" element={<Courses />} />
-                            <Route path="/campuses" element={<Campuses />} />
+                            <Route path="/students" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><Students /></ProtectedRoute>} />
+                            <Route path="/teachers" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'academic']}><Teachers /></ProtectedRoute>} />
+                            <Route path="/classes" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><Classes /></ProtectedRoute>} />
+                            <Route path="/courses" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><Courses /></ProtectedRoute>} />
+                            <Route path="/campuses" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'academic']}><Campuses /></ProtectedRoute>} />
 
                             {/* Hệ thống & Phân quyền */}
-                            <Route path="/users" element={<Users />} />
+                            <Route path="/users" element={<ProtectedRoute allowedRoles={['admin', 'superadmin']} requiredPermission="users.manage"><Users /></ProtectedRoute>} />
                             <Route path="/face-kyc" element={<FaceKyc />} />
-                            <Route path="/permissions" element={<Permissions />} />
-                            <Route path="/settings" element={<Settings />} />
+                            <Route path="/permissions" element={<ProtectedRoute allowedRoles={['admin', 'superadmin']} requiredPermission="permissions.manage"><Permissions /></ProtectedRoute>} />
+                            <Route path="/settings" element={<ProtectedRoute allowedRoles={['admin', 'superadmin']} requiredPermission="settings.edit"><Settings /></ProtectedRoute>} />
                             <Route path="/newsfeed" element={<Newsfeed />} />
 
                             {/* Fallback */}

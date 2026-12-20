@@ -1,16 +1,30 @@
-const express = require("express");
 const path = require("path");
+require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
+const { validateStartupEnv } = require("./configs/envValidator");
+validateStartupEnv();
+
+const express = require("express");
 const fs = require("fs");
 const http = require("http");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
+const rateLimit = require("express-rate-limit");
+const jwt = require("jsonwebtoken");
 const connectDB = require("./configs/db");
 const { connectMySQL } = require("./configs/mysql");
-require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 const helmet = require("helmet");
+const authMiddleware = require("./middlewares/authMiddleware");
+const { requireAdmin, isStaffOrAdminUser } = require("./middlewares/examAuth.middleware");
+const { inputSanitizeMiddleware } = require("./middlewares/inputSanitize.middleware");
+const jwtConfig = require("./configs/jwt");
+const User = require("./models/user.model");
+const TokenBlacklist = require("./models/tokenBlacklist.model");
 
 process.on('uncaughtException', (err) => {
   console.error('💥 UNCAUGHT EXCEPTION:', err);
+  if (process.env.NODE_ENV === 'production') {
+    setTimeout(() => process.exit(1), 500).unref();
+  }
 });
 process.on('unhandledRejection', (reason, promise) => {
   console.error('💥 UNHANDLED REJECTION:', reason);
@@ -75,17 +89,35 @@ const allowedOrigins = [
   ...envOrigins,
 ];
 
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const cleanOrigin = String(origin).trim().replace(/\/$/, "");
+  if (allowedOrigins.includes(cleanOrigin)) return true;
+
+  try {
+    const parsed = new URL(cleanOrigin);
+    const host = parsed.hostname.toLowerCase();
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalhost = host === 'localhost' || host === '127.0.0.1';
+
+    if (isLocalhost && process.env.NODE_ENV !== 'production') {
+      return true;
+    }
+    if (isHttps && (host === 'shadyfyrix.id.vn' || host.endsWith('.shadyfyrix.id.vn'))) {
+      return true;
+    }
+    if (isHttps && (host === 'examguard.edu.vn' || host.endsWith('.examguard.edu.vn'))) {
+      return true;
+    }
+  } catch (_) {
+    return false;
+  }
+  return false;
+}
+
 const corsOptions = {
   origin: function (origin, callback) {
-    if (!origin) return callback(null, true);
-    const cleanOrigin = origin.trim().replace(/\/$/, "");
-
-    if (
-      allowedOrigins.includes(cleanOrigin) ||
-      cleanOrigin.endsWith('.shadyfyrix.id.vn') ||
-      cleanOrigin.endsWith('.examguard.edu.vn') ||
-      cleanOrigin.includes('localhost')
-    ) {
+    if (isOriginAllowed(origin)) {
       callback(null, true);
     } else {
       console.error("CORS BLOCKED ORIGIN:", origin);
@@ -101,6 +133,8 @@ const corsOptions = {
     'Accept',
     'x-device-session-id',
     'x-internal-ai-key',
+    'x-internal-timestamp',
+    'x-internal-signature',
     'x-api-key',
     'x-integration-key',
     'x-integration-signature',
@@ -198,9 +232,28 @@ app.use(
 // ==============================
 // Middleware
 // ==============================
-app.use(express.json({ limit: '25mb' }));
+app.use(express.json({
+  limit: '25mb',
+  verify: (req, _res, buf) => {
+    req.rawBody = buf.toString('utf8');
+  }
+}));
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 app.use(cookieParser());
+app.use("/api", inputSanitizeMiddleware);
+
+const apiBaselineLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? 5000 : 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => req.path.startsWith('/proctor/inspect-frame') || req.path.startsWith('/proctor/webhook'),
+  message: { success: false, message: 'Quá nhiều yêu cầu trong thời gian ngắn. Vui lòng thử lại sau.' },
+});
+app.use("/api", apiBaselineLimiter);
+
+const { sanitizeErrorResponseMiddleware } = require("./middlewares/sanitizeErrorResponse.middleware");
+app.use("/api", sanitizeErrorResponseMiddleware);
 
 // ==============================
 // DB
@@ -219,21 +272,20 @@ app.get("/api/hello", (req, res) => {
   res.json({ message: "API running 🚀" });
 });
 
-// MySQL Health & Status
-app.get("/api/mysql/status", async (req, res) => {
+// MySQL Health & Status (Admin Only)
+app.get("/api/mysql/status", authMiddleware, requireAdmin, async (req, res) => {
   try {
     const { mysqlPool } = require("./configs/mysql");
     const [rows] = await mysqlPool.query("SELECT COUNT(*) AS total_students FROM sinh_vien");
     const [tables] = await mysqlPool.query("SHOW TABLES");
     res.json({
       success: true,
-      database: process.env.MYSQL_DATABASE || "examguard_db",
       tablesCount: tables.length,
       totalStudents: rows[0].total_students,
       message: "MySQL 8.0 is active and connected to ExamGuard Core"
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, message: "Không thể kết nối tới cơ sở dữ liệu MySQL." });
   }
 });
 
@@ -242,7 +294,68 @@ app.get("/api/mysql/status", async (req, res) => {
 // ==============================
 const clientDist = path.join(__dirname, "..", "dist");
 const uploadDir = uploadDirInit;
-app.use('/uploads', express.static(uploadDir));
+
+// Chặn truy cập công khai các thư mục nội bộ & xác thực tệp nhạy cảm trong /uploads
+async function authenticateStaticUpload(req) {
+  try {
+    const authHeader = req.headers?.authorization || '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const refreshCookie = req.cookies?.refreshToken || null;
+
+    let decoded = null;
+    if (bearer) {
+      decoded = jwt.verify(bearer, jwtConfig.secret, { algorithms: ['HS256'] });
+    } else if (refreshCookie) {
+      decoded = jwt.verify(refreshCookie, jwtConfig.refreshSecret, { algorithms: ['HS256'] });
+    }
+    if (!decoded) return null;
+
+    const uid = decoded.id || decoded.userId || decoded._id;
+    if (!uid) return null;
+    const user = await User.findById(uid).populate('role').populate('roles');
+    if (!user || (user.status && user.status !== 'active')) return null;
+
+    const iat = decoded.iat ? new Date(decoded.iat * 1000) : new Date(0);
+    const bl = await TokenBlacklist.findOne({ userId: user._id, invalidatedBefore: { $gt: iat } }).lean();
+    if (bl) return null;
+    return user;
+  } catch (_) {
+    return null;
+  }
+}
+
+app.use('/uploads', async (req, res, next) => {
+  const relPath = decodeURIComponent(req.path || '').replace(/\\/g, '/');
+
+  // Chặn tuyệt đối các thư mục cache/tạm nội bộ
+  if (/^\/(rag-cache|student-imports|ai-quiz-tmp)(\/|$)/i.test(relPath)) {
+    return res.status(403).json({ success: false, message: 'Truy cập tệp nội bộ bị từ chối.' });
+  }
+
+  // Bảo vệ ảnh bằng chứng vi phạm (chỉ Cán bộ / Giảng viên / Admin)
+  if (/^\/violations(\/|$)/i.test(relPath)) {
+    const user = await authenticateStaticUpload(req);
+    if (!user) return res.status(401).json({ success: false, message: 'Yêu cầu đăng nhập để xem bằng chứng.' });
+    if (!isStaffOrAdminUser(user)) {
+      return res.status(403).json({ success: false, message: 'Chỉ cán bộ coi thi mới được xem ảnh vi phạm.' });
+    }
+  }
+
+  // Bảo vệ tệp đề thi gốc (yêu cầu đã đăng nhập)
+  if (/^\/exam-papers(\/|$)/i.test(relPath)) {
+    const user = await authenticateStaticUpload(req);
+    if (!user) return res.status(401).json({ success: false, message: 'Yêu cầu đăng nhập để truy cập tài liệu đề thi.' });
+  }
+
+  // Chặn thực thi SVG/HTML trực tiếp trên cùng origin
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  if (/\.svgz?$/i.test(relPath) || /\.html?$/i.test(relPath)) {
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.setHeader('Content-Disposition', 'attachment');
+  }
+  return next();
+}, express.static(uploadDir));
 
 // ==============================
 // ERROR HANDLER
@@ -251,10 +364,10 @@ app.use((err, req, res, next) => {
   console.error("Error:", err.message);
 
   if (err.message === "Not allowed by CORS") {
-    return res.status(403).json({ message: "CORS blocked" });
+    return res.status(403).json({ success: false, message: "Yêu cầu không được phép từ nguồn truy cập này." });
   }
 
-  res.status(500).json({ message: "Internal Server Error" });
+  res.status(500).json({ success: false, message: "Thao tác chưa thể hoàn tất lúc này. Vui lòng thử lại sau giây lát." });
 });
 
 // ==============================
@@ -262,8 +375,10 @@ app.use((err, req, res, next) => {
 // ==============================
 const server = http.createServer(app);
 const { initSocket } = require("./services/socket.service");
-const io = initSocket(server);
+const io = initSocket(server, corsOptions);
 app.set("io", io);
+
+const serveClient = require('./serveClient');
 
 async function startServer() {
   const isDev = process.env.NODE_ENV !== 'production' && process.env.SERVE_STATIC !== 'true';
@@ -280,40 +395,10 @@ async function startServer() {
       console.log(`⚡ Vite Dev Middleware (HMR) đã được tích hợp thành công trên cùng port ${PORT}`);
     } catch (viteErr) {
       console.warn(`⚠️ Vite dev middleware error, fallback sang dist:`, viteErr.message);
-      app.use(express.static(clientDist, {
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html')) {
-            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-            res.setHeader('Pragma', 'no-cache');
-            res.setHeader('Expires', '0');
-          }
-        }
-      }));
-      app.use((req, res, next) => {
-        if (req.path.startsWith("/api")) return next();
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-        res.setHeader('Pragma', 'no-cache');
-        res.setHeader('Expires', '0');
-        res.sendFile(path.join(clientDist, "index.html"));
-      });
+      serveClient(app, clientDist);
     }
   } else {
-    app.use(express.static(clientDist, {
-      setHeaders: (res, filePath) => {
-        if (filePath.endsWith('index.html')) {
-          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-          res.setHeader('Pragma', 'no-cache');
-          res.setHeader('Expires', '0');
-        }
-      }
-    }));
-    app.use((req, res, next) => {
-      if (req.path.startsWith("/api")) return next();
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.sendFile(path.join(clientDist, "index.html"));
-    });
+    serveClient(app, clientDist);
   }
 
   server.listen(PORT, () => {

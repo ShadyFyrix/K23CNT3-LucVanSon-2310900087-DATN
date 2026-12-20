@@ -38,11 +38,31 @@ exports.getAllRoles = async () => {
 };
 
 exports.createRole = async (data) => {
-  return await Role.create(data);
+  const payload = {
+    name: data.name,
+    description: data.description,
+    permissions: Array.isArray(data.permissions) ? data.permissions : [],
+    isSystem: false,
+  };
+  return await Role.create(payload);
 };
 
 exports.updateRole = async (id, data) => {
-  return await Role.findByIdAndUpdate(id, data, { returnDocument: 'after' });
+  const existing = await Role.findById(id);
+  if (!existing) throw new Error('Không tìm thấy vai trò');
+  const payload = {};
+  if (data.description !== undefined) payload.description = data.description;
+  if (Array.isArray(data.permissions)) {
+    // Không cho phép gỡ quyền 'all' khỏi vai trò hệ thống admin
+    if (existing.name?.toLowerCase() === 'admin' && !data.permissions.includes('all')) {
+      throw new Error('Không thể gỡ toàn quyền (all) khỏi vai trò hệ thống Admin.');
+    }
+    payload.permissions = data.permissions;
+  }
+  if (!existing.isSystem && data.name) {
+    payload.name = data.name;
+  }
+  return await Role.findByIdAndUpdate(id, { $set: payload }, { returnDocument: 'after' });
 };
 
 exports.deleteRole = async (id) => {

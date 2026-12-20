@@ -11,12 +11,25 @@
 
 const express = require('express');
 const router = express.Router();
+const rateLimit = require('express-rate-limit');
 const examPaperController = require('../controllers/examPaper.controller');
 const examSessionController = require('../controllers/examSession.controller');
 const examSubmissionController = require('../controllers/examSubmission.controller');
 const proctorController = require('../controllers/proctor.controller');
 const authMiddleware = require('../middlewares/authMiddleware');
 const { requireStaffOrAdmin, enforceProctorTimeWindow } = require('../middlewares/examAuth.middleware');
+
+const examComputeLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? 1000 : 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    code: 'COMPUTE_RATE_LIMITED',
+    message: 'Bạn đang gửi quá nhiều yêu cầu xử lý mã nguồn/AI. Vui lòng chờ một phút.'
+  }
+});
 
 const multer = require('multer');
 const path = require('path');
@@ -82,12 +95,12 @@ const mediaUpload = multer({
   storage: mediaStorage,
   limits: { fileSize: 25 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    const allowed = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.mp3', '.wav', '.ogg', '.m4a', '.aac', '.webm'];
+    const allowed = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp3', '.wav', '.ogg', '.m4a', '.aac', '.webm'];
     const ext = path.extname(file.originalname).toLowerCase();
     if (allowed.includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Chỉ chấp nhận tệp hình ảnh (.png, .jpg, .webp, .svg) hoặc âm thanh (.mp3, .wav, .ogg, .m4a).'));
+      cb(new Error('Chỉ chấp nhận tệp hình ảnh (.png, .jpg, .webp, .gif) hoặc âm thanh (.mp3, .wav, .ogg, .m4a).'));
     }
   }
 });
@@ -164,11 +177,11 @@ const wrapMulterSingle = (multerInstance) => (req, res, next) => {
 // 1. ĐỀ THI (EXAM PAPERS)
 // ==============================
 router.post('/upload-paper-file', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(upload), examPaperController.uploadPaperFile);
-router.post('/generate-quiz-from-document', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(aiDocUpload), examPaperController.generateQuizFromDocument);
+router.post('/generate-quiz-from-document', authMiddleware, requireStaffOrAdmin, examComputeLimiter, wrapMulterSingle(aiDocUpload), examPaperController.generateQuizFromDocument);
 router.get('/knowledge-documents', authMiddleware, requireStaffOrAdmin, examPaperController.getKnowledgeDocuments);
-router.post('/extract-scan-paper', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(aiDocUpload), examPaperController.extractScanPaperWithAi);
+router.post('/extract-scan-paper', authMiddleware, requireStaffOrAdmin, examComputeLimiter, wrapMulterSingle(aiDocUpload), examPaperController.extractScanPaperWithAi);
 router.post('/upload-question-media', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(mediaUpload), examPaperController.uploadQuestionMedia);
-router.post('/run-code-tests', authMiddleware, examPaperController.runCodeTests);
+router.post('/run-code-tests', authMiddleware, examComputeLimiter, examPaperController.runCodeTests);
 router.post('/papers', authMiddleware, requireStaffOrAdmin, examPaperController.createExamPaper);
 router.get('/papers', authMiddleware, requireStaffOrAdmin, examPaperController.getExamPapers);
 router.get('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperController.getExamPaperDetail);
@@ -178,7 +191,7 @@ router.delete('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperContr
 // ==============================
 // 2. PHÒNG THI (EXAM ROOMS)
 // ==============================
-router.get('/rooms', authMiddleware, examSessionController.getExamRooms);
+router.get('/rooms', authMiddleware, requireStaffOrAdmin, examSessionController.getExamRooms);
 router.post('/rooms', authMiddleware, requireStaffOrAdmin, examSessionController.createExamRoom);
 
 // ==============================
@@ -188,8 +201,8 @@ router.post('/sessions/check-conflicts', authMiddleware, requireStaffOrAdmin, ex
 router.get('/sessions/student-import-template', authMiddleware, requireStaffOrAdmin, examSessionController.downloadStudentImportTemplate);
 router.post('/sessions/parse-student-file', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(studentFileUpload), examSessionController.parseStudentImportFile);
 router.post('/sessions', authMiddleware, requireStaffOrAdmin, examSessionController.createExamSession);
-router.get('/sessions', authMiddleware, examSessionController.getExamSessions);
-router.get('/sessions/:id', authMiddleware, examSessionController.getExamSessionDetail);
+router.get('/sessions', authMiddleware, requireStaffOrAdmin, examSessionController.getExamSessions);
+router.get('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.getExamSessionDetail);
 router.put('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.updateExamSession);
 router.delete('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.deleteExamSession);
 router.post('/sessions/:sessionId/cancel', authMiddleware, requireStaffOrAdmin, examSessionController.cancelExamSession);
@@ -207,6 +220,7 @@ router.post('/sessions/:sessionId/end-session', authMiddleware, requireStaffOrAd
 // ==============================
 router.get('/questions/:sessionStudentId', authMiddleware, examSubmissionController.getSanitizedQuestions);
 router.post('/save-progress', authMiddleware, examSubmissionController.saveProgress);
+router.post('/log-audio-play', authMiddleware, examSubmissionController.logAudioPlay);
 router.post('/submit', authMiddleware, examSubmissionController.submitExam);
 router.post('/unlock-late-student', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, proctorController.unlockLateStudent);
 

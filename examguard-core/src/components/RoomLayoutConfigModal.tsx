@@ -23,7 +23,10 @@ import {
   Video,
   Wifi,
   Play,
-  Crosshair
+  Crosshair,
+  Move,
+  Lock,
+  Unlock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { apiClient } from '../api/apiClient';
@@ -75,10 +78,91 @@ export function RoomLayoutConfigModal({
 
   // Ảnh chụp thực tế của phòng thi
   const [roomPhoto, setRoomPhoto] = useState<string>(room?.roomPhoto || '');
-  const [viewMode, setViewMode] = useState<'MATRIX' | 'OVERLAY'>(
-    room?.roomPhoto ? 'OVERLAY' : 'MATRIX'
+  const [viewMode, setViewMode] = useState<'MATRIX' | 'OVERLAY' | 'FREEFORM'>(
+    room?.layoutConfig?.viewMode === 'FREEFORM'
+      ? 'FREEFORM'
+      : room?.roomPhoto
+      ? 'OVERLAY'
+      : 'MATRIX'
   );
   const [photoOpacity, setPhotoOpacity] = useState<number>(45);
+
+  // Chế độ kéo thả tự do (Freeform Drag & Drop theo tọa độ % X, Y)
+  const [dragMode, setDragMode] = useState<boolean>(
+    Boolean(room?.layoutConfig?.viewMode === 'FREEFORM' || (Array.isArray(room?.customSeats) && room.customSeats.some((s: any) => typeof s?.x === 'number' && typeof s?.y === 'number')))
+  );
+  const [snapToGrid, setSnapToGrid] = useState<boolean>(true);
+  const [seatCoords, setSeatCoords] = useState<Record<string, { x: number; y: number }>>({});
+  const [fixtureCoords, setFixtureCoords] = useState<{
+    entrance: { x: number; y: number };
+    podium: { x: number; y: number };
+    exitDoor: { x: number; y: number };
+  }>({
+    entrance: { x: 12, y: 7 },
+    podium: { x: 50, y: 7 },
+    exitDoor: { x: 88, y: 7 },
+  });
+  const [draggingSeatKey, setDraggingSeatKey] = useState<string | null>(null);
+  const freeformCanvasRef = useRef<HTMLDivElement>(null);
+
+  const buildFreeformSeatCoords = (
+    rCount: number,
+    cCount: number,
+    pattern: 'GRID' | 'U_SHAPE' | 'THREE_BLOCKS' = 'GRID'
+  ): Record<string, { x: number; y: number }> => {
+    const out: Record<string, { x: number; y: number }> = {};
+    const total = rCount * cCount;
+    const keys: string[] = [];
+    for (let r = 1; r <= rCount; r++) {
+      for (let c = 1; c <= cCount; c++) {
+        keys.push(`${r}-${c}`);
+      }
+    }
+
+    if (pattern === 'U_SHAPE' && total >= 4) {
+      const leftCount = Math.ceil(total * 0.34);
+      const rightCount = Math.ceil(total * 0.34);
+      const bottomCount = Math.max(1, total - leftCount - rightCount);
+      let idx = 0;
+      for (let i = 0; i < leftCount && idx < total; i++, idx++) {
+        const y = leftCount === 1 ? 45 : 14 + (i / (leftCount - 1)) * 66;
+        out[keys[idx]] = { x: 10, y: Math.round(y * 10) / 10 };
+      }
+      for (let i = 0; i < bottomCount && idx < total; i++, idx++) {
+        const x = bottomCount === 1 ? 50 : 22 + (i / Math.max(1, bottomCount - 1)) * 56;
+        out[keys[idx]] = { x: Math.round(x * 10) / 10, y: 86 };
+      }
+      for (let i = 0; i < rightCount && idx < total; i++, idx++) {
+        const y = rightCount === 1 ? 45 : 80 - (i / (rightCount - 1)) * 66;
+        out[keys[idx]] = { x: 90, y: Math.round(y * 10) / 10 };
+      }
+      return out;
+    }
+
+    const split1 = pattern === 'THREE_BLOCKS' ? Math.max(1, Math.floor(cCount / 3)) : Math.ceil(cCount / 2);
+    const split2 = pattern === 'THREE_BLOCKS' ? Math.max(split1 + 1, Math.floor((cCount * 2) / 3)) : -1;
+
+    for (let r = 1; r <= rCount; r++) {
+      const y = rCount === 1 ? 56 : 22 + ((r - 1) / (rCount - 1)) * 68;
+      for (let c = 1; c <= cCount; c++) {
+        let gapShift = 0;
+        if (pattern === 'THREE_BLOCKS' && cCount >= 6) {
+          if (c > split2) gapShift = 8;
+          else if (c > split1) gapShift = 4;
+          const usableW = 78;
+          const x = 7 + ((c - 1) / Math.max(1, cCount - 1)) * usableW + gapShift;
+          out[`${r}-${c}`] = { x: Math.min(94, Math.round(x * 10) / 10), y: Math.round(y * 10) / 10 };
+        } else {
+          const hasCenterGap = cCount >= 4;
+          const shift = hasCenterGap && c > split1 ? 5 : 0;
+          const usableW = hasCenterGap ? 81 : 86;
+          const x = 7 + ((c - 1) / Math.max(1, cCount - 1)) * usableW + shift;
+          out[`${r}-${c}`] = { x: Math.min(94, Math.round(x * 10) / 10), y: Math.round(y * 10) / 10 };
+        }
+      }
+    }
+    return out;
+  };
 
   // Camera RTSP stream URL (tương thích cũ) & Danh sách Multi-Camera mới
   const [rtspUrl, setRtspUrl] = useState<string>(room?.rtspCameraUrl || '');
@@ -150,7 +234,47 @@ export function RoomLayoutConfigModal({
       setCamPreviewImg('');
       setCamProbeInfo(null);
       setDrawingPoints([]);
-      setViewMode(room.roomPhoto ? 'OVERLAY' : 'MATRIX');
+
+      const rRows = room.rows || 4;
+      const rCols = room.cols || 6;
+      const savedSeats = Array.isArray(room.customSeats) ? room.customSeats : [];
+      const hasSavedCoords = savedSeats.some((s: any) => typeof s?.x === 'number' && typeof s?.y === 'number');
+      if (hasSavedCoords) {
+        const coordMap: Record<string, { x: number; y: number }> = buildFreeformSeatCoords(rRows, rCols, 'GRID');
+        savedSeats.forEach((s: any) => {
+          const k = s.id || `${s.row}-${s.col}`;
+          if (typeof s.x === 'number' && typeof s.y === 'number') {
+            coordMap[k] = { x: s.x, y: s.y };
+          }
+        });
+        setSeatCoords(coordMap);
+        setDragMode(true);
+      } else {
+        setSeatCoords(buildFreeformSeatCoords(rRows, rCols, 'GRID'));
+        setDragMode(room.layoutConfig?.viewMode === 'FREEFORM');
+      }
+      const savedFix = room.layoutConfig?.fixtures;
+      setFixtureCoords({
+        entrance:
+          typeof savedFix?.entrance?.x === 'number' && typeof savedFix?.entrance?.y === 'number'
+            ? { x: savedFix.entrance.x, y: savedFix.entrance.y }
+            : { x: 12, y: 7 },
+        podium:
+          typeof savedFix?.podium?.x === 'number' && typeof savedFix?.podium?.y === 'number'
+            ? { x: savedFix.podium.x, y: savedFix.podium.y }
+            : { x: 50, y: 7 },
+        exitDoor:
+          typeof savedFix?.exitDoor?.x === 'number' && typeof savedFix?.exitDoor?.y === 'number'
+            ? { x: savedFix.exitDoor.x, y: savedFix.exitDoor.y }
+            : { x: 88, y: 7 },
+      });
+      setViewMode(
+        room.layoutConfig?.viewMode === 'FREEFORM'
+          ? 'FREEFORM'
+          : room.roomPhoto
+          ? 'OVERLAY'
+          : 'MATRIX'
+      );
     }
   }, [room]);
 
@@ -287,8 +411,8 @@ export function RoomLayoutConfigModal({
           toast.success('Đã chụp ảnh phòng thi từ Camera!');
         }, 800);
       };
-    } catch (err: any) {
-      toast.error('Không thể truy cập camera: ' + (err.message || 'Quyền bị từ chối'));
+    } catch {
+      toast.error('Không thể mở camera. Vui lòng kiểm tra quyền truy cập camera trên trình duyệt.');
     }
   };
 
@@ -315,10 +439,10 @@ export function RoomLayoutConfigModal({
         setShowAiBoxes(true);
         toast.success('AI đã phân tích thành công vị trí bảng, cửa và số bàn ghế!');
       } else {
-        toast.error('Lỗi khi phân tích ảnh phòng');
+        toast.error('Chưa thể phân tích ảnh sơ đồ phòng. Vui lòng thử ảnh rõ nét hơn.');
       }
     } catch (err: any) {
-      toast.error('Không thể phân tích ảnh: ' + (err.response?.data?.message || err.message));
+      toast.error(err.response?.data?.message || 'Chưa thể phân tích ảnh sơ đồ phòng lúc này. Vui lòng thử lại.');
     } finally {
       setAnalyzing(false);
     }
@@ -370,6 +494,30 @@ export function RoomLayoutConfigModal({
         seatRois: Array.isArray(c.seatRois) ? c.seatRois : []
       }));
 
+      const computedCustomSeats: any[] = [];
+      if (dragMode) {
+        const fallbackCoords = buildFreeformSeatCoords(rows, cols, 'GRID');
+        for (let r = 1; r <= rows; r++) {
+          for (let c = 1; c <= cols; c++) {
+            const seatKey = `${r}-${c}`;
+            const pos = seatCoords[seatKey] || fallbackCoords[seatKey] || { x: 50, y: 50 };
+            computedCustomSeats.push({
+              id: seatKey,
+              label: customLabels[seatKey] || `BÀN ${seatKey}`,
+              row: r,
+              col: c,
+              status: disabledSeats.includes(seatKey) ? 'DISABLED' : 'ACTIVE',
+              x: Number(pos.x.toFixed(1)),
+              y: Number(pos.y.toFixed(1)),
+            });
+          }
+        }
+      }
+
+      const finalViewMode = dragMode
+        ? (roomPhoto ? 'OVERLAY' : 'FREEFORM')
+        : (roomPhoto && viewMode === 'OVERLAY' ? 'OVERLAY' : 'MATRIX');
+
       const payload = {
         rows,
         cols,
@@ -377,6 +525,7 @@ export function RoomLayoutConfigModal({
         roomPhoto,
         rtspCameraUrl: normalizedCams[0]?.streamUrl || rtspUrl,
         cameras: normalizedCams,
+        customSeats: computedCustomSeats,
         layoutConfig: {
           aisles,
           entrancePosition: entrancePos,
@@ -384,7 +533,8 @@ export function RoomLayoutConfigModal({
           podiumPosition: podiumPos,
           disabledSeats,
           customLabels,
-          viewMode
+          viewMode: finalViewMode,
+          fixtures: fixtureCoords
         }
       };
 
@@ -399,7 +549,7 @@ export function RoomLayoutConfigModal({
         toast.error(res.data?.message || 'Lỗi khi lưu cấu hình');
       }
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Lỗi kết nối máy chủ');
+      toast.error(err.response?.data?.message || 'Chưa thể lưu cấu hình phòng lúc này. Vui lòng thử lại sau.');
     } finally {
       setSaving(false);
     }
@@ -485,10 +635,10 @@ export function RoomLayoutConfigModal({
         }
         toast.success(`Kết nối thành công (${res.data.resolution} @ ${res.data.fps} FPS)!`);
       } else {
-        toast.error(res.data?.error || 'Không thể kết nối camera');
+        toast.error('Chưa thể mở luồng hình ảnh từ thiết bị này. Vui lòng kiểm tra lại thông số.');
       }
     } catch (err: any) {
-      toast.error(err.response?.data?.message || err.response?.data?.error || 'Lỗi kiểm tra kết nối camera');
+      toast.error(err.response?.data?.message || 'Chưa thể kiểm tra luồng hình ảnh lúc này. Vui lòng thử lại.');
     } finally {
       setTestingCam(false);
     }
@@ -506,7 +656,7 @@ export function RoomLayoutConfigModal({
         toast.success(`Tìm thấy ${list.length} camera ONVIF trên LAN!`);
       }
     } catch {
-      toast.error('Không quét được ONVIF (kiểm tra Flask Service Port 5000)');
+      toast.error('Không tìm thấy thiết bị camera khả dụng trong khu vực hiện tại.');
     } finally {
       setDiscoveringOnvif(false);
     }
@@ -1503,7 +1653,8 @@ export function RoomLayoutConfigModal({
               )}
 
               <div className="relative z-10 space-y-4">
-                {/* THANH KIẾN TRÚC PHÒNG: CỬA & BỤC GIẢNG */}
+                {/* THANH KIẾN TRÚC PHÒNG: CỬA & BỤC GIẢNG (chỉ hiển thị cố định khi ở chế độ Lưới; ở chế độ Kéo thả sẽ kéo tự do trên Canvas) */}
+                {!dragMode && (
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pb-3 border-b border-[var(--color-rule)]">
                   {/* CỬA CHÍNH (RA VÀO) */}
                   <div className="flex items-center space-x-2 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 text-xs font-bold shadow-xs">
@@ -1530,8 +1681,269 @@ export function RoomLayoutConfigModal({
                     </div>
                   )}
                 </div>
+                )}
 
-                {/* MA TRẬN BÀN THI */}
+                {/* THANH CHUYỂN CHẾ ĐỘ LƯỚI / KÉO THẢ TỰ DO */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+                  <div className="inline-flex items-center p-1 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] shadow-xs">
+                    <button
+                      type="button"
+                      onClick={() => setDragMode(false)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                        !dragMode
+                          ? 'bg-cyan-700 text-white shadow-xs'
+                          : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
+                      }`}
+                    >
+                      <Grid className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Lưới tự động</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSeatCoords((prev) => {
+                          const base = buildFreeformSeatCoords(rows, cols, 'GRID');
+                          return { ...base, ...prev };
+                        });
+                        setDragMode(true);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                        dragMode
+                          ? 'bg-cyan-700 text-white shadow-xs'
+                          : 'text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
+                      }`}
+                    >
+                      <Move className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Kéo thả tự do (Tọa độ X,Y)</span>
+                    </button>
+                  </div>
+
+                  {dragMode && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setSeatCoords(buildFreeformSeatCoords(rows, cols, 'GRID'))}
+                        className="px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] hover:border-cyan-500 font-semibold text-[var(--color-ink)] cursor-pointer transition"
+                      >
+                        Sắp đều lưới
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSeatCoords(buildFreeformSeatCoords(rows, cols, 'U_SHAPE'))}
+                        className="px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] hover:border-cyan-500 font-semibold text-[var(--color-ink)] cursor-pointer transition"
+                      >
+                        Xếp chữ U
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSeatCoords(buildFreeformSeatCoords(rows, cols, 'THREE_BLOCKS'))}
+                        className="px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] hover:border-cyan-500 font-semibold text-[var(--color-ink)] cursor-pointer transition"
+                      >
+                        Xếp 3 cụm bàn
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] font-semibold text-[var(--color-ink-2)] cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={snapToGrid}
+                          onChange={(e) => setSnapToGrid(e.target.checked)}
+                          className="accent-cyan-600 cursor-pointer"
+                        />
+                        <span>Bắt lưới</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* MA TRẬN BÀN THI HOẶC CANVAS KÉO THẢ TỰ DO */}
+                {dragMode ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-[var(--color-ink-2)] px-1">
+                      <span>
+                        Giữ chuột và kéo tự do cả <b>Cửa chính</b>, <b>Bảng / Bục giảng</b>, <b>Cửa thoát hiểm</b> và <b>từng bàn thi</b> đến đúng vị trí thực tế của phòng.
+                      </span>
+                      {draggingSeatKey && (
+                        <span className="font-mono font-bold text-cyan-700 dark:text-cyan-400 shrink-0">
+                          {draggingSeatKey === '__FIXTURE_entrance'
+                            ? `Cửa chính: X ${fixtureCoords.entrance.x.toFixed(0)}% · Y ${fixtureCoords.entrance.y.toFixed(0)}%`
+                            : draggingSeatKey === '__FIXTURE_podium'
+                            ? `Bảng & Bục giảng: X ${fixtureCoords.podium.x.toFixed(0)}% · Y ${fixtureCoords.podium.y.toFixed(0)}%`
+                            : draggingSeatKey === '__FIXTURE_exitDoor'
+                            ? `Cửa thoát hiểm: X ${fixtureCoords.exitDoor.x.toFixed(0)}% · Y ${fixtureCoords.exitDoor.y.toFixed(0)}%`
+                            : seatCoords[draggingSeatKey]
+                            ? `Bàn ${draggingSeatKey}: X ${seatCoords[draggingSeatKey].x.toFixed(0)}% · Y ${seatCoords[draggingSeatKey].y.toFixed(0)}%`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      ref={freeformCanvasRef}
+                      onPointerMove={(e) => {
+                        if (!draggingSeatKey || !freeformCanvasRef.current) return;
+                        const rect = freeformCanvasRef.current.getBoundingClientRect();
+                        let nx = ((e.clientX - rect.left) / rect.width) * 100;
+                        let ny = ((e.clientY - rect.top) / rect.height) * 100;
+                        if (snapToGrid) {
+                          nx = Math.round(nx / 2) * 2;
+                          ny = Math.round(ny / 2) * 2;
+                        }
+                        nx = Math.max(4, Math.min(96, Number(nx.toFixed(1))));
+                        ny = Math.max(5, Math.min(95, Number(ny.toFixed(1))));
+
+                        if (draggingSeatKey === '__FIXTURE_entrance') {
+                          setFixtureCoords((prev) => ({ ...prev, entrance: { x: nx, y: ny } }));
+                        } else if (draggingSeatKey === '__FIXTURE_podium') {
+                          setFixtureCoords((prev) => ({ ...prev, podium: { x: nx, y: ny } }));
+                        } else if (draggingSeatKey === '__FIXTURE_exitDoor') {
+                          setFixtureCoords((prev) => ({ ...prev, exitDoor: { x: nx, y: ny } }));
+                        } else {
+                          setSeatCoords((prev) => ({
+                            ...prev,
+                            [draggingSeatKey]: { x: nx, y: ny },
+                          }));
+                        }
+                      }}
+                      onPointerUp={() => setDraggingSeatKey(null)}
+                      onPointerCancel={() => setDraggingSeatKey(null)}
+                      className="relative w-full h-[540px] rounded-xl border-2 border-dashed border-[var(--color-rule-strong)] bg-[var(--color-paper)]/65 overflow-hidden select-none touch-none"
+                      style={{
+                        backgroundImage:
+                          'radial-gradient(rgba(100,116,139,0.28) 1px, transparent 1px)',
+                        backgroundSize: '20px 20px',
+                      }}
+                    >
+                      {/* Cửa chính kéo thả tự do */}
+                      <div
+                        onPointerDown={(e) => {
+                          (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+                          setDraggingSeatKey('__FIXTURE_entrance');
+                        }}
+                        style={{
+                          left: `${fixtureCoords.entrance.x}%`,
+                          top: `${fixtureCoords.entrance.y}%`,
+                          transform: 'translate(-50%, -50%)',
+                        }}
+                        className={`absolute flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 border-2 border-emerald-500/60 text-emerald-800 dark:text-emerald-300 text-xs font-bold shadow-sm cursor-grab active:cursor-grabbing whitespace-nowrap ${
+                          draggingSeatKey === '__FIXTURE_entrance' ? 'z-40 ring-2 ring-emerald-500/50 scale-105' : 'z-20'
+                        }`}
+                      >
+                        <DoorOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Cửa chính</span>
+                      </div>
+
+                      {/* Bảng & Bục giảng kéo thả tự do */}
+                      <div
+                        onPointerDown={(e) => {
+                          (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+                          setDraggingSeatKey('__FIXTURE_podium');
+                        }}
+                        style={{
+                          left: `${fixtureCoords.podium.x}%`,
+                          top: `${fixtureCoords.podium.y}%`,
+                          transform: 'translate(-50%, -50%)',
+                        }}
+                        className={`absolute flex items-center gap-2 px-4 py-1.5 rounded-xl bg-cyan-500/15 border-2 border-cyan-500/60 text-cyan-900 dark:text-cyan-200 text-xs font-bold shadow-sm cursor-grab active:cursor-grabbing whitespace-nowrap ${
+                          draggingSeatKey === '__FIXTURE_podium' ? 'z-40 ring-2 ring-cyan-500/50 scale-105' : 'z-20'
+                        }`}
+                      >
+                        <Monitor className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>Bảng &amp; Bục giảng ({room.code})</span>
+                      </div>
+
+                      {/* Cửa thoát hiểm kéo thả tự do */}
+                      {exitDoorPos !== 'NONE' && (
+                        <div
+                          onPointerDown={(e) => {
+                            (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+                            setDraggingSeatKey('__FIXTURE_exitDoor');
+                          }}
+                          style={{
+                            left: `${fixtureCoords.exitDoor.x}%`,
+                            top: `${fixtureCoords.exitDoor.y}%`,
+                            transform: 'translate(-50%, -50%)',
+                          }}
+                          className={`absolute flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-500/15 border-2 border-slate-400/60 text-[var(--color-ink)] text-xs font-bold shadow-sm cursor-grab active:cursor-grabbing whitespace-nowrap ${
+                            draggingSeatKey === '__FIXTURE_exitDoor' ? 'z-40 ring-2 ring-slate-400/50 scale-105' : 'z-20'
+                          }`}
+                        >
+                          <DoorOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>Cửa thoát hiểm</span>
+                        </div>
+                      )}
+                      {Array.from({ length: rows }).flatMap((_, rIdx) =>
+                        Array.from({ length: cols }).map((__, cIdx) => {
+                          const rNum = rIdx + 1;
+                          const cNum = cIdx + 1;
+                          const seatKey = `${rNum}-${cNum}`;
+                          const fallback = buildFreeformSeatCoords(rows, cols, 'GRID')[seatKey] || { x: 50, y: 50 };
+                          const pos = seatCoords[seatKey] || fallback;
+                          const isDisabled = disabledSeats.includes(seatKey);
+                          const isDragging = draggingSeatKey === seatKey;
+                          const label = customLabels[seatKey] || `Bàn ${seatKey}`;
+
+                          return (
+                            <div
+                              key={seatKey}
+                              onPointerDown={(e) => {
+                                if ((e.target as HTMLElement).closest('button')) return;
+                                (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+                                setDraggingSeatKey(seatKey);
+                              }}
+                              style={{
+                                left: `${pos.x}%`,
+                                top: `${pos.y}%`,
+                                transform: 'translate(-50%, -50%)',
+                              }}
+                              className={`absolute w-[84px] rounded-xl border px-2 py-1.5 transition-shadow cursor-grab active:cursor-grabbing ${
+                                isDragging
+                                  ? 'z-30 border-cyan-500 ring-2 ring-cyan-500/40 shadow-xl scale-105 bg-[var(--color-paper)]'
+                                  : isDisabled
+                                  ? 'z-10 bg-rose-500/15 border-rose-500/50 text-rose-700 dark:text-rose-300 opacity-80'
+                                  : 'z-10 bg-[var(--color-paper)]/95 border-[var(--color-rule-strong)] hover:border-cyan-500 shadow-sm text-[var(--color-ink)]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] font-mono text-[var(--color-ink-2)] truncate">
+                                  {seatKey}
+                                </span>
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleOpenEditLabel(seatKey, e)}
+                                    title="Đổi tên bàn"
+                                    className="p-0.5 text-[var(--color-ink-2)] hover:text-cyan-600 cursor-pointer"
+                                  >
+                                    <Edit3 className="w-2.5 h-2.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleSeatStatus(seatKey)}
+                                    title={isDisabled ? 'Mở khóa bàn' : 'Tạm khóa bàn'}
+                                    className="p-0.5 text-[var(--color-ink-2)] hover:text-rose-600 cursor-pointer"
+                                  >
+                                    {isDisabled ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="text-[11px] font-bold truncate text-center mt-0.5">
+                                {label}
+                              </div>
+                              <div
+                                className={`text-[9px] font-semibold text-center ${
+                                  isDisabled
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {isDisabled ? 'Tạm khóa' : 'Sẵn sàng'}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                ) : (
                 <div className="space-y-3">
                   {Array.from({ length: rows }).map((_, rIdx) => {
                     const rNum = rIdx + 1;
@@ -1620,6 +2032,7 @@ export function RoomLayoutConfigModal({
                     );
                   })}
                 </div>
+                )}
               </div>
             </div>
           </div>

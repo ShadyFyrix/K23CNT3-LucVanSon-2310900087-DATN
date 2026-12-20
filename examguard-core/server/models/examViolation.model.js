@@ -53,6 +53,7 @@ const ExamViolationSchema = new mongoose.Schema({
       'EYE_GAZE_AWAY',         // Đảo mắt / liếc con ngươi liên tục dù đầu giữ thẳng (-5đ)
       'WINDOW_BLUR',           // Mất tiêu điểm cửa sổ trình duyệt quá thời gian cho phép (-5đ)
       'DEVICE_CHANGED',        // Đổi thiết bị / trình duyệt giữa giờ thi
+      'CAMERA_TELEMETRY_LOST', // Mất tín hiệu khung hình webcam giám sát kéo dài
       'PEER_MOVEMENT_IGNORED'  // Người khác vừa nộp bài đi ngang (Log đối chiếu)
     ],
     required: true 

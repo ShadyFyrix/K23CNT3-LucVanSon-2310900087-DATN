@@ -194,7 +194,7 @@ export async function extractQuestionImagesFromPdf(
       'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
     const arrayBuffer = await pdfFile.arrayBuffer();
-    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer, isEvalSupported: false }).promise;
     const totalPages = Math.min(pdf.numPages || 1, maxPages);
     const knownStts = new Set(parsedQuestions.map((q) => Number(q.stt)));
     const scale = 2.0;

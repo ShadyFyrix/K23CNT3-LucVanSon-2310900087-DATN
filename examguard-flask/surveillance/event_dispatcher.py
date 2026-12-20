@@ -3,6 +3,9 @@
 # ĐỒ ÁN TỐT NGHIỆP: Sinh viên Lục Văn Sơn - MSV: 2310900087 - Lớp: K23CNT3
 # ==============================================================================
 
+import hashlib
+import hmac
+import json
 import queue
 import threading
 import time
@@ -53,6 +56,7 @@ class EventDispatcher:
         self._states: Dict[str, Dict[str, Any]] = {}
         self._direct_cooldowns: Dict[str, float] = {}
         self._lock = threading.Lock()
+        self._op_counter = 0
 
         self._worker_thread = threading.Thread(target=self._process_queue, daemon=True)
         self._worker_thread.start()
@@ -72,6 +76,16 @@ class EventDispatcher:
         """
         now = time.time()
         with self._lock:
+            self._op_counter += 1
+            if self._op_counter % 200 == 0 or len(self._states) > 1000:
+                cutoff = now - 600.0
+                self._states = {
+                    k: v for k, v in self._states.items()
+                    if max(v.get("state_first_seen_time", 0.0), v.get("last_event_time", 0.0)) > cutoff
+                }
+                self._direct_cooldowns = {
+                    k: ts for k, ts in self._direct_cooldowns.items() if ts > cutoff
+                }
             if entity_id not in self._states:
                 self._states[entity_id] = {
                     "confirmed_state": current_state,
@@ -199,11 +213,19 @@ class EventDispatcher:
             try:
                 event = self._event_queue.get(timeout=2.0)
                 try:
+                    raw_body = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                    ts_str = str(int(time.time()))
+                    sig = hmac.new(
+                        SurveillanceConfig.INTERNAL_AI_SECRET.encode("utf-8"),
+                        f"{ts_str}.{raw_body}".encode("utf-8"),
+                        hashlib.sha256,
+                    ).hexdigest()
                     headers = {
                         "Content-Type": "application/json",
-                        "x-internal-ai-key": SurveillanceConfig.INTERNAL_AI_SECRET,
+                        "x-internal-timestamp": ts_str,
+                        "x-internal-signature": sig,
                     }
-                    resp = requests.post(self.webhook_url, json=event, headers=headers, timeout=4.0)
+                    resp = requests.post(self.webhook_url, data=raw_body.encode("utf-8"), headers=headers, timeout=4.0)
                     if resp.status_code >= 400:
                         print(f"[SURVEILLANCE WEBHOOK WARN] HTTP {resp.status_code}: {resp.text[:200]}")
                 except Exception as req_err:

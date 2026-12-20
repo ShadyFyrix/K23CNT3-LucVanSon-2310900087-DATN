@@ -131,7 +131,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
           setFormData(prev => ({ ...prev, avatar: uploadedUrl }));
           toast.success('Đã tải lên ảnh đại diện');
         } else {
-          toast.error('Không tìm thấy đường dẫn ảnh phản hồi từ server');
+          toast.error('Chưa thể tải ảnh lên lúc này. Vui lòng thử lại.');
         }
       } else {
         toast.error(res.data?.message || 'Tải ảnh thất bại');

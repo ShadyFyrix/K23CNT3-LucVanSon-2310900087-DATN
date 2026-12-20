@@ -4,6 +4,7 @@
 # ==============================================================================
 
 import base64
+import ipaddress
 import os
 import re
 import socket
@@ -11,6 +12,10 @@ import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;5000000")
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", "16777216")
 
 import cv2
 import numpy as np
@@ -51,9 +56,80 @@ def _parse_stream_source(stream_url: str) -> Tuple[Any, str]:
     return raw, "VIDEO_FILE"
 
 
+_BLOCKED_INTERNAL_HOSTS = {
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "0.0.0.0",
+    "examguard-core",
+    "examguard-ai",
+    "examguard-flask",
+    "mongo",
+    "mysql",
+    "metadata.google.internal",
+}
+_TEST_PROBE_SEMAPHORE = threading.BoundedSemaphore(2)
+
+
+def _mask_stream_url(url: str) -> str:
+    if not url or not isinstance(url, str):
+        return str(url or "")
+    return re.sub(r"(?i)^((?:rtsps?|https?)://)([^:@/\s]+):([^@/\s]+)@", r"\1***:***@", url)
+
+
+def validate_stream_url(stream_url: str) -> Tuple[Any, str]:
+    """
+    Validates CCTV stream URL against SSRF, local file read, and unauthorized host webcam access.
+    """
+    source, source_type = _parse_stream_source(stream_url)
+    allow_local = (
+        SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES
+        or os.getenv("ALLOW_LOCAL_CCTV_SOURCES", "false").strip().lower() in ("true", "1", "yes")
+    )
+
+    if source_type in ("VIDEO_FILE", "USB_WEBCAM"):
+        if not allow_local:
+            raise ValueError(
+                f"Nguồn camera loại '{source_type}' bị vô hiệu hóa vì lý do bảo mật (chỉ chấp nhận RTSP/HTTP camera)."
+            )
+        if source_type == "VIDEO_FILE":
+            if ".." in str(source) or str(source).startswith(("/etc", "/proc", "/var/run", "C:\\Windows")):
+                raise ValueError("Đường dẫn tệp video cục bộ không hợp lệ.")
+        return source, source_type
+
+    parsed = urlparse(str(source))
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("Địa chỉ streamUrl thiếu hostname hợp lệ.")
+
+    if not allow_local:
+        if host in _BLOCKED_INTERNAL_HOSTS:
+            raise ValueError(f"Không được phép kết nối CCTV tới máy chủ nội bộ '{host}'.")
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or 554, proto=socket.IPPROTO_TCP)
+            for info in infos:
+                ip_str = info[4][0]
+                ip_obj = ipaddress.ip_address(ip_str)
+                if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+                    raise ValueError(f"Địa chỉ IP '{ip_str}' không được phép sử dụng cho luồng CCTV.")
+        except ValueError:
+            raise
+        except Exception:
+            # Unresolvable LAN hostname will fail cleanly during connect; only block literal bad IPs
+            try:
+                ip_obj = ipaddress.ip_address(host)
+                if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified:
+                    raise ValueError(f"Địa chỉ IP '{host}' không được phép sử dụng cho luồng CCTV.")
+            except ValueError as ve:
+                if "không được phép" in str(ve):
+                    raise
+
+    return source, source_type
+
+
 def _open_capture(stream_url: str) -> Tuple[Optional[cv2.VideoCapture], str]:
     """Mở kết nối OpenCV VideoCapture tối ưu cho từng loại nguồn camera thật."""
-    source, source_type = _parse_stream_source(stream_url)
+    source, source_type = validate_stream_url(stream_url)
     cap = None
 
     if source_type == "USB_WEBCAM":
@@ -65,8 +141,6 @@ def _open_capture(stream_url: str) -> Tuple[Optional[cv2.VideoCapture], str]:
         else:
             cap = cv2.VideoCapture(source)
     elif source_type == "RTSP":
-        # Ép RTSP qua TCP tránh rách hình / mất gói UDP trên mạng LAN/Wi-Fi trường học
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000"
         cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
         if not cap.isOpened():
             cap.release()
@@ -529,7 +603,7 @@ class CCTVCameraWorker:
             "room_id": self.room_id,
             "camera_name": self.camera_name,
             "position": self.position,
-            "stream_url": self.stream_url,
+            "stream_url": _mask_stream_url(self.stream_url),
             "source_type": self.source_type,
             "resolution": f"{self.source_width}x{self.source_height}" if self.source_width else "",
             "is_running": self.is_running,
@@ -574,8 +648,13 @@ class CCTVStreamManager:
         target_fps: Optional[float] = None,
         seat_rois: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
+        validate_stream_url(stream_url)
         effective_fps = float(target_fps) if target_fps is not None else SurveillanceConfig.CCTV_TARGET_FPS
         with self._lock:
+            if camera_id not in self._cameras and len(self._cameras) >= SurveillanceConfig.MAX_WORKER_THREADS:
+                raise ValueError(
+                    f"Đã đạt giới hạn tối đa {SurveillanceConfig.MAX_WORKER_THREADS} luồng CCTV đồng thời."
+                )
             if camera_id in self._cameras:
                 self._cameras[camera_id].stop()
 
@@ -646,6 +725,14 @@ class CCTVStreamManager:
     @staticmethod
     def test_stream_connection(stream_url: str, timeout_sec: float = 6.0) -> Dict[str, Any]:
         """Kiểm tra kết nối camera thật có giới hạn thời gian và trả về 1 frame preview base64."""
+        try:
+            validate_stream_url(stream_url)
+        except ValueError as ve:
+            return {"success": False, "error": str(ve)}
+
+        if not _TEST_PROBE_SEMAPHORE.acquire(blocking=False):
+            return {"success": False, "error": "Hệ thống đang kiểm tra quá nhiều luồng camera đồng thời. Vui lòng thử lại sau giây lát."}
+
         result_box: Dict[str, Any] = {
             "success": False,
             "error": "Timeout kết nối tới camera",
@@ -656,7 +743,7 @@ class CCTVStreamManager:
             try:
                 cap, source_type = _open_capture(stream_url)
                 if cap is None or not cap.isOpened():
-                    result_box["error"] = f"Không thể kết nối tới nguồn camera ({source_type}): {stream_url}"
+                    result_box["error"] = f"Không thể kết nối tới nguồn camera ({source_type}): {_mask_stream_url(stream_url)}"
                     return
 
                 frame = None
@@ -696,6 +783,7 @@ class CCTVStreamManager:
             finally:
                 if cap is not None:
                     cap.release()
+                _TEST_PROBE_SEMAPHORE.release()
 
         t = threading.Thread(target=_probe, daemon=True)
         t.start()

@@ -340,3 +340,367 @@ test('gradingService enforces RULE-SEC-02 blind masking and applyDiscipline math
     ExamSubmission.find = origSubFind;
   }
 });
+
+test('adminMiddleware blocks non-admin users even with role.isSystem=true', () => {
+  const adminMiddleware = require('../middlewares/adminMiddleware');
+
+  // Student with isSystem: true must be blocked (previously bypassed!)
+  {
+    const req = { user: { _id: 's1', role: { name: 'student', isSystem: true, permissions: ['exam.take'] } } };
+    const res = createMockRes();
+    let nextCalled = false;
+    adminMiddleware(req, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, false);
+    assert.equal(res.statusCode, 403);
+  }
+
+  // Real admin must pass
+  {
+    const req = { user: { _id: 'a1', role: { name: 'admin', isSystem: true, permissions: ['all'] } } };
+    const res = createMockRes();
+    let nextCalled = false;
+    adminMiddleware(req, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, true);
+  }
+});
+
+test('authMiddleware enforces CCTV-only query tokens and cctv_stream ticket scope', async () => {
+  const validUid = '507f1f77bcf86cd799439011';
+  const normalToken = jwt.sign({ id: validUid, role: 'teacher' }, jwtConfig.secret, { algorithm: 'HS256', expiresIn: '1h' });
+  const cctvTicket = jwt.sign({ id: validUid, scope: 'cctv_stream' }, jwtConfig.secret, { algorithm: 'HS256', expiresIn: '60s' });
+
+  const origFindById = User.findById;
+  const origBlacklistFind = TokenBlacklist.findOne;
+  User.findById = () => ({
+    populate: () => ({
+      populate: async () => ({ _id: validUid, email: 'gv@edu.vn', status: 'active', role: { name: 'teacher' } }),
+    }),
+  });
+  TokenBlacklist.findOne = () => ({ lean: async () => null });
+
+  try {
+    // ?token= rejected on non-CCTV GET route
+    {
+      const req = { headers: {}, method: 'GET', originalUrl: '/api/users', query: { token: normalToken } };
+      const res = createMockRes();
+      let nextCalled = false;
+      await authMiddleware(req, res, () => { nextCalled = true; });
+      assert.equal(nextCalled, false);
+      assert.equal(res.statusCode, 401);
+    }
+
+    // cctv_stream ticket rejected on non-CCTV API even via Authorization Bearer
+    {
+      const req = { headers: { authorization: `Bearer ${cctvTicket}` }, method: 'GET', originalUrl: '/api/users', query: {} };
+      const res = createMockRes();
+      let nextCalled = false;
+      await authMiddleware(req, res, () => { nextCalled = true; });
+      assert.equal(nextCalled, false);
+      assert.equal(res.statusCode, 403);
+      assert.equal(res.body.code, 'INVALID_TOKEN_SCOPE');
+    }
+
+    // cctv_stream ticket accepted on /api/proctor/cctv/stream/:cameraId
+    {
+      const req = { headers: {}, method: 'GET', originalUrl: '/api/proctor/cctv/stream/CAM1?overlay=1', query: { token: cctvTicket } };
+      const res = createMockRes();
+      let nextCalled = false;
+      await authMiddleware(req, res, () => { nextCalled = true; });
+      assert.equal(nextCalled, true);
+    }
+  } finally {
+    User.findById = origFindById;
+    TokenBlacklist.findOne = origBlacklistFind;
+  }
+});
+
+test('examSubmissionController.getStudentExamResult blocks ?asLecturer=true escalation for students', async () => {
+  const examSubmissionController = require('../controllers/examSubmission.controller');
+  const origEsFindById = ExamStudent.findById;
+  const origSessFindById = ExamSession.findById;
+  const origSubFindOne = ExamSubmission.findOne;
+
+  const validEsId = '507f1f77bcf86cd799439031';
+  const validUserId = '507f1f77bcf86cd799439032';
+
+  try {
+    ExamStudent.findById = () => ({
+      populate: () => ({
+        populate: async () => ({
+          _id: validEsId,
+          user: validUserId,
+          candidateCode: 'CA-001',
+          trustScore: 95,
+          status: 'SUBMITTED',
+          session: { _id: '507f1f77bcf86cd799439033' },
+          student: { _id: '507f1f77bcf86cd799439034', userId: validUserId, email: 'sv@edu.vn', fullName: 'SV Test' }
+        })
+      })
+    });
+    ExamSession.findById = () => ({
+      populate: () => ({
+        populate: async () => ({
+          _id: '507f1f77bcf86cd799439033',
+          code: 'CA-01',
+          title: 'Final Exam',
+          gradingStatus: 'AUTO_GRADED',
+          subject: { name: 'CS101' },
+          examPaper: { questions: [{ _id: 'q1', stt: 1, type: 'MULTIPLE_CHOICE', correctAnswer: 2, score: 1 }] }
+        })
+      })
+    });
+    ExamSubmission.findOne = async () => ({ totalCorrect: 1, totalWrong: 0, questionResults: [] });
+
+    const req = {
+      params: { sessionStudentId: validEsId },
+      query: { asLecturer: 'true' },
+      user: { _id: validUserId, email: 'sv@edu.vn', role: { name: 'student' } }
+    };
+    const res = createMockRes();
+    await examSubmissionController.getStudentExamResult(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.isPublished, false);
+    assert.equal(res.body.asLecturer, false);
+    assert.equal(res.body.data, undefined);
+  } finally {
+    ExamStudent.findById = origEsFindById;
+    ExamSession.findById = origSessFindById;
+    ExamSubmission.findOne = origSubFindOne;
+  }
+});
+
+test('examService.submitExam rejects ASSIGNED/SUSPENDED statuses and hides scores when unpublished', async () => {
+  const examService = require('../services/exam.service');
+  const origEsFindById = ExamStudent.findById;
+  const origEsFindOneAndUpdate = ExamStudent.findOneAndUpdate;
+  const origSessFindById = ExamSession.findById;
+  const origPaperFindById = ExamPaper.findById;
+  const origSubFindOne = ExamSubmission.findOne;
+
+  try {
+    // 1. ASSIGNED student cannot submit without check-in
+    ExamStudent.findById = () => ({
+      populate: async () => ({ _id: 'es_assigned', status: 'ASSIGNED', session: { _id: 's1' } })
+    });
+    await assert.rejects(
+      () => examService.submitExam('es_assigned', {}),
+      (err) => err.status === 403
+    );
+
+    // 2. SUSPENDED student cannot submit
+    ExamStudent.findById = () => ({
+      populate: async () => ({ _id: 'es_susp', status: 'SUSPENDED', session: { _id: 's1' } })
+    });
+    await assert.rejects(
+      () => examService.submitExam('es_susp', {}),
+      (err) => err.status === 403
+    );
+
+    // 3. Valid IN_EXAM student submits during window -> scores hidden before PUBLISHED
+    const activeEs = {
+      _id: 'es_ok',
+      status: 'IN_EXAM',
+      student: 'st_ok',
+      trustScore: 95,
+      disciplinePenalty: 'REPRIMAND_25',
+      session: { _id: 's_ok' },
+      save: async () => {}
+    };
+    ExamStudent.findById = () => ({ populate: async () => activeEs });
+    ExamStudent.findOneAndUpdate = async () => activeEs;
+    ExamSession.findById = async () => ({
+      _id: 's_ok',
+      examPaper: 'p_ok',
+      gradingStatus: 'NOT_GRADED',
+      startTime: new Date(Date.now() - 10 * 60000),
+      endTime: new Date(Date.now() + 30 * 60000),
+      durationMinutes: 60
+    });
+    ExamPaper.findById = async () => ({
+      _id: 'p_ok',
+      questions: [{ _id: 'q1', stt: 1, type: 'MULTIPLE_CHOICE', correctAnswer: 1, score: 10 }]
+    });
+    const mockSub = { answers: {}, save: async () => {} };
+    ExamSubmission.findOne = async () => mockSub;
+
+    const result = await examService.submitExam('es_ok', { q1: 1 });
+    assert.equal(result.success, true);
+    assert.equal(result.autoGradeTotal, undefined);
+    assert.equal(activeEs.autoGradeScore, 10);
+    assert.equal(activeEs.adjustedScore, 7.5);
+  } finally {
+    ExamStudent.findById = origEsFindById;
+    ExamStudent.findOneAndUpdate = origEsFindOneAndUpdate;
+    ExamSession.findById = origSessFindById;
+    ExamPaper.findById = origPaperFindById;
+    ExamSubmission.findOne = origSubFindOne;
+  }
+});
+
+test('enforceProctorTimeWindow resolves session from req.body.sessionStudentId and fails closed on missing', async () => {
+  const origEsFindById = ExamStudent.findById;
+  const origSessFindById = ExamSession.findById;
+
+  try {
+    // Missing session reference -> fail closed 404
+    {
+      const req = { user: { _id: 't1', role: { name: 'teacher' } }, params: {}, body: {}, query: {} };
+      const res = createMockRes();
+      let nextCalled = false;
+      await enforceProctorTimeWindow(req, res, () => { nextCalled = true; });
+      assert.equal(nextCalled, false);
+      assert.equal(res.statusCode, 404);
+    }
+
+    // Body sessionStudentId resolves to expired session -> 403 PROCTOR_WINDOW_CLOSED
+    ExamStudent.findById = () => ({
+      populate: async () => ({
+        session: {
+          _id: '507f1f77bcf86cd799439041',
+          startTime: new Date(Date.now() - 4 * 3600000),
+          endTime: new Date(Date.now() - 2 * 3600000),
+          proctor1: 't1'
+        }
+      })
+    });
+
+    const req = {
+      user: { _id: 't1', role: { name: 'teacher' } },
+      params: {},
+      body: { sessionStudentId: '507f1f77bcf86cd799439042' },
+      query: {}
+    };
+    const res = createMockRes();
+    let nextCalled = false;
+    await enforceProctorTimeWindow(req, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, false);
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.body.code, 'PROCTOR_WINDOW_CLOSED');
+  } finally {
+    ExamStudent.findById = origEsFindById;
+    ExamSession.findById = origSessFindById;
+  }
+});
+
+test('codeRunnerService isolates JS in child process with scrubbed env and enforces limits', async () => {
+  const codeRunnerService = require('../services/codeRunner.service');
+  const prevSecret = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = 'TOP_SECRET_SHOULD_NOT_LEAK_12345';
+
+  try {
+    // 1. Attempt to read process.env.JWT_SECRET inside JS submission must see empty/undefined
+    const envRes = await codeRunnerService.runCodeTests({
+      code: 'console.log(process.env.JWT_SECRET || "CLEAN")',
+      language: 'javascript',
+      testCases: [{ input: '', expectedOutput: 'CLEAN' }]
+    });
+    assert.equal(envRes.success, true);
+    assert.equal(envRes.allPassed, true);
+    assert.equal(envRes.results[0].actual, 'CLEAN');
+
+    // 2. Normal JS function auto-invocation still works
+    const fnRes = await codeRunnerService.runCodeTests({
+      code: 'function add(a, b) { return a + b; }',
+      language: 'javascript',
+      testCases: [{ input: '3, 4', expectedOutput: '7' }]
+    });
+    assert.equal(fnRes.allPassed, true);
+
+    // 3. Rejects oversized code (> 64KB)
+    const bigRes = await codeRunnerService.runCodeTests({
+      code: 'a'.repeat(70 * 1024),
+      language: 'javascript',
+      testCases: [{ input: '', expectedOutput: '' }]
+    });
+    assert.equal(bigRes.success, false);
+
+    // 4. Rejects > 20 test cases
+    const manyTcs = Array.from({ length: 21 }, () => ({ input: '', expectedOutput: '' }));
+    const tcRes = await codeRunnerService.runCodeTests({
+      code: 'console.log("")',
+      language: 'javascript',
+      testCases: manyTcs
+    });
+    assert.equal(tcRes.success, false);
+  } finally {
+    if (prevSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = prevSecret;
+  }
+});
+
+test('gradingService.recalculateSession preserves disciplinePenalty and blocks after APPROVED', async () => {
+  const origSessFindById = ExamSession.findById;
+  const origPaperFindById = ExamPaper.findById;
+  const origSubFind = ExamSubmission.find;
+  const origEsUpdate = ExamStudent.findByIdAndUpdate;
+
+  try {
+    // 1. Blocked once APPROVED
+    ExamSession.findById = async () => ({ _id: 's_app', gradingStatus: 'APPROVED', examPaper: 'p1' });
+    await assert.rejects(
+      () => gradingService.recalculateSession('s_app'),
+      (err) => err.status === 400
+    );
+
+    // 2. Preserves WARNING_50 (-50%) multiplier when recalculating during REVIEWING
+    ExamSession.findById = async () => ({ _id: 's_rev', gradingStatus: 'REVIEWING', examPaper: 'p1' });
+    ExamPaper.findById = async () => ({
+      _id: 'p1',
+      questions: [{ _id: 'q1', stt: 1, type: 'MULTIPLE_CHOICE', correctAnswer: 0, score: 10 }]
+    });
+    const subDoc = {
+      answers: { q1: 0 },
+      questionResults: [{ questionId: 'q1', isCorrect: false, scoreEarned: 0 }],
+      examStudent: { _id: 'es_warn', disciplinePenalty: 'WARNING_50' },
+      save: async () => {}
+    };
+    ExamSubmission.find = () => ({ populate: async () => [subDoc] });
+
+    let capturedUpdate = null;
+    ExamStudent.findByIdAndUpdate = async (_id, payload) => {
+      capturedUpdate = payload;
+    };
+
+    const recalcRes = await gradingService.recalculateSession('s_rev');
+    assert.equal(recalcRes.updatedCount, 1);
+    assert.equal(subDoc.autoGradeTotal, 10);
+    assert.equal(capturedUpdate.autoGradeScore, 10);
+    assert.equal(capturedUpdate.adjustedScore, 5);
+    assert.equal(capturedUpdate.officialScore, 5);
+  } finally {
+    ExamSession.findById = origSessFindById;
+    ExamPaper.findById = origPaperFindById;
+    ExamSubmission.find = origSubFind;
+    ExamStudent.findByIdAndUpdate = origEsUpdate;
+  }
+});
+
+test('inputSanitizeMiddleware strips Mongo operators in body and rejects operator objects in Express 5 req.query', () => {
+  const { inputSanitizeMiddleware } = require('../middlewares/inputSanitize.middleware');
+
+  // 1. Body sanitization mutates in place and strips $ne / __proto__
+  {
+    const req = { body: { email: { $ne: '' }, safe: 'ok' }, params: {}, query: {} };
+    const res = createMockRes();
+    let nextCalled = false;
+    inputSanitizeMiddleware(req, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, true);
+    assert.equal(req.body.email.$ne, undefined);
+    assert.equal(req.body.safe, 'ok');
+  }
+
+  // 2. Getter-only Express 5 req.query with $gt returns 400 cleanly without TypeError
+  {
+    const req = { body: {}, params: {} };
+    Object.defineProperty(req, 'query', {
+      get: () => ({ role: { $gt: '' } }),
+      enumerable: true
+    });
+    const res = createMockRes();
+    let nextCalled = false;
+    inputSanitizeMiddleware(req, res, () => { nextCalled = true; });
+    assert.equal(nextCalled, false);
+    assert.equal(res.statusCode, 400);
+  }
+});

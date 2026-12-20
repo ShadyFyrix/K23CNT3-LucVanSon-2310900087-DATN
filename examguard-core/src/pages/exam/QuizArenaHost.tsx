@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
-import axios from 'axios';
+import { apiClient } from '../../api/apiClient';
 import { toast } from 'react-hot-toast';
 import {
   Trophy,
@@ -105,7 +105,7 @@ export default function QuizArenaHost() {
   useEffect(() => {
     if (!sessionId) return;
 
-    axios.get(`/api/quiz-arena/state/${sessionId}`)
+    apiClient.get(`/quiz-arena/state/${sessionId}`)
       .then(res => {
         if (res.data.success) {
           const d = res.data.data;
@@ -268,7 +268,7 @@ export default function QuizArenaHost() {
 
   const handleSyncOfficialGrades = async () => {
     try {
-      const res = await axios.post(`/api/quiz-arena/sync-grades/${sessionId}`);
+      const res = await apiClient.post(`/quiz-arena/sync-grades/${sessionId}`);
       if (res.data.success) {
         toast.success(res.data.message);
       }

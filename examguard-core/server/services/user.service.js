@@ -2,6 +2,20 @@ const mongoose = require('mongoose');
 const User = require('../models/user.model');
 const Role = require('../models/role.model');
 const bcrypt = require('bcryptjs');
+const { escapeRegex } = require('../configs/envValidator');
+
+const ALLOWED_USER_FIELDS = [
+  'fullName', 'email', 'password', 'phone', 'avatar', 'department',
+  'status', 'role', 'roles', 'studentCode', 'teacherCode', 'employee_id',
+];
+
+function pickAllowedUserFields(raw = {}) {
+  const out = {};
+  for (const k of ALLOWED_USER_FIELDS) {
+    if (raw[k] !== undefined) out[k] = raw[k];
+  }
+  return out;
+}
 
 const resolveRoleIds = async (rolesInput, singleRoleInput) => {
   let rawList = [];
@@ -57,7 +71,8 @@ const resolveRoleIds = async (rolesInput, singleRoleInput) => {
   };
 };
 
-exports.createUser = async (data) => {
+exports.createUser = async (rawData) => {
+  const data = pickAllowedUserFields(rawData);
   const existing = await User.findOne({ email: data.email });
 
   if (existing) {
@@ -78,17 +93,18 @@ exports.createUser = async (data) => {
   return await User.findById(newDoc._id)
     .populate('role', 'name description permissions')
     .populate('roles', 'name description permissions')
-    .select('-password');
+    .select('-password -faceAngles -faceDescriptor');
 };
 
 exports.getUsers = async (query) => {
   const { page = 1, limit = 1000, search = '' } = query;
   const filter = {};
 
-  if (search) {
+  if (search && typeof search === 'string') {
+    const safeSearch = escapeRegex(search.trim());
     filter.$or = [
-      { fullName: { $regex: search, $options: 'i' } },
-      { email: { $regex: search, $options: 'i' } }
+      { fullName: { $regex: safeSearch, $options: 'i' } },
+      { email: { $regex: safeSearch, $options: 'i' } }
     ];
   }
 
@@ -96,7 +112,7 @@ exports.getUsers = async (query) => {
     .find(filter)
     .populate('role', 'name description permissions')
     .populate('roles', 'name description permissions')
-    .select('-password')
+    .select('-password -faceAngles -faceDescriptor')
     .skip((page - 1) * limit)
     .limit(Number(limit))
     .sort({ createdAt: -1 });
@@ -113,11 +129,12 @@ exports.getUserById = async (id) => {
   const user = await User.findById(id)
     .populate('role', 'name description permissions')
     .populate('roles', 'name description permissions')
-    .select('-password');
+    .select('-password -faceAngles -faceDescriptor');
   return user;
 };
 
-exports.updateUser = async (id, data) => {
+exports.updateUser = async (id, rawData) => {
+  const data = pickAllowedUserFields(rawData);
   if (data.password) {
     const salt = await bcrypt.genSalt(10);
     data.password = await bcrypt.hash(data.password, salt);
@@ -130,15 +147,12 @@ exports.updateUser = async (id, data) => {
     if (resolved.role) data.role = resolved.role;
   }
 
-  console.log("📝 [UserService.updateUser] Updating user:", id, "with roles:", data.roles);
-
   const updated = await User
     .findByIdAndUpdate(id, { $set: data }, { returnDocument: 'after' })
     .populate('role', 'name description permissions')
     .populate('roles', 'name description permissions')
-    .select('-password');
+    .select('-password -faceAngles -faceDescriptor');
 
-  console.log("✅ [UserService.updateUser] Result roles:", updated?.roles?.map(r => r.name));
   return updated;
 };
 

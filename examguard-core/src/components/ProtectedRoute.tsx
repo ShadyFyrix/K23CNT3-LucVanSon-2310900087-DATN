@@ -2,15 +2,23 @@ import React, { useEffect, useRef } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { apiClient } from '../api/apiClient';
+import { useAuthStore } from '../store/useAuthStore';
+
+interface ProtectedRouteProps {
+  children: React.ReactNode;
+  allowedRoles?: string[];
+  requiredPermission?: string;
+}
 
 /**
  * ProtectedRoute
  *
- * Ngoài việc kiểm tra xác thực, còn chủ động xác minh token
- * với server MỖI KHI CHUYỂN ROUTE — để phát hiện force logout ngay lập tức.
+ * Ngoài việc kiểm tra xác thực và phân quyền RBAC tuyến frontend,
+ * còn chủ động xác minh token với server MỖI KHI CHUYỂN ROUTE —
+ * đồng bộ user mới nhất từ /auth/me để phát hiện force logout / đổi quyền ngay lập tức.
  */
-export function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isInitialized } = useAuth();
+export function ProtectedRoute({ children, allowedRoles, requiredPermission }: ProtectedRouteProps) {
+  const { isAuthenticated, isInitialized, hasRole, can } = useAuth();
   const location = useLocation();
   const lastCheckedPath = useRef<string | null>(null);
 
@@ -19,9 +27,17 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
     if (lastCheckedPath.current === location.pathname) return;
     lastCheckedPath.current = location.pathname;
 
-    apiClient.get('/auth/me').catch(() => {
-      // Lỗi 401 FORCE_LOGGED_OUT đã được interceptor trong apiClient.ts xử lý
-    });
+    apiClient
+      .get('/auth/me')
+      .then((res) => {
+        const freshUser = res.data?.user || res.data?.data;
+        if (freshUser && freshUser._id) {
+          useAuthStore.getState().setUser(freshUser);
+        }
+      })
+      .catch(() => {
+        // Lỗi 401 FORCE_LOGGED_OUT đã được interceptor trong apiClient.ts xử lý
+      });
   }, [location.pathname, isInitialized, isAuthenticated]);
 
   if (!isInitialized) {
@@ -40,6 +56,19 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
   if (!isAuthenticated) {
     return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  const isPrivileged = hasRole('admin') || hasRole('superadmin') || can('all');
+  if (!isPrivileged) {
+    if (allowedRoles && allowedRoles.length > 0) {
+      const roleMatched = allowedRoles.some((r) => hasRole(r));
+      if (!roleMatched) {
+        return <Navigate to="/" replace />;
+      }
+    }
+    if (requiredPermission && !can(requiredPermission)) {
+      return <Navigate to="/" replace />;
+    }
   }
 
   return <>{children}</>;

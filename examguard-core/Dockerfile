@@ -25,7 +25,10 @@ COPY --from=builder /app/dist ./dist
 COPY server ./server
 COPY public ./public
 
-RUN mkdir -p /app/uploads/data /app/face_data
+RUN mkdir -p /app/uploads/data /app/uploads/violations /app/uploads/exam-papers /app/uploads/question-media /app/face_data \
+    && chown -R node:node /app
+
+USER node
 
 EXPOSE 3011
 

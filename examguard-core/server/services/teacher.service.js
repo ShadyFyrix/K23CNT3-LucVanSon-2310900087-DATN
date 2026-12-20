@@ -2,6 +2,18 @@ const Teacher = require('../models/teacher.model');
 const User = require('../models/user.model');
 const Role = require('../models/role.model');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const { escapeRegex } = require('../configs/envValidator');
+
+const ADMIN_ROLE_NAMES = new Set(['admin', 'superadmin', 'system_admin', 'administrator']);
+async function isPrivilegedUser(userDoc) {
+  if (!userDoc) return false;
+  const populated = userDoc.role && typeof userDoc.role === 'object'
+    ? userDoc
+    : await User.findById(userDoc._id).populate('role', 'name permissions');
+  const rName = populated?.role?.name?.toLowerCase() || '';
+  return ADMIN_ROLE_NAMES.has(rName) || (populated?.role?.permissions || []).includes('all');
+}
 
 exports.createTeacher = async (data) => {
   const payload = { ...data };
@@ -15,14 +27,16 @@ exports.createTeacher = async (data) => {
   }
 
   const teacherEmail = payload.email?.toLowerCase().trim();
-  const passwordToSet = payload.password ? payload.password.trim() : '123456';
+  const passwordToSet = payload.password && payload.password.trim()
+    ? payload.password.trim()
+    : crypto.randomBytes(12).toString('base64url');
 
   if (teacherEmail) {
     let teacherRole = await Role.findOne({ name: { $regex: /^teacher$/i } });
     if (!teacherRole) {
       teacherRole = await Role.findOne({ code: 'teacher' });
     }
-    let existingUser = await User.findOne({ email: teacherEmail });
+    let existingUser = await User.findOne({ email: teacherEmail }).populate('role', 'name permissions');
     if (!existingUser) {
       const salt = await bcrypt.genSalt(10);
       const hashedPassword = await bcrypt.hash(passwordToSet, salt);
@@ -37,14 +51,16 @@ exports.createTeacher = async (data) => {
       });
       payload.userId = teacherUser._id;
     } else {
-      payload.userId = existingUser._id;
-      if (payload.password && payload.password.trim()) {
-        const salt = await bcrypt.genSalt(10);
-        existingUser.password = await bcrypt.hash(payload.password.trim(), salt);
-        await existingUser.save();
+      // Tuyệt đối không ghi đè mật khẩu tài khoản đã tồn tại (ngăn chiếm quyền Admin qua trùng email)
+      if (await isPrivilegedUser(existingUser)) {
+        const err = new Error('Email đã thuộc tài khoản Quản trị hệ thống; không thể liên kết hoặc đổi mật khẩu qua hồ sơ giảng viên.');
+        err.status = 409;
+        throw err;
       }
+      payload.userId = existingUser._id;
     }
   }
+  delete payload.password;
 
   return await Teacher.create(payload);
 };
@@ -53,12 +69,13 @@ exports.getTeachers = async (query) => {
   const { page = 1, limit = 20, search = '' } = query;
   const filter = {};
 
-  if (search) {
-    filter.fullName = { $regex: search, $options: 'i' };
+  if (search && typeof search === 'string') {
+    filter.fullName = { $regex: escapeRegex(search.trim()), $options: 'i' };
   }
 
   const queryBuilder = Teacher.find(filter)
-    .populate('userId', 'email username status isFaceRegistered')
+    .select('-faceEmbedding -faceAngles')
+    .populate('userId', 'fullName email avatar status isFaceRegistered')
     .populate('department')
     .sort({ createdAt: -1 });
 
@@ -76,7 +93,10 @@ exports.getTeachers = async (query) => {
 };
 
 exports.getTeacherById = async (id) => {
-  return await Teacher.findById(id).populate('userId').populate('department');
+  return await Teacher.findById(id)
+    .select('-faceEmbedding -faceAngles')
+    .populate('userId', 'fullName email avatar status isFaceRegistered')
+    .populate('department');
 };
 
 exports.updateTeacher = async (id, data) => {
@@ -111,6 +131,11 @@ exports.updateTeacher = async (id, data) => {
     const hashedPassword = await bcrypt.hash(payload.password.trim(), salt);
 
     if (user) {
+      if (await isPrivilegedUser(user)) {
+        const err = new Error('Không thể đổi mật khẩu tài khoản Quản trị hệ thống qua hồ sơ giảng viên.');
+        err.status = 403;
+        throw err;
+      }
       user.password = hashedPassword;
       if (!user.role && teacherRole) user.role = teacherRole._id;
       await user.save();

@@ -10,6 +10,7 @@
 
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { useAuthStore } from '../store/useAuthStore';
+import { getSafeErrorMessage } from '../utils/errorSanitizer';
 
 // ─── Callbacks từ AuthContext ──────────────────────────────────────
 let _onForceLogout: (() => void) | null = null;
@@ -66,6 +67,22 @@ apiClient.interceptors.request.use(
 );
 
 // ─── Response Interceptor ─────────────────────────────────────────
+const SKIP_AUTO_REFRESH_PATHS = [
+  '/auth/login',
+  '/auth/register',
+  '/auth/refresh',
+  '/auth/logout',
+];
+
+function shouldSkipAutoRefresh(url?: string): boolean {
+  if (!url) return false;
+  const normalized = url
+    .replace(/^https?:\/\/[^/]+/i, '')
+    .replace(/^\/api(?=\/)/, '')
+    .split('?')[0];
+  return SKIP_AUTO_REFRESH_PATHS.some((p) => normalized === p || normalized.endsWith(p));
+}
+
 let isRefreshing = false;
 let failedQueue: Array<{
   resolve: (token: string) => void;
@@ -86,15 +103,25 @@ apiClient.interceptors.response.use(
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
     const status = error.response?.status;
     const data = error.response?.data;
+    const skipRefresh = shouldSkipAutoRefresh(originalRequest?.url);
 
     // ── 1. Force Logout (Admin thu hồi session) ──
     if (status === 401 && data?.code === 'FORCE_LOGGED_OUT') {
       _onForceLogout?.();
+      const safeMsg = getSafeErrorMessage(error);
+      error.message = safeMsg;
+      if (error.response && error.response.data && typeof error.response.data === 'object') {
+        error.response.data.message = safeMsg;
+        if (typeof error.response.data.error === 'string') {
+          error.response.data.error = safeMsg;
+        }
+      }
+
       return Promise.reject(error);
     }
 
-    // ── 2. Auto Refresh Token ──
-    if (status === 401 && !originalRequest?._retry) {
+    // ── 2. Auto Refresh Token (Bỏ qua cho các endpoint đăng nhập/đăng ký/refresh/logout) ──
+    if (status === 401 && !originalRequest?._retry && !skipRefresh) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({
@@ -127,12 +154,32 @@ apiClient.interceptors.response.use(
         processQueue(null, newAccessToken);
         return apiClient(originalRequest);
 
-      } catch (refreshError) {
+      } catch (refreshError: any) {
+        const expiredMsg = 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
+        if (refreshError && typeof refreshError === 'object') {
+          refreshError.message = expiredMsg;
+          if (refreshError.response?.data && typeof refreshError.response.data === 'object') {
+            refreshError.response.data.message = expiredMsg;
+          }
+        }
         processQueue(refreshError, null);
         _onRefreshFailed?.();
         return Promise.reject(refreshError);
       } finally {
         isRefreshing = false;
+      }
+    }
+
+    // Chuẩn hóa thông điệp lỗi thân thiện trước khi trả về UI (tránh lộ Network Error / timeout / API / 5xx)
+    const safeMsg =
+      skipRefresh && status === 401 && !data?.message && !data?.error
+        ? 'Sai email hoặc mật khẩu.'
+        : getSafeErrorMessage(error);
+    error.message = safeMsg;
+    if (error.response && error.response.data && typeof error.response.data === 'object') {
+      error.response.data.message = safeMsg;
+      if (typeof error.response.data.error === 'string') {
+        error.response.data.error = safeMsg;
       }
     }
 

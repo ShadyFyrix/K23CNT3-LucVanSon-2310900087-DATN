@@ -1,6 +1,7 @@
 
 
 const Course = require('../models/course.model');
+const { escapeRegex } = require('../configs/envValidator');
 
 exports.createCourse = async(data)=>{
   return await Course.create(data);
@@ -13,9 +14,10 @@ exports.getCourses = async(query)=>{
 
   // 1. Tìm kiếm theo Tên HOẶC Mã khóa học
   if (search) {
+    const safeSearch = escapeRegex(search);
     filter.$or = [
-      { name: { $regex: search, $options: 'i' } },
-      { courseCode: { $regex: search, $options: 'i' } }
+      { name: { $regex: safeSearch, $options: 'i' } },
+      { courseCode: { $regex: safeSearch, $options: 'i' } }
     ];
   }
 

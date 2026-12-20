@@ -1,7 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 }
+});
 const proctorController = require('../controllers/proctor.controller');
 const authMiddleware = require('../middlewares/authMiddleware');
 const { requireStaffOrAdmin, requireAdmin, enforceProctorTimeWindow } = require('../middlewares/examAuth.middleware');
@@ -68,6 +71,7 @@ router.post('/cctv/start-camera', authMiddleware, requireStaffOrAdmin, proctorCo
 router.post('/cctv/stop-camera', authMiddleware, requireStaffOrAdmin, proctorController.stopSingleCamera);
 router.post('/cctv/start-room/:roomId', authMiddleware, requireStaffOrAdmin, proctorController.startRoomCctv);
 router.post('/cctv/stop-room/:roomId', authMiddleware, requireStaffOrAdmin, proctorController.stopRoomCctv);
+router.post('/cctv/stream-ticket', authMiddleware, requireStaffOrAdmin, proctorController.issueCctvStreamTicket);
 router.get('/cctv/stream/:cameraId', authMiddleware, requireStaffOrAdmin, proctorController.streamCctvProxy);
 router.get('/cctv/snapshot/:cameraId', authMiddleware, requireStaffOrAdmin, proctorController.snapshotCctvProxy);
 

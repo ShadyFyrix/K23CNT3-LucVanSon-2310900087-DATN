@@ -254,8 +254,81 @@ export default function LiveProctor() {
     }
   };
 
+  // Cấu hình thông báo giám thị (đồng bộ từ MongoDB ProctorSetting + localStorage)
+  const notifyPrefsRef = useRef({
+    soundAlert: true,
+    webPush: true,
+    emailReport: true,
+    sosPopup: true,
+  });
+
+  const playProctorBeep = (severity: string) => {
+    if (!notifyPrefsRef.current.soundAlert) return;
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = severity === 'CRITICAL' ? 'sawtooth' : 'triangle';
+      const baseFreq = severity === 'CRITICAL' ? 1040 : severity === 'HIGH' ? 880 : 660;
+      osc.frequency.setValueAtTime(baseFreq, ctx.currentTime);
+      if (severity === 'CRITICAL' || severity === 'HIGH') {
+        osc.frequency.setValueAtTime(baseFreq * 1.25, ctx.currentTime + 0.12);
+      }
+      gain.gain.setValueAtTime(0.12, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.3);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.32);
+    } catch {
+      // ignore autoplay restriction
+    }
+  };
+
+  const sendWebPushNotice = (title: string, body: string) => {
+    if (!notifyPrefsRef.current.webPush) return;
+    try {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        new Notification(title, { body });
+      }
+    } catch {
+      // ignore Notification API errors
+    }
+  };
+
   // Socket.IO Realtime Connection + Live AI Telemetry Health Polling
   useEffect(() => {
+    // Tải cấu hình thông báo giám sát từ localStorage trước, sau đó đồng bộ từ máy chủ
+    try {
+      const rawLocal = window.localStorage.getItem('examguard_system_settings');
+      if (rawLocal) {
+        const parsed = JSON.parse(rawLocal);
+        notifyPrefsRef.current = {
+          soundAlert: parsed.soundAlert !== undefined ? Boolean(parsed.soundAlert) : true,
+          webPush: parsed.webPush !== undefined ? Boolean(parsed.webPush) : true,
+          emailReport: parsed.emailReport !== undefined ? Boolean(parsed.emailReport) : true,
+          sosPopup: parsed.sosPopup !== undefined ? Boolean(parsed.sosPopup) : true,
+        };
+      }
+    } catch {}
+
+    apiClient
+      .get('/api/proctor/config/public')
+      .then((res) => {
+        const n = res.data?.config?.notifications;
+        if (n && typeof n === 'object') {
+          notifyPrefsRef.current = {
+            soundAlert: n.soundAlert !== undefined ? Boolean(n.soundAlert) : notifyPrefsRef.current.soundAlert,
+            webPush: n.webPush !== undefined ? Boolean(n.webPush) : notifyPrefsRef.current.webPush,
+            emailReport: n.emailReport !== undefined ? Boolean(n.emailReport) : notifyPrefsRef.current.emailReport,
+            sosPopup: n.sosPopup !== undefined ? Boolean(n.sosPopup) : notifyPrefsRef.current.sosPopup,
+          };
+        }
+      })
+      .catch(() => {});
+
     fetchRoomState();
     fetchAllSessions();
 
@@ -351,11 +424,23 @@ export default function LiveProctor() {
         );
       }
 
-      // Thông báo toast và âm thanh nếu có vi phạm nghiêm trọng
+      // Thông báo toast, âm thanh & Web Push theo cấu hình Giám sát
       if (!violationData.isProctorPresence) {
         const sev = violationData.severity || 'LOW';
+        const seatText = `Bàn R${violationData.seatRow}-C${violationData.seatCol} (${violationData.candidateCode})`;
+        playProctorBeep(sev);
+
+        if (sev === 'CRITICAL' || sev === 'HIGH' || violationData.type === 'TAB_SWITCH') {
+          sendWebPushNotice(
+            `ExamGuard AI · Cảnh báo ${sev}`,
+            `${seatText}: ${violationData.title || violationData.type} (-${violationData.penalty}đ)`
+          );
+        }
+
         if (sev === 'CRITICAL') {
-          toast.error(`Bàn R${violationData.seatRow}-C${violationData.seatCol} (${violationData.candidateCode}): Vi phạm nghiêm trọng (${violationData.type})`, { duration: 6000 });
+          if (notifyPrefsRef.current.sosPopup) {
+            toast.error(`KHẨN CẤP ${seatText}: Vi phạm nghiêm trọng (${violationData.type})`, { duration: 7000 });
+          }
         } else if (sev === 'HIGH') {
           toast.error(`Bàn R${violationData.seatRow}-C${violationData.seatCol}: Cảnh báo ${violationData.type} (-${violationData.penalty}đ)`, { duration: 4000 });
         } else {
@@ -451,7 +536,11 @@ export default function LiveProctor() {
     socket.on('proctor:cctv_alert', (data: any) => {
       const labelCam = data.cameraName || data.roomId || 'Phòng thi';
       const seatHint = data.seatKey ? ` (Bàn ${data.seatKey})` : '';
-      toast.error(`${labelCam}${seatHint}: ${data.eventType}`, { duration: 4500 });
+      playProctorBeep(data.severity || 'HIGH');
+      sendWebPushNotice('ExamGuard AI · Camera CCTV', `${labelCam}${seatHint}: ${data.eventType}`);
+      if (notifyPrefsRef.current.sosPopup || data.severity !== 'CRITICAL') {
+        toast.error(`${labelCam}${seatHint}: ${data.eventType}`, { duration: 4500 });
+      }
       setCctvAlerts(prev => [
         {
           roomId: data.roomId || 'Phòng thi',
@@ -1041,7 +1130,7 @@ export default function LiveProctor() {
                 ? '2/2 Sẵn sàng'
                 : aiHealth.faceAiHealthy || aiHealth.survHealthy
                 ? '1/2 Hoạt động'
-                : 'Mất kết nối AI'}
+                : 'Đang chờ kích hoạt AI'}
             </div>
             <div className="flex items-center space-x-2 mt-2 text-[11px] text-[var(--color-ink-2)] font-medium">
               <span className={`w-1.5 h-1.5 rounded-full ${aiHealth.faceAiHealthy ? 'bg-emerald-600' : 'bg-rose-600'}`} />
@@ -1165,7 +1254,105 @@ export default function LiveProctor() {
               </div>
             </div>
 
-            {/* GRID OF DESKS VỚI LỐI ĐI CHÍNH GIỮA */}
+            {/* GRID OF DESKS HOẶC SƠ ĐỒ KÉO THẢ TỰ DO (CUSTOM SEATS X,Y) */}
+            {Array.isArray(room?.customSeats) &&
+            room.customSeats.some((s: any) => typeof s?.x === 'number' && typeof s?.y === 'number') ? (
+              <div
+                className="relative z-10 w-full h-[560px] rounded-2xl border border-dashed border-[var(--color-rule-strong)] bg-[var(--color-paper)]/55 overflow-hidden"
+                style={{
+                  backgroundImage:
+                    'radial-gradient(rgba(100,116,139,0.22) 1px, transparent 1px)',
+                  backgroundSize: '20px 20px',
+                }}
+              >
+                {/* Cửa chính, Bảng/Bục giảng & Cửa thoát hiểm theo tọa độ kéo thả */}
+                <div
+                  style={{
+                    left: `${room?.layoutConfig?.fixtures?.entrance?.x ?? 12}%`,
+                    top: `${room?.layoutConfig?.fixtures?.entrance?.y ?? 7}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  className="absolute z-10 flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-500/50 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold whitespace-nowrap pointer-events-none"
+                >
+                  <DoorOpen className="w-3.5 h-3.5" />
+                  <span>Cửa chính</span>
+                </div>
+
+                <div
+                  style={{
+                    left: `${room?.layoutConfig?.fixtures?.podium?.x ?? 50}%`,
+                    top: `${room?.layoutConfig?.fixtures?.podium?.y ?? 7}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  className="absolute z-10 flex items-center gap-1.5 px-3.5 py-1 rounded-xl bg-cyan-500/15 border border-cyan-500/50 text-cyan-900 dark:text-cyan-200 text-[11px] font-bold whitespace-nowrap pointer-events-none"
+                >
+                  <span>Bảng &amp; Bục giảng ({room?.code})</span>
+                </div>
+
+                {room?.layoutConfig?.exitDoorPosition !== 'NONE' && (
+                  <div
+                    style={{
+                      left: `${room?.layoutConfig?.fixtures?.exitDoor?.x ?? 88}%`,
+                      top: `${room?.layoutConfig?.fixtures?.exitDoor?.y ?? 7}%`,
+                      transform: 'translate(-50%, -50%)',
+                    }}
+                    className="absolute z-10 flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-500/15 border border-slate-400/50 text-[var(--color-ink-2)] text-[11px] font-bold whitespace-nowrap pointer-events-none"
+                  >
+                    <DoorOpen className="w-3.5 h-3.5" />
+                    <span>Cửa thoát hiểm</span>
+                  </div>
+                )}
+                {room.customSeats.map((seat: any) => {
+                  const seatKey = seat.id || `${seat.row}-${seat.col}`;
+                  const isDisabled = seat.status === 'DISABLED' || room?.layoutConfig?.disabledSeats?.includes(seatKey);
+                  const customLabel = seat.label || room?.layoutConfig?.customLabels?.[seatKey] || `BÀN ${seatKey}`;
+                  const st = seatMap[seatKey];
+
+                  const statusStyle = isDisabled
+                    ? 'bg-rose-500/10 border-rose-400/50 text-rose-700 dark:text-rose-300 opacity-70'
+                    : !st
+                    ? 'bg-[var(--color-paper)]/90 border-[var(--color-rule)] text-[var(--color-muted)]'
+                    : st.status === 'SUSPENDED'
+                    ? 'bg-rose-500/20 border-rose-500 text-rose-800 dark:text-rose-200 ring-1 ring-rose-500/40'
+                    : st.status === 'SUSPICIOUS' || st.trustScore < 70
+                    ? 'bg-amber-500/20 border-amber-500 text-amber-900 dark:text-amber-200'
+                    : st.status === 'SUBMITTED' || st.status === 'COMPLETED'
+                    ? 'bg-slate-500/15 border-slate-400 text-slate-700 dark:text-slate-300'
+                    : 'bg-emerald-500/15 border-emerald-500/60 text-emerald-900 dark:text-emerald-200';
+
+                  return (
+                    <button
+                      key={seatKey}
+                      type="button"
+                      disabled={!st}
+                      onClick={() => st && setSelectedSeat(st)}
+                      style={{
+                        left: `${seat.x}%`,
+                        top: `${seat.y}%`,
+                        transform: 'translate(-50%, -50%)',
+                      }}
+                      className={`absolute w-[98px] p-2 rounded-xl border text-left transition-all shadow-xs ${statusStyle} ${
+                        st ? 'cursor-pointer hover:scale-105 hover:z-20' : 'cursor-default'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
+                        <span className="font-bold truncate">{customLabel}</span>
+                        {st && (
+                          <span className="font-bold shrink-0">{st.trustScore}đ</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-semibold truncate mt-0.5">
+                        {isDisabled
+                          ? 'Khóa / Hỏng'
+                          : st
+                          ? (st.student?.fullName || st.student?.name || st.candidateCode)
+                          : 'Trống'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
             <div className="space-y-3 relative z-10">
               {Array.from({ length: rows }).map((_, rIdx) => {
                 const rNum = rIdx + 1;
@@ -1374,6 +1561,7 @@ export default function LiveProctor() {
                 );
               })}
             </div>
+            )}
           </>
         )}
       </div>

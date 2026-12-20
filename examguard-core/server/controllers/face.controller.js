@@ -1,53 +1,17 @@
 const faceAiService = require('../services/faceAi.service');
 const User = require('../models/user.model');
-const Role = require('../models/role.model');
 const Student = require('../models/student.model');
 const Teacher = require('../models/teacher.model');
+const ExamStudent = require('../models/examStudent.model');
 const { getGlobalProctorSettings } = require('../utils/proctorConfig.helper');
-const jwt = require('jsonwebtoken');
+const { isAdminUser, isStaffOrAdminUser } = require('../middlewares/examAuth.middleware');
 const fs = require('fs');
-const path = require('path');
 
 /**
- * Helper trích xuất User đối chiếu từ Request:
- * Ưu tiên: req.user (từ auth middleware) -> employee_id/userId (từ body/query) -> Token Authorization Bearer
+ * Helper trích xuất User đối chiếu từ Request (CHỈ sử dụng req.user đã xác thực qua authMiddleware).
  */
 const getRequesterUser = async (req) => {
-  if (req.user) return req.user;
-
-  const rawEmpId = req.params?.employeeId || req.body?.employee_id || req.body?.userId || req.query?.employee_id;
-  if (rawEmpId) {
-    const isObjectId = String(rawEmpId).match(/^[0-9a-fA-F]{24}$/);
-    const u = await User.findOne({
-      $or: [{ _id: isObjectId ? rawEmpId : null }, { email: String(rawEmpId) }]
-    }).populate('role').populate('roles');
-    if (u) return u;
-  }
-
-  const authHeader = req.headers?.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.split(' ')[1];
-    let decoded = null;
-    try {
-      decoded = jwt.verify(token, process.env.JWT_SECRET || 'examguard_default_secret');
-    } catch (_) {
-      try {
-        decoded = jwt.decode(token);
-      } catch (__) {}
-    }
-
-    const userId = decoded?.id || decoded?.userId || decoded?._id;
-    if (userId) {
-      const u = await User.findById(userId).populate('role').populate('roles');
-      if (u) return u;
-    }
-    if (decoded?.email) {
-      const u = await User.findOne({ email: decoded.email }).populate('role').populate('roles');
-      if (u) return u;
-    }
-  }
-
-  return null;
+  return req.user || null;
 };
 
 /**
@@ -130,10 +94,8 @@ exports.enrollMultiAngle = async (req, res) => {
     }
 
     const globalCfg = await getGlobalProctorSettings(false);
-    const checkQuality =
-      req.body.check_quality !== undefined
-        ? req.body.check_quality === 'true'
-        : globalCfg.kycStrictQualityCheck !== false;
+    // Luôn tuân thủ chính sách chất lượng của server (không cho client tự hạ check_quality=false)
+    const checkQuality = globalCfg.kycStrictQualityCheck !== false;
     const requireStraight = globalCfg.kycRequireStraightAngle !== false;
     const minAngles = Math.max(1, Math.min(5, Number(globalCfg.kycMinRequiredAngles || 5)));
     const rejectOcclusion = globalCfg.kycRejectOcclusion !== false;
@@ -164,18 +126,14 @@ exports.enrollMultiAngle = async (req, res) => {
       }
     }
 
-    // Hỗ trợ thêm trường hợp gửi ảnh base64 hoặc tên file đã có qua req.body
+    // Hỗ trợ thêm ảnh base64 qua req.body (tuyệt đối không đọc đường dẫn tệp cục bộ từ body)
     for (const ang of angles) {
       if (!images[ang] && req.body && (req.body[`image_${ang}`] || req.body[ang])) {
         const val = req.body[`image_${ang}`] || req.body[ang];
         if (typeof val === 'string' && val.includes('base64,')) {
-          images[ang] = Buffer.from(val.split('base64,')[1], 'base64');
-        } else if (typeof val === 'string' && !val.startsWith('http')) {
-          const uploadBaseDir = process.env.UPLOAD_DIR || path.join(__dirname, '..', 'images');
-          const cleanName = val.replace(/^\/uploads\//, '').replace(/^uploads\//, '');
-          const localP = path.join(uploadBaseDir, cleanName);
-          if (fs.existsSync(localP)) {
-            images[ang] = fs.readFileSync(localP);
+          const b64Part = val.split('base64,')[1];
+          if (b64Part && b64Part.length <= 7 * 1024 * 1024) {
+            images[ang] = Buffer.from(b64Part, 'base64');
           }
         }
       }
@@ -248,6 +206,51 @@ exports.enrollMultiAngle = async (req, res) => {
           ...(targetUser.email ? [{ email: targetUser.email.toLowerCase() }] : []),
         ],
       });
+    }
+
+    // Kiểm tra quyền sở hữu sinh trắc học (chống ghi đè khuôn mặt người khác / giám thị)
+    const callerIsAdmin = isAdminUser(req.user);
+    const callerIsStaff = isStaffOrAdminUser(req.user);
+    const callerId = String(req.user?._id || req.user?.id || '');
+    const callerEmail = String(req.user?.email || '').trim().toLowerCase();
+    const isSelf = Boolean(
+      (targetUser && String(targetUser._id) === callerId) ||
+      (targetUser && targetUser.email && String(targetUser.email).toLowerCase() === callerEmail) ||
+      (targetStudent && (String(targetStudent.userId || targetStudent.user || '') === callerId || String(targetStudent.email || '').toLowerCase() === callerEmail)) ||
+      (targetTeacher && (String(targetTeacher.userId || targetTeacher.user || '') === callerId || String(targetTeacher.email || '').toLowerCase() === callerEmail)) ||
+      empStr === callerId ||
+      empStr.toLowerCase() === callerEmail
+    );
+
+    if (!isSelf && !callerIsAdmin) {
+      return res.status(403).json({
+        success: false,
+        code: 'FACE_ENROLL_FORBIDDEN',
+        message: 'Bạn chỉ được phép đăng ký sinh trắc học cho chính tài khoản của mình.',
+      });
+    }
+
+    // Khóa ghi đè khuôn mặt đã đăng ký (yêu cầu Admin mở khóa) và chặn khi đang trong ca thi
+    if (!callerIsAdmin && targetUser && checkUserHasFaceRegistered(targetUser)) {
+      return res.status(403).json({
+        success: false,
+        code: 'FACE_ALREADY_REGISTERED',
+        message: 'Hồ sơ khuôn mặt đã được khóa sau đăng ký eKYC. Vui lòng liên hệ Quản trị viên để đặt lại nếu cần cập nhật.',
+      });
+    }
+
+    if (!callerIsStaff && targetStudent) {
+      const activeExam = await ExamStudent.findOne({
+        student: targetStudent._id,
+        status: { $in: ['CHECKING_IN', 'IN_EXAM', 'SUSPICIOUS'] },
+      }).lean();
+      if (activeExam) {
+        return res.status(403).json({
+          success: false,
+          code: 'FACE_ENROLL_LOCKED_IN_EXAM',
+          message: 'Không thể cập nhật dữ liệu khuôn mặt trong khi đang tham gia ca thi.',
+        });
+      }
     }
 
     const excludeIds = [
@@ -379,13 +382,17 @@ exports.enrollMultiAngle = async (req, res) => {
       success: true,
       message: aiResponse?.message || `Đăng ký khuôn mặt ${validAngles.length} góc đạt chuẩn thành công!`,
       data: {
-        aiResult: aiResponse,
+        aiResult: {
+          success: aiResponse?.success,
+          employee_id: aiResponse?.employee_id,
+          registered_angles: aiResponse?.registered_angles || validAngles,
+          message: aiResponse?.message,
+        },
         user: updatedUser ? {
           _id: updatedUser._id,
           fullName: updatedUser.fullName,
           isFaceRegistered: updatedUser.isFaceRegistered,
           facePhoto: updatedUser.facePhoto,
-          faceAngles: updatedUser.faceAngles,
         } : null,
       },
     });

@@ -16,6 +16,10 @@ const Post = require('../models/post.model');
 
 const connectDB = async () => {
   try {
+    // Lưu ý: Không bật mongoose.set('sanitizeFilter', true) ở cấp toàn cục trên Mongoose 9
+    // vì nó biến mọi toán tử truy vấn nội bộ ($gt, $in, $or, $ne...) chưa bọc mongoose.trusted()
+    // thành CastError (làm hỏng authMiddleware, refreshToken, scheduler...).
+    // Việc chặn NoSQL Injection từ phía client đã được xử lý triệt để tại tầng HTTP bởi inputSanitizeMiddleware.
     const mongoUri =
       process.env.MONGO_URI ||
       'mongodb://127.0.0.1:27017/examguard_ai_db';
@@ -23,7 +27,7 @@ const connectDB = async () => {
     const conn = await mongoose.connect(mongoUri);
     console.log(`✅ MongoDB connected [${conn.connection.name}]:`, conn.connection.host);
 
-    // Chạy khởi tạo danh sách Role & Admin & Dữ liệu khảo thí mặc định theo SYSTEM_BLUEPRINT.md
+    // Đảm bảo 4 vai trò cốt lõi tồn tại (không ghi đè quyền đã tùy chỉnh hay xóa custom role)
     await seedRolesAndBlueprintData();
 
   } catch (error) {
@@ -96,21 +100,23 @@ const seedRolesAndBlueprintData = async () => {
       if (!existingRole) {
         existingRole = await Role.create(rData);
         console.log(`✨ Đã tạo Vai trò [${rData.name}]: ${rData.description}`);
-      } else {
-        existingRole.permissions = rData.permissions;
-        existingRole.description = rData.description;
-        await existingRole.save();
       }
       roleMap[rData.name] = existingRole;
     }
 
-    // Dọn dẹp triệt để bất kỳ vai trò thừa (CRM/Sales) không thuộc SYSTEM_BLUEPRINT.md
-    await Role.deleteMany({ name: { $nin: DEFAULT_ROLES.map(r => r.name) } });
+    // Chỉ seed tài khoản & dữ liệu mẫu khi KHÔNG ở production và có bật ENABLE_DEMO_SEED=true
+    const shouldSeedDemo =
+      process.env.NODE_ENV !== 'production' &&
+      String(process.env.ENABLE_DEMO_SEED || 'true').toLowerCase() === 'true';
+    if (!shouldSeedDemo) {
+      return;
+    }
 
-    // 1. TẠO TÀI KHOẢN ADMIN MẶC ĐỊNH
+    // 1. TẠO TÀI KHOẢN ADMIN MẪU (CHỈ TRONG MÔI TRƯỜNG DEV/DEMO)
     const adminEmail = 'admin@examguard.edu.vn';
     let adminUser = await User.findOne({ email: adminEmail });
-    const defaultPasswordHash = await bcrypt.hash('123456', 10);
+    const demoPass = process.env.DEMO_SEED_PASSWORD || '123456';
+    const defaultPasswordHash = await bcrypt.hash(demoPass, 10);
 
     if (!adminUser) {
       adminUser = await User.create({
@@ -121,7 +127,7 @@ const seedRolesAndBlueprintData = async () => {
         roles: [roleMap['admin']._id],
         status: 'active'
       });
-      console.log(`✅ Đã tạo tài khoản Admin Khảo thí: ${adminEmail} (pass: 123456)`);
+      console.log(`✅ Đã tạo tài khoản Admin mẫu (DEV): ${adminEmail}`);
     }
 
     // 2. TẠO CƠ CẤU ĐÀO TẠO THEO MỤC 15 SYSTEM_BLUEPRINT.md

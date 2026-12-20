@@ -1,31 +1,35 @@
 // middlewares/adminMiddleware.js
 const adminMiddleware = (req, res, next) => {
-    // req.user có được từ authMiddleware chạy trước đó
     if (!req.user) {
-        return res.status(403).json({ message: 'Không có quyền truy cập. Yêu cầu quyền Admin.' });
+        return res.status(403).json({ success: false, message: 'Không có quyền truy cập. Yêu cầu quyền Admin.' });
     }
 
-    let roleName = '';
-    let isSysAdmin = false;
-    let userPermissions = [];
+    const ADMIN_NAMES = new Set(['admin', 'superadmin', 'system_admin', 'administrator']);
+    const roleNames = [];
+    const userPermissions = [];
 
     if (typeof req.user.role === 'object' && req.user.role !== null) {
-        roleName = req.user.role.name?.toLowerCase() || '';
-        isSysAdmin = req.user.role.isSystem === true;
-        userPermissions = req.user.role.permissions || [];
+        if (req.user.role.name) roleNames.push(String(req.user.role.name).trim().toLowerCase());
+        if (Array.isArray(req.user.role.permissions)) userPermissions.push(...req.user.role.permissions);
     } else if (typeof req.user.role === 'string') {
-        roleName = req.user.role.toLowerCase();
+        roleNames.push(req.user.role.trim().toLowerCase());
     }
 
-    if (
-        roleName === 'admin' || 
-        isSysAdmin || 
-        userPermissions.includes('all')
-    ) {
-        next(); // Là admin, cho đi tiếp
-    } else {
-        res.status(403).json({ message: 'Không có quyền truy cập. Yêu cầu quyền Admin.' });
+    if (Array.isArray(req.user.roles)) {
+        for (const r of req.user.roles) {
+            if (typeof r === 'string') roleNames.push(r.trim().toLowerCase());
+            else if (r && typeof r === 'object') {
+                if (r.name) roleNames.push(String(r.name).trim().toLowerCase());
+                if (Array.isArray(r.permissions)) userPermissions.push(...r.permissions);
+            }
+        }
     }
+
+    const isAdmin = roleNames.some((n) => ADMIN_NAMES.has(n)) || userPermissions.includes('all');
+    if (isAdmin) {
+        return next();
+    }
+    return res.status(403).json({ success: false, code: 'ADMIN_ONLY', message: 'Không có quyền truy cập. Yêu cầu quyền Admin.' });
 };
 
 module.exports = adminMiddleware;

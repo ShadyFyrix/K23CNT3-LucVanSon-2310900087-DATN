@@ -83,6 +83,7 @@ const ProctorSettingSchema = new mongoose.Schema(
     enableWindowBlurCheck: { type: Boolean, default: true },
     windowBlurGraceSeconds: { type: Number, default: 4, min: 1, max: 30 },
     kioskFullscreenLock: { type: Boolean, default: true },
+    tabLeaveLimit: { type: Number, default: 3, min: 0, max: 20 },
     enableEarlyEntryLimit: { type: Boolean, default: true },
     earlyCheckInMinutes: { type: Number, default: 30, min: 0, max: 240 },
     enableLateLock15m: { type: Boolean, default: true },
@@ -126,6 +127,21 @@ const ProctorSettingSchema = new mongoose.Schema(
 
     // 4. Penalty Matrix
     penalties: { type: PenaltyMatrixSchema, default: () => ({}) },
+
+    // 5. Thông tin Trung tâm Khảo thí & Cấu hình Thông báo Giám sát
+    orgProfile: {
+      orgName: { type: String, default: 'Trường Đại học Nguyễn Trãi · Trung tâm Khảo thí' },
+      orgCode: { type: String, default: 'NTU-EXAMGUARD' },
+      orgEmail: { type: String, default: 'khaothi@examguard.edu.vn' },
+      orgPhone: { type: String, default: '0987 654 321' },
+      orgAddress: { type: String, default: 'Tòa nhà Công nghệ, Hà Nội' },
+    },
+    notifications: {
+      soundAlert: { type: Boolean, default: true },
+      webPush: { type: Boolean, default: true },
+      emailReport: { type: Boolean, default: true },
+      sosPopup: { type: Boolean, default: true },
+    },
 
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },

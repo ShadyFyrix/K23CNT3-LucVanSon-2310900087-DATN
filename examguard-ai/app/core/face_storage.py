@@ -1,6 +1,8 @@
 import os
 import sys
 import json
+import tempfile
+import threading
 import numpy as np
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Any
@@ -38,6 +40,8 @@ class FaceStorage:
         self.profiles: Dict[str, Dict[str, Any]] = {}
         self.alias_map: Dict[str, str] = {}
         self.use_mongodb = settings.USE_MONGODB
+        self._lock = threading.RLock()
+        self._mongo_client = None
         self._init_storage()
 
     def _register_aliases(self, canonical_key: str, *aliases: Optional[str]):
@@ -71,14 +75,17 @@ class FaceStorage:
     def _get_mongo_client(self):
         if MongoClient is None:
             return None
-        try:
-            client = MongoClient(settings.MONGODB_URI, serverSelectionTimeoutMS=2500)
-            # Quick ping
-            client.admin.command('ping')
-            return client
-        except Exception as e:
-            print(f"[FaceStorage] ⚠️ MongoDB Connection Warning: {e}")
-            return None
+        with self._lock:
+            if self._mongo_client is not None:
+                return self._mongo_client
+            try:
+                client = MongoClient(settings.MONGODB_URI, serverSelectionTimeoutMS=2500)
+                client.admin.command('ping')
+                self._mongo_client = client
+                return self._mongo_client
+            except Exception as e:
+                print(f"[FaceStorage] ⚠️ MongoDB Connection Warning: {e}")
+                return None
 
     def _get_collection(self):
         client = self._get_mongo_client()
@@ -256,58 +263,56 @@ class FaceStorage:
                 except Exception as emp_err:
                     print(f"[FaceStorage] Note reading employees: {emp_err}")
 
-            client.close()
             if profiles:
-                self.profiles = profiles
+                with self._lock:
+                    self.profiles = profiles
                 self._save_to_json()
                 print(f"[FaceStorage] ✅ Đã nạp thành công {len(self.profiles)} hồ sơ khuôn mặt ({len(self.alias_map)} alias) từ MongoDB ({db_name})!")
                 return True
             return False
         except Exception as e:
             print(f"[FaceStorage] ⚠️ Lỗi đọc dữ liệu từ MongoDB: {e}")
-            if client:
-                client.close()
             return False
 
     def _load_from_json(self):
-        # Tự động sao chép file vector DB ban đầu từ code ra thư mục lưu trữ ngoài nếu chưa tồn tại
-        seed_db = settings.BASE_DIR / "data" / "faces_vector_db.json"
-        if not self.db_file.exists() and seed_db.exists() and seed_db != self.db_file:
-            try:
-                import shutil
-                self.db_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(seed_db, self.db_file)
-                print(f"[FaceStorage] 📋 Đã tự động khởi tạo vector DB ban đầu sang: {self.db_file}")
-            except Exception as se:
-                print(f"[FaceStorage] Ghi chú đồng bộ vector DB ban đầu: {se}")
-
-        if self.db_file.exists():
-            try:
-                with open(self.db_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    self.profiles = data.get("profiles", {})
-                    self.alias_map = {}
-                    for canon_key, prof in self.profiles.items():
-                        self._register_aliases(
-                            canon_key,
-                            prof.get("user_id"),
-                            prof.get("employee_id"),
-                            prof.get("email"),
-                        )
-                    print(f"[FaceStorage] Đã nạp {len(self.profiles)} hồ sơ từ cache JSON ({self.db_file}).")
-            except Exception as e:
-                print(f"[FaceStorage] Error loading JSON vector DB: {e}")
+        with self._lock:
+            if self.db_file.exists():
+                try:
+                    with open(self.db_file, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        self.profiles = data.get("profiles", {})
+                        self.alias_map = {}
+                        for canon_key, prof in self.profiles.items():
+                            self._register_aliases(
+                                canon_key,
+                                prof.get("user_id"),
+                                prof.get("employee_id"),
+                                prof.get("email"),
+                            )
+                        print(f"[FaceStorage] Đã nạp {len(self.profiles)} hồ sơ từ cache JSON ({self.db_file}).")
+                except Exception as e:
+                    print(f"[FaceStorage] Error loading JSON vector DB: {e}")
+                    self.profiles = {}
+            else:
                 self.profiles = {}
-        else:
-            self.profiles = {}
 
     def _save_to_json(self):
-        try:
-            self.db_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.db_file, "w", encoding="utf-8") as f:
-                json.dump({"profiles": self.profiles, "updated_at": datetime.now().isoformat()}, f, indent=2, ensure_ascii=False)
-        except Exception as e:
-            print(f"[FaceStorage] Error saving vector DB JSON: {e}")
+        with self._lock:
+            tmp_path = None
+            try:
+                self.db_file.parent.mkdir(parents=True, exist_ok=True)
+                payload = {"profiles": self.profiles, "updated_at": datetime.now().isoformat()}
+                fd, tmp_path = tempfile.mkstemp(prefix=".faces_db_", suffix=".tmp", dir=str(self.db_file.parent))
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, indent=2, ensure_ascii=False)
+                os.replace(tmp_path, self.db_file)
+            except Exception as e:
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.unlink(tmp_path)
+                    except Exception:
+                        pass
+                print(f"[FaceStorage] Error saving vector DB JSON: {e}")
 
     def _migrate_json_to_mongodb(self):
         """Migrates local JSON profiles into MongoDB."""
@@ -399,19 +404,13 @@ class FaceStorage:
 
             res = collection.update_one(query_filter, {"$set": update_doc})
             if res.matched_count == 0:
-                collection.update_one(
-                    {"employee_id": user_id_str},
-                    {"$set": update_doc, "$setOnInsert": {"created_at": datetime.now()}},
-                    upsert=True
-                )
+                print(f"[FaceStorage] ℹ️ Không tìm thấy user '{employee_id}' trong collection users (bỏ qua upsert để tránh rác schema).")
+                return False
 
-            client.close()
             print(f"[FaceStorage] 💾 Đã lưu thành công dữ liệu khuôn mặt cho '{employee_id}' vào MongoDB!")
             return True
         except Exception as e:
             print(f"[FaceStorage] ❌ Lỗi khi lưu vào MongoDB: {e}")
-            if client:
-                client.close()
             return False
 
     def save_face(
@@ -531,21 +530,24 @@ class FaceStorage:
         return vectors
 
     def delete_face(self, employee_id: str) -> bool:
-        """Deletes face and employee from MongoDB and memory."""
-        to_delete = []
-        for k, v in self.profiles.items():
-            if (k == employee_id or 
-                v.get("user_id") == employee_id or 
-                v.get("employee_id") == employee_id or 
-                v.get("email") == employee_id):
-                to_delete.append(k)
-        for k in to_delete:
-            del self.profiles[k]
-        self.alias_map = {ak: av for ak, av in self.alias_map.items() if av not in to_delete and ak != employee_id}
-        self._save_to_json()
+        """Deletes face and employee from MongoDB and memory. Returns True only if a record was removed."""
+        with self._lock:
+            to_delete = []
+            for k, v in list(self.profiles.items()):
+                if (k == employee_id or
+                    v.get("user_id") == employee_id or
+                    v.get("employee_id") == employee_id or
+                    v.get("email") == employee_id):
+                    to_delete.append(k)
+            for k in to_delete:
+                self.profiles.pop(k, None)
+            self.alias_map = {ak: av for ak, av in self.alias_map.items() if av not in to_delete and ak != employee_id}
+            if to_delete:
+                self._save_to_json()
 
+        mongo_modified = 0
         if self.use_mongodb:
-            client, collection = self._get_collection()
+            _, collection = self._get_collection()
             if collection is not None:
                 try:
                     user_id_str = str(employee_id)
@@ -559,7 +561,7 @@ class FaceStorage:
                     else:
                         query_filter = {"$or": [{"email": user_id_str}, {"employee_id": user_id_str}]}
 
-                    collection.update_one(
+                    res = collection.update_one(
                         query_filter,
                         {"$set": {
                             "isFaceRegistered": False,
@@ -571,13 +573,12 @@ class FaceStorage:
                             "face_embeddings": []
                         }}
                     )
-                    client.close()
-                    print(f"[FaceStorage] 🗑️ Đã xóa khuôn mặt '{employee_id}' khỏi MongoDB!")
+                    mongo_modified = int(getattr(res, "matched_count", 0))
+                    if mongo_modified > 0:
+                        print(f"[FaceStorage] 🗑️ Đã xóa khuôn mặt '{employee_id}' khỏi MongoDB!")
                 except Exception as e:
                     print(f"[FaceStorage] Lỗi khi xóa khỏi MongoDB: {e}")
-                    if client:
-                        client.close()
-        return True
+        return bool(to_delete or mongo_modified > 0)
 
     def clear_all(self, delete_images: bool = False) -> int:
         """Purges local cache and reloads ONLY genuine profiles from examguard_ai_db."""

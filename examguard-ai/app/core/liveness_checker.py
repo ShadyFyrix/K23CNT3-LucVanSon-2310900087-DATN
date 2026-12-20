@@ -249,6 +249,12 @@ class LivenessChecker:
         # Optional MiniFASNetV2 ONNX fast CPU inference when model weights exist on disk
         if active_mode == "ONNX_MINIFASNET":
             fas_sess = cls._get_minifasnet_session()
+            if fas_sess is None and not getattr(cls, "_warned_missing_minifasnet", False):
+                cls._warned_missing_minifasnet = True
+                print(
+                    f"[LivenessChecker] ⚠️ WARNING: LIVENESS_MODE=ONNX_MINIFASNET but model file "
+                    f"'{getattr(settings, 'MINIFASNET_MODEL_PATH', '')}' not found; falling back to OPENCV_MULTICUE."
+                )
             if fas_sess is not None:
                 try:
                     cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0

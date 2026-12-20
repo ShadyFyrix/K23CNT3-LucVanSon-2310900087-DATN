@@ -1147,7 +1147,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
       setShowQuizGeneratorModal(false);
       toast.success(`Đã nạp ${parsedQuestions.length} câu hỏi!`);
     } catch (err: any) {
-      toast.error('Lỗi khi phân tích văn bản: ' + err.message);
+      toast.error('Nội dung văn bản chưa đúng định dạng câu hỏi. Vui lòng kiểm tra lại.');
     }
   };
 
@@ -1732,7 +1732,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
         return;
       }
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Lỗi khi tải tệp âm thanh lên máy chủ', { id: toastId });
+      toast.error(err.response?.data?.message || 'Chưa thể tải tệp âm thanh lên lúc này. Vui lòng thử lại.', { id: toastId });
     }
   };
 
@@ -1772,7 +1772,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
       }));
 
       if (d.compilerUnavailable) {
-        toast(d.message || 'Ngôn ngữ này chưa có compiler trên máy chủ', { icon: '⚠️', duration: 5000 });
+        toast(d.message || 'Môi trường chấm mã cho ngôn ngữ này hiện chưa sẵn sàng.', { icon: '⚠️', duration: 5000 });
       } else if (d.allPassed) {
         toast.success(`Vượt qua ${d.passedCount}/${d.totalCount} testcases!`);
       } else {
@@ -2693,7 +2693,17 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                   className="w-full max-w-lg bg-white rounded-lg shadow-xl p-6 text-slate-900 text-xs font-serif leading-relaxed select-text transition-transform"
                 >
                   <div className="border-b border-slate-300 pb-2 mb-3 text-center font-sans">
-                    <p className="text-[11px] text-slate-500 uppercase tracking-widest font-bold">TRƯỜNG ĐẠI HỌC CÔNG NGHỆ</p>
+                    <p className="text-[11px] text-slate-500 uppercase tracking-widest font-bold">
+                      {(() => {
+                        try {
+                          const raw = window.localStorage.getItem('examguard_system_settings');
+                          const parsed = raw ? JSON.parse(raw) : null;
+                          return parsed?.orgName || 'TRƯỜNG ĐẠI HỌC NGUYỄN TRÃI';
+                        } catch {
+                          return 'TRƯỜNG ĐẠI HỌC NGUYỄN TRÃI';
+                        }
+                      })()}
+                    </p>
                     <h4 className="font-bold text-sm text-slate-900 uppercase mt-0.5">{title}</h4>
                     <p className="text-[11px] text-slate-600 font-mono">Mã HP: {code} · Thời gian: {duration} phút</p>
                   </div>

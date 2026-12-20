@@ -112,6 +112,20 @@ interface AdminProctorConfig {
   browserViolationCooldownSec: number;
   cctvViolationCooldownSec: number;
   cctvPostureConfirmSec: number;
+  tabLeaveLimit?: number;
+  orgProfile?: {
+    orgName: string;
+    orgCode: string;
+    orgEmail: string;
+    orgPhone: string;
+    orgAddress: string;
+  };
+  notifications?: {
+    soundAlert: boolean;
+    webPush: boolean;
+    emailReport: boolean;
+    sosPopup: boolean;
+  };
 
   penalties: Record<string, number>;
 }
@@ -157,6 +171,7 @@ const DEFAULT_ADMIN_PROCTOR_CONFIG: AdminProctorConfig = {
   enableWindowBlurCheck: true,
   windowBlurGraceSeconds: 4,
   kioskFullscreenLock: true,
+  tabLeaveLimit: 3,
   enableEarlyEntryLimit: true,
   earlyCheckInMinutes: 30,
   enableLateLock15m: true,
@@ -440,7 +455,17 @@ export default function Settings() {
         });
         setSettings((prev) => ({
           ...prev,
+          orgName: cfg.orgProfile?.orgName || prev.orgName,
+          orgCode: cfg.orgProfile?.orgCode || prev.orgCode,
+          orgEmail: cfg.orgProfile?.orgEmail || prev.orgEmail,
+          orgPhone: cfg.orgProfile?.orgPhone || prev.orgPhone,
+          orgAddress: cfg.orgProfile?.orgAddress || prev.orgAddress,
+          soundAlert: cfg.notifications?.soundAlert !== undefined ? Boolean(cfg.notifications.soundAlert) : prev.soundAlert,
+          webPush: cfg.notifications?.webPush !== undefined ? Boolean(cfg.notifications.webPush) : prev.webPush,
+          emailReport: cfg.notifications?.emailReport !== undefined ? Boolean(cfg.notifications.emailReport) : prev.emailReport,
+          sosPopup: cfg.notifications?.sosPopup !== undefined ? Boolean(cfg.notifications.sosPopup) : prev.sosPopup,
           arcfaceThreshold: Math.round(Number(cfg.checkInSimilarityThreshold ?? 0.62) * 100),
+          tabLeaveLimit: String(cfg.tabLeaveLimit ?? prev.tabLeaveLimit ?? '3'),
           kioskLock: Boolean(cfg.kioskFullscreenLock ?? prev.kioskLock),
         }));
       }
@@ -508,7 +533,7 @@ export default function Settings() {
   useEffect(() => {
     if (activeTab === 'system') {
       fetchSystemHealth();
-    } else if (activeTab === 'ai_proctor' || activeTab === 'security') {
+    } else if (['ai_proctor', 'security', 'general', 'notifications'].includes(activeTab)) {
       fetchAdminAiConfig();
     }
   }, [activeTab]);
@@ -522,12 +547,73 @@ export default function Settings() {
     { id: 'system', name: 'Trạng thái hệ thống', icon: Database },
   ];
 
-  const handleSaveSettings = () => {
+  const playTestAlertSound = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(1180, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.14, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.34);
+      toast.success('Đã phát âm thanh cảnh báo mẫu!');
+    } catch {
+      toast.error('Trình duyệt đang chặn tự phát âm thanh.');
+    }
+  };
+
+  const handleSaveSettings = async (syncToServer: boolean = false) => {
     try {
       window.localStorage.setItem('examguard_system_settings', JSON.stringify(settings));
     } catch {
       // ignore storage quota errors
     }
+
+    if (syncToServer && isAdmin) {
+      setSavingAiConfig(true);
+      try {
+        const nextCfg: AdminProctorConfig = {
+          ...aiConfig,
+          checkInSimilarityThreshold: Number((settings.arcfaceThreshold / 100).toFixed(2)),
+          kioskFullscreenLock: settings.kioskLock,
+          tabLeaveLimit: Math.max(0, Number(settings.tabLeaveLimit) || 0),
+          orgProfile: {
+            orgName: settings.orgName,
+            orgCode: settings.orgCode,
+            orgEmail: settings.orgEmail,
+            orgPhone: settings.orgPhone,
+            orgAddress: settings.orgAddress,
+          },
+          notifications: {
+            soundAlert: settings.soundAlert,
+            webPush: settings.webPush,
+            emailReport: settings.emailReport,
+            sosPopup: settings.sosPopup,
+          },
+        };
+        const res = await apiClient.put('/proctor/admin-config', nextCfg);
+        if (res.data?.success && res.data?.config) {
+          setAiConfig(res.data.config);
+        }
+        setSavedSuccess(true);
+        toast.success('Đã lưu & đồng bộ cấu hình lên máy chủ thành công!');
+        setTimeout(() => setSavedSuccess(false), 2500);
+        return;
+      } catch (err: any) {
+        toast.error(err?.response?.data?.message || 'Lỗi đồng bộ cấu hình lên máy chủ');
+        return;
+      } finally {
+        setSavingAiConfig(false);
+      }
+    }
+
     setSavedSuccess(true);
     toast.success('Đã lưu cấu hình hệ thống thành công!');
     setTimeout(() => setSavedSuccess(false), 2500);
@@ -961,7 +1047,7 @@ export default function Settings() {
                           <span>0. Thời gian Vào thi, Khóa đi muộn &amp; Lượng FPS Camera</span>
                         </h3>
                         <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                          Đồng bộ tức thì tới Buồng thi &amp; Flask CCTV
+                          Đồng bộ tức thì tới Buồng thi &amp; Camera giám sát
                         </span>
                       </div>
 
@@ -1914,11 +2000,12 @@ export default function Settings() {
                 <h2 className="text-xl font-bold text-slate-900 dark:text-white">Thông tin trung tâm khảo thí</h2>
                 <button
                   type="button"
-                  onClick={handleSaveSettings}
-                  className="eg-btn-gradient flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-xl cursor-pointer shadow-md"
+                  disabled={savingAiConfig}
+                  onClick={() => handleSaveSettings(true)}
+                  className="eg-btn-gradient flex items-center gap-2 px-5 py-2 text-xs font-bold rounded-xl cursor-pointer shadow-md disabled:opacity-50"
                 >
                   <Save className="w-4 h-4" />
-                  Lưu thông tin
+                  {savingAiConfig ? 'Đang lưu...' : 'Lưu thông tin'}
                 </button>
               </div>
 
@@ -2011,14 +2098,25 @@ export default function Settings() {
                       Thiết lập kênh cảnh báo thời gian thực và thông báo cho Giám thị coi thi khi AI phát hiện vi phạm.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleSaveSettings}
-                    className="eg-btn-gradient px-4 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>Lưu Cấu Hình</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={playTestAlertSound}
+                      className="eg-glass-pill px-3.5 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      <span>Thử âm thanh</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingAiConfig}
+                      onClick={() => handleSaveSettings(true)}
+                      className="eg-btn-gradient px-4 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{savingAiConfig ? 'Đang lưu...' : 'Lưu Cấu Hình'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2045,7 +2143,20 @@ export default function Settings() {
                       id="settings-web-push"
                       type="checkbox"
                       checked={settings.webPush}
-                      onChange={(e) => setSettings(prev => ({ ...prev, webPush: e.target.checked }))}
+                      onChange={async (e) => {
+                        const checked = e.target.checked;
+                        setSettings(prev => ({ ...prev, webPush: checked }));
+                        if (checked && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+                          try {
+                            const perm = await Notification.requestPermission();
+                            if (perm === 'granted') {
+                              toast.success('Đã cấp quyền thông báo đẩy trên trình duyệt!');
+                            } else {
+                              toast('Trình duyệt chưa cấp quyền Web Push — thông báo vẫn hiển thị trong buồng 3D.');
+                            }
+                          } catch {}
+                        }
+                      }}
                       className="w-4 h-4 accent-[var(--color-electric)] cursor-pointer shrink-0"
                     />
                   </label>
@@ -2102,26 +2213,12 @@ export default function Settings() {
                   </div>
                   <button
                     type="button"
-                    onClick={async () => {
-                      handleSaveSettings();
-                      if (isAdmin) {
-                        const nextCfg = {
-                          ...aiConfig,
-                          checkInSimilarityThreshold: Number((settings.arcfaceThreshold / 100).toFixed(2)),
-                          kioskFullscreenLock: settings.kioskLock,
-                        };
-                        setAiConfig(nextCfg);
-                        try {
-                          await apiClient.put('/proctor/admin-config', nextCfg);
-                        } catch {
-                          // fallback already saved localStorage
-                        }
-                      }
-                    }}
-                    className="eg-btn-gradient px-4 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    disabled={savingAiConfig}
+                    onClick={() => handleSaveSettings(true)}
+                    className="eg-btn-gradient px-4 py-2 rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    <span>Lưu An Ninh</span>
+                    <span>{savingAiConfig ? 'Đang lưu...' : 'Lưu An Ninh'}</span>
                   </button>
                 </div>
 
@@ -2160,12 +2257,17 @@ export default function Settings() {
                     <select
                       id="settings-tab-limit"
                       value={settings.tabLeaveLimit}
-                      onChange={(e) => setSettings(prev => ({ ...prev, tabLeaveLimit: e.target.value }))}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setSettings(prev => ({ ...prev, tabLeaveLimit: v }));
+                        setAiConfig(prev => ({ ...prev, tabLeaveLimit: Math.max(0, Number(v) || 0) }));
+                      }}
                       className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-[var(--color-electric)]"
                     >
-                      <option value="1" className="dark:bg-slate-900">1 lần (Khóa ngay - Siêu nghiêm ngặt)</option>
-                      <option value="3" className="dark:bg-slate-900">3 lần (Cảnh báo 2 lần, lần 3 thu bài)</option>
+                      <option value="1" className="dark:bg-slate-900">1 lần (Khóa &amp; đình chỉ ngay - Siêu nghiêm ngặt)</option>
+                      <option value="3" className="dark:bg-slate-900">3 lần (Cảnh báo 2 lần, lần 3 tự động đình chỉ)</option>
                       <option value="5" className="dark:bg-slate-900">5 lần (Chế độ linh hoạt phòng máy trường)</option>
+                      <option value="0" className="dark:bg-slate-900">Không giới hạn riêng (Chỉ trừ điểm uy tín)</option>
                     </select>
                   </div>
 

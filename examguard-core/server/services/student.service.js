@@ -3,14 +3,28 @@ const Class = require('../models/class.model');
 const User = require('../models/user.model');
 const Role = require('../models/role.model');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const { escapeRegex } = require('../configs/envValidator');
+
+const PROTECTED_ROLES = new Set(['admin', 'superadmin', 'system_admin', 'administrator', 'teacher', 'academic']);
+async function isNonStudentUser(userDoc) {
+  if (!userDoc) return false;
+  const populated = userDoc.role && typeof userDoc.role === 'object'
+    ? userDoc
+    : await User.findById(userDoc._id).populate('role', 'name permissions');
+  const rName = populated?.role?.name?.toLowerCase() || '';
+  return PROTECTED_ROLES.has(rName) || (populated?.role?.permissions || []).includes('all');
+}
 
 exports.createStudent = async (data) => {
   const studentEmail = data.email?.toLowerCase().trim();
-  const passwordToSet = data.password ? data.password.trim() : '123456';
+  const passwordToSet = data.password && data.password.trim()
+    ? data.password.trim()
+    : crypto.randomBytes(12).toString('base64url');
 
   if (studentEmail) {
     let studentRole = await Role.findOne({ name: { $regex: /^student$/i } });
-    let existingUser = await User.findOne({ email: studentEmail });
+    let existingUser = await User.findOne({ email: studentEmail }).populate('role', 'name permissions');
     if (!existingUser) {
       const salt = await bcrypt.genSalt(10);
       const hashedPassword = await bcrypt.hash(passwordToSet, salt);
@@ -25,14 +39,15 @@ exports.createStudent = async (data) => {
       });
       data.userId = studentUser._id;
     } else {
-      data.userId = existingUser._id;
-      if (data.password && data.password.trim()) {
-        const salt = await bcrypt.genSalt(10);
-        existingUser.password = await bcrypt.hash(data.password.trim(), salt);
-        await existingUser.save();
+      if (await isNonStudentUser(existingUser)) {
+        const err = new Error('Email đã thuộc tài khoản cán bộ/quản trị viên; không thể gán hoặc đổi mật khẩu qua hồ sơ sinh viên.');
+        err.status = 409;
+        throw err;
       }
+      data.userId = existingUser._id;
     }
   }
+  delete data.password;
 
   const student = await Student.create(data);
 
@@ -51,12 +66,13 @@ exports.getStudents = async (query) => {
 
   const filter = {};
 
-  if (search) {
+  if (search && typeof search === 'string') {
+    const safeSearch = escapeRegex(search.trim());
     filter.$or = [
-      { fullName: { $regex: search, $options: 'i' } },
-      { studentCode: { $regex: search, $options: 'i' } },
-      { phone: { $regex: search, $options: 'i' } },
-      { email: { $regex: search, $options: 'i' } }
+      { fullName: { $regex: safeSearch, $options: 'i' } },
+      { studentCode: { $regex: safeSearch, $options: 'i' } },
+      { phone: { $regex: safeSearch, $options: 'i' } },
+      { email: { $regex: safeSearch, $options: 'i' } }
     ];
   }
 
@@ -118,6 +134,11 @@ exports.updateStudent = async (id, data) => {
       const salt = await bcrypt.genSalt(10);
       const hashedPassword = await bcrypt.hash(data.password.trim(), salt);
       if (userDoc) {
+        if (await isNonStudentUser(userDoc)) {
+          const err = new Error('Không thể đổi mật khẩu tài khoản cán bộ/quản trị viên qua hồ sơ sinh viên.');
+          err.status = 403;
+          throw err;
+        }
         userDoc.password = hashedPassword;
         if (data.fullName) userDoc.fullName = data.fullName;
         if (data.email) userDoc.email = targetEmail;
@@ -137,10 +158,9 @@ exports.updateStudent = async (id, data) => {
         data.userId = newUser._id;
       }
     } else if (!userDoc && targetEmail) {
-      // Nếu chưa có tài khoản, tự động tạo tài khoản với mật khẩu mặc định 123456
       let studentRole = await Role.findOne({ name: { $regex: /^student$/i } });
       const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash('123456', salt);
+      const hashedPassword = await bcrypt.hash(crypto.randomBytes(12).toString('base64url'), salt);
       const newUser = await User.create({
         fullName: data.fullName || oldStudent?.fullName,
         email: targetEmail,
@@ -152,11 +172,14 @@ exports.updateStudent = async (id, data) => {
       });
       data.userId = newUser._id;
     } else if (userDoc) {
-      if (data.fullName) userDoc.fullName = data.fullName;
-      if (data.email) userDoc.email = targetEmail;
-      await userDoc.save();
-      data.userId = userDoc._id;
+      if (!(await isNonStudentUser(userDoc))) {
+        if (data.fullName) userDoc.fullName = data.fullName;
+        if (data.email) userDoc.email = targetEmail;
+        await userDoc.save();
+        data.userId = userDoc._id;
+      }
     }
+    delete data.password;
   }
 
   const updatedStudent = await Student.findByIdAndUpdate(
