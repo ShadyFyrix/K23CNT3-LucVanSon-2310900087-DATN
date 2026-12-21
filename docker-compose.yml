@@ -3,6 +3,8 @@ services:
     image: mysql:8.0
     container_name: examguard-mysql
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-examguard_db}
@@ -24,6 +26,8 @@ services:
     image: mongo:7.0
     container_name: examguard-mongo
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Set MONGO_INITDB_ROOT_USERNAME in .env}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}
@@ -45,6 +49,8 @@ services:
       context: ./examguard-ai
     container_name: examguard-ai
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       NODE_ENV: production
       DEBUG: "false"
@@ -58,7 +64,7 @@ services:
       STORAGE_TYPE: mongodb
       FACE_DATA_DIR: /app/data
       MODELS_DIR: /app/models
-      LIVENESS_MODE: ONNX_MINIFASNET
+      LIVENESS_MODE: ${LIVENESS_MODE:-OPENCV_MULTICUE}
       LIVENESS_THRESHOLD: "0.55"
       ENABLE_HEAD_POSE_PNP: "true"
       SIMILARITY_THRESHOLD: "0.68"
@@ -82,6 +88,8 @@ services:
       context: ./examguard-flask
     container_name: examguard-flask
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       FLASK_APP: app.py
       FLASK_ENV: production
@@ -120,6 +128,8 @@ services:
         VITE_DOMAIN: ${APP_DOMAIN:-examguard.shadyfyrix.id.vn}
     container_name: examguard-core
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:${CORE_PORT:-3011}:3011"
     environment:

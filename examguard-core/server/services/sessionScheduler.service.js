@@ -2,6 +2,8 @@ const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
 const ExamViolation = require('../models/examViolation.model');
 const { autoSubmitRemainingStudents } = require('../controllers/examSession.controller');
+const { evaluateProctorReadiness } = require('../utils/examSessionSchedule.helper');
+const { recordSessionEvent } = require('./examTimeline.service');
 const socketService = require('./socket.service');
 
 let schedulerTimer = null;
@@ -9,6 +11,7 @@ let schedulerTimer = null;
 /**
  * Chạy 1 nhịp đồng bộ trạng thái ca thi & tự động thu bài khi hết giờ:
  * - SCHEDULED -> CHECKING_IN (trước giờ thi 15 phút) -> IN_PROGRESS (đến giờ thi)
+ *   (CHẶN mở ca nếu ca thi chính thức chưa đủ 2 giám thị khác nhau!)
  * - CHECKING_IN / IN_PROGRESS quá endTime (+ extraTimeMinutes tối đa của thí sinh) -> tự thu bài & COMPLETED
  */
 async function runSchedulerTick(now = new Date()) {
@@ -16,19 +19,65 @@ async function runSchedulerTick(now = new Date()) {
   const checkInLeadMs = 15 * 60 * 1000;
 
   try {
-    // 1. Mở cổng CHECKING_IN / IN_PROGRESS đúng giờ
+    // 1. Mở cổng CHECKING_IN / IN_PROGRESS đúng giờ (có kiểm tra điều kiện đủ 2 giám thị)
     const scheduledSessions = await ExamSession.find({
       status: { $in: ['SCHEDULED', 'CHECKING_IN'] },
       startTime: { $lte: new Date(nowMs + checkInLeadMs) },
     });
 
     for (const session of scheduledSessions) {
+      const readiness = evaluateProctorReadiness(session);
+      if (!readiness.isReady) {
+        // Chặn tự động mở ca khi thiếu hoặc trùng giám thị; giữ SCHEDULED & phát cảnh báo
+        try {
+          const bucket10m = Math.floor(nowMs / (10 * 60 * 1000));
+          await recordSessionEvent({
+            sessionId: session._id,
+            sessionCode: session.code,
+            eventType: 'SESSION_OPEN_BLOCKED',
+            category: 'LIFECYCLE',
+            severity: 'HIGH',
+            occurredAt: now,
+            actorName: 'Bộ lập lịch hệ thống',
+            summary: readiness.message,
+            source: 'SESSION_SCHEDULER',
+            metadata: { missingRoles: readiness.missingRoles, reasonCode: readiness.code },
+            idempotencyKey: `open_blocked:${String(session._id)}:${bucket10m}`,
+          });
+          socketService.emitRoomBroadcast(session._id, 'session:proctor_missing', {
+            sessionId: String(session._id),
+            sessionCode: session.code,
+            missingRoles: readiness.missingRoles,
+            code: readiness.code,
+            message: readiness.message,
+          });
+        } catch (_) {}
+        continue;
+      }
+
       const startMs = new Date(session.startTime).getTime();
       const targetStatus = nowMs >= startMs ? 'IN_PROGRESS' : 'CHECKING_IN';
       if (session.status !== targetStatus) {
+        const prevStatus = session.status;
         session.status = targetStatus;
         await session.save();
         try {
+          await recordSessionEvent({
+            sessionId: session._id,
+            sessionCode: session.code,
+            eventType: 'SESSION_OPENED',
+            category: 'LIFECYCLE',
+            severity: 'INFO',
+            occurredAt: now,
+            actorName: 'Bộ lập lịch hệ thống',
+            summary:
+              targetStatus === 'IN_PROGRESS'
+                ? `Mở ca thi ${session.code} (chuyển ${prevStatus} → IN_PROGRESS)`
+                : `Mở cổng điểm danh ca thi ${session.code} (chuyển ${prevStatus} → CHECKING_IN)`,
+            source: 'SESSION_SCHEDULER',
+            metadata: { prevStatus, targetStatus },
+            idempotencyKey: `session_opened:${String(session._id)}:${targetStatus}`,
+          });
           socketService.emitRoomBroadcast(session._id, 'session:status_changed', {
             sessionId: session._id,
             status: targetStatus,

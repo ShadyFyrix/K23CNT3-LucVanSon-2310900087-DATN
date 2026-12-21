@@ -7,7 +7,7 @@ const upload = multer({
 });
 const proctorController = require('../controllers/proctor.controller');
 const authMiddleware = require('../middlewares/authMiddleware');
-const { requireStaffOrAdmin, requireAdmin, enforceProctorTimeWindow } = require('../middlewares/examAuth.middleware');
+const { requireStaffOrAdmin, requireAdmin, enforceProctorTimeWindow, requireAssignedOrExamOffice } = require('../middlewares/examAuth.middleware');
 
 // Cấu hình AI & giám sát (Thí sinh đọc thông số công khai cho client loop; Admin quản trị toàn phần)
 router.get('/config/public', authMiddleware, proctorController.getPublicProctorConfig);
@@ -51,8 +51,8 @@ router.post('/anti-cheat-event', authMiddleware, proctorController.logAntiCheatE
 // Thống kê thời gian thực ca thi
 router.get('/statistics/:sessionId', authMiddleware, requireStaffOrAdmin, proctorController.getLiveStatistics);
 
-// Dòng thời gian sự kiện & vi phạm
-router.get('/timeline/:sessionId', authMiddleware, requireStaffOrAdmin, proctorController.getTimeline);
+// Dòng thời gian sự kiện & vi phạm (chặn giảng viên ngoài phân công)
+router.get('/timeline/:sessionId', authMiddleware, requireAssignedOrExamOffice, proctorController.getTimeline);
 
 // Webhook nhận sự kiện vi phạm từ Flask Surveillance Microservice (Tư thế & Camera phòng thi)
 router.post('/webhook', proctorController.handleSurveillanceWebhook);

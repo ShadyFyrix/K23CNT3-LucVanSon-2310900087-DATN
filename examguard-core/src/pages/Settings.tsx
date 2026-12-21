@@ -73,6 +73,11 @@ interface AdminProctorConfig {
   enableWindowBlurCheck: boolean;
   windowBlurGraceSeconds: number;
   kioskFullscreenLock: boolean;
+  fullscreenGraceSeconds: number;
+  enableEarphoneDetection: boolean;
+  exemptEarphoneForAudioExam: boolean;
+  consecutiveEarphoneLimit: number;
+  defaultCameraMirror: boolean;
   enableEarlyEntryLimit: boolean;
   earlyCheckInMinutes: number;
   enableLateLock15m: boolean;
@@ -171,6 +176,11 @@ const DEFAULT_ADMIN_PROCTOR_CONFIG: AdminProctorConfig = {
   enableWindowBlurCheck: true,
   windowBlurGraceSeconds: 4,
   kioskFullscreenLock: true,
+  fullscreenGraceSeconds: 5,
+  enableEarphoneDetection: true,
+  exemptEarphoneForAudioExam: true,
+  consecutiveEarphoneLimit: 2,
+  defaultCameraMirror: false,
   tabLeaveLimit: 3,
   enableEarlyEntryLimit: true,
   earlyCheckInMinutes: 30,
@@ -221,6 +231,7 @@ const DEFAULT_ADMIN_PROCTOR_CONFIG: AdminProctorConfig = {
     NO_FACE: 10,
     MULTIPLE_FACES: 15,
     PHONE_DETECTED: 20,
+    EARPHONE_DETECTED: 10,
     BOOK_DETECTED: 10,
     SUSPICIOUS_OBJECT: 10,
     SPOOF_DETECTED: 30,
@@ -356,6 +367,7 @@ const PENALTY_LABELS: Array<{ key: string; label: string }> = [
   { key: 'NO_FACE', label: 'Mất khuôn mặt khỏi camera' },
   { key: 'MULTIPLE_FACES', label: 'Nhiều người trước camera' },
   { key: 'PHONE_DETECTED', label: 'Phát hiện điện thoại (YOLO)' },
+  { key: 'EARPHONE_DETECTED', label: 'Đeo tai nghe / Thiết bị âm thanh (Camera + Audio)' },
   { key: 'BOOK_DETECTED', label: 'Phát hiện tài liệu / sách' },
   { key: 'SPOOF_DETECTED', label: 'Giả mạo ảnh / màn hình' },
   { key: 'IMPERSONATION_DETECTED', label: 'Thi hộ / Sai danh tính' },
@@ -1308,10 +1320,75 @@ export default function Settings() {
                           <ShieldCheck className="w-4 h-4 text-[var(--color-electric)]" />
                           <span>1B. Tiêu chuẩn Đăng ký Khuôn mặt (eKYC) &amp; Chất lượng Ánh sáng</span>
                         </h3>
-                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                          Áp dụng cho cả Quét Webcam &amp; Tải ảnh lên
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">Preset ánh sáng:</span>
+                          <button
+                            type="button"
+                            disabled={!isAdmin}
+                            onClick={() =>
+                              setAiConfig((p) => ({
+                                ...p,
+                                kycMinRequiredAngles: 5,
+                                kycStrictQualityCheck: true,
+                                kycRejectOcclusion: true,
+                                minFaceSizePx: 50,
+                                minBlurScore: 2.5,
+                                minBrightness: 28,
+                                maxBrightness: 240,
+                                maxLightingAsymmetry: 75,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-blue-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                          >
+                            Phòng Lab chuẩn
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isAdmin}
+                            onClick={() =>
+                              setAiConfig((p) => ({
+                                ...p,
+                                kycMinRequiredAngles: 3,
+                                kycStrictQualityCheck: false,
+                                kycRejectOcclusion: true,
+                                minFaceSizePx: 42,
+                                minBlurScore: 1.5,
+                                minBrightness: 18,
+                                maxBrightness: 245,
+                                maxLightingAsymmetry: 95,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-amber-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                          >
+                            Phòng tối / Laptop
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isAdmin}
+                            onClick={() =>
+                              setAiConfig((p) => ({
+                                ...p,
+                                kycMinRequiredAngles: 5,
+                                kycStrictQualityCheck: true,
+                                kycRejectOcclusion: true,
+                                kycCheckCrossAngleConsistency: true,
+                                kycPreventDuplicateFace: true,
+                                minFaceSizePx: 65,
+                                minBlurScore: 4.0,
+                                minBrightness: 40,
+                                maxBrightness: 225,
+                                maxLightingAsymmetry: 55,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-emerald-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                          >
+                            Nghiêm ngặt
+                          </button>
+                        </div>
                       </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Mẹo chọn nhanh: <b>Phòng tối / Laptop</b> giảm báo lỗi thiếu sáng cho webcam độ phân giải thấp; <b>Nghiêm ngặt</b> yêu cầu đủ 5 góc nét rõ và ánh sáng đều 2 bên mặt.
+                      </p>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                         {[
@@ -1633,19 +1710,94 @@ export default function Settings() {
 
                     {/* Nhóm 3: Công tắc mặc định & Anti-Cheat trình duyệt */}
                     <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/10 space-y-3">
-                      <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-2">
-                        <ShieldAlert className="w-4 h-4 text-[var(--color-electric)]" />
-                        <span>3. Chính sách mặc định cho Ca thi &amp; Anti-Cheat trình duyệt</span>
-                      </h3>
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                          <ShieldAlert className="w-4 h-4 text-[var(--color-electric)]" />
+                          <span>3. Chính sách mặc định cho Ca thi &amp; Anti-Cheat trình duyệt</span>
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">Preset ca thi:</span>
+                          <button
+                            type="button"
+                            disabled={!isAdmin}
+                            onClick={() =>
+                              setAiConfig((p) => ({
+                                ...p,
+                                enableHeadPoseTracking: true,
+                                enableFaceOcclusionCheck: true,
+                                enableEyeGazeTracking: true,
+                                enableEarphoneDetection: true,
+                                exemptEarphoneForAudioExam: true,
+                                kioskFullscreenLock: true,
+                                fullscreenGraceSeconds: 5,
+                                enableWindowBlurCheck: true,
+                                windowBlurGraceSeconds: 3,
+                                autoSuspendOnZeroScore: true,
+                                defaultCameraMirror: false,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-rose-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                          >
+                            Thi Cuối kỳ (Nghiêm ngặt)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isAdmin}
+                            onClick={() =>
+                              setAiConfig((p) => ({
+                                ...p,
+                                enableHeadPoseTracking: true,
+                                enableFaceOcclusionCheck: true,
+                                enableEyeGazeTracking: false,
+                                enableEarphoneDetection: true,
+                                exemptEarphoneForAudioExam: true,
+                                kioskFullscreenLock: true,
+                                fullscreenGraceSeconds: 8,
+                                enableWindowBlurCheck: true,
+                                windowBlurGraceSeconds: 5,
+                                autoSuspendOnZeroScore: true,
+                                defaultCameraMirror: false,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-blue-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                          >
+                            Giữa kỳ (Cân bằng)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isAdmin}
+                            onClick={() =>
+                              setAiConfig((p) => ({
+                                ...p,
+                                enableHeadPoseTracking: false,
+                                enableFaceOcclusionCheck: false,
+                                enableEyeGazeTracking: false,
+                                enableEarphoneDetection: false,
+                                kioskFullscreenLock: false,
+                                fullscreenGraceSeconds: 15,
+                                enableWindowBlurCheck: false,
+                                autoSuspendOnZeroScore: false,
+                                defaultCameraMirror: false,
+                              }))
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-emerald-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+                          >
+                            Luyện tập (Linh hoạt)
+                          </button>
+                        </div>
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                         {[
                           { key: 'enableHeadPoseTracking', label: 'Theo dõi tư thế đầu 3D' },
                           { key: 'enableFaceOcclusionCheck', label: 'Phát hiện che mặt / vật lạ' },
+                          { key: 'enableEarphoneDetection', label: 'Phát hiện đeo tai nghe (Camera + Audio)' },
+                          { key: 'exemptEarphoneForAudioExam', label: 'Miễn trừ tai nghe với đề có câu Nghe' },
                           { key: 'enableEyeGazeTracking', label: 'Quan sát ánh nhìn & con ngươi' },
                           { key: 'enableYoloForWebcam', label: 'Bật YOLO nhận diện vật thể webcam' },
                           { key: 'allowInternalCopyPaste', label: 'Cho phép Copy/Paste nội bộ ô làm bài' },
                           { key: 'enableWindowBlurCheck', label: 'Phát hiện mất tiêu điểm cửa sổ' },
-                          { key: 'kioskFullscreenLock', label: 'Bắt lỗi thoát toàn màn hình' },
+                          { key: 'kioskFullscreenLock', label: 'Bắt buộc Toàn màn hình (Fullscreen)' },
+                          { key: 'defaultCameraMirror', label: 'Lật gương Camera mặc định (tắt = đúng chiều)' },
                           { key: 'autoSuspendOnZeroScore', label: 'Tự động đình chỉ khi điểm uy tín = 0' },
                           { key: 'enableStaffWhitelist', label: 'Miễn trừ giám thị đi tuần' },
                         ].map((tog) => (
@@ -1666,7 +1818,22 @@ export default function Settings() {
                           </label>
                         ))}
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
+                        <div className="space-y-1">
+                          <label htmlFor="ai-fs-grace" className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                            Ân hạn thoát Toàn màn hình (giây)
+                          </label>
+                          <input
+                            id="ai-fs-grace"
+                            type="number"
+                            min={0}
+                            max={30}
+                            disabled={!isAdmin}
+                            value={aiConfig.fullscreenGraceSeconds}
+                            onChange={(e) => setAiConfig((p) => ({ ...p, fullscreenGraceSeconds: Math.max(0, Number(e.target.value) || 0) }))}
+                            className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white"
+                          />
+                        </div>
                         <div className="space-y-1">
                           <label htmlFor="ai-blur-grace" className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
                             Độ trễ mất tiêu điểm (giây)

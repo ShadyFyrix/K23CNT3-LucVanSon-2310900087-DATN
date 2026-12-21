@@ -260,10 +260,80 @@ async function checkSessionConflicts({
   };
 }
 
+/**
+ * Shared Proctor Readiness Guard (dùng chung cho bộ lập lịch, thao tác mở ca và API phát đề).
+ * - Ca thi chính thức (LAB_PC, BYOD_LAPTOP, ONLINE_EXAM) bắt buộc phải có đủ 2 giám thị khác nhau.
+ * - ONLINE_QUIZ được miễn điều kiện 2 giám thị.
+ */
+function evaluateProctorReadiness(session) {
+  if (!session) {
+    return {
+      isReady: false,
+      requiresTwoProctors: true,
+      missingRoles: ['proctor1', 'proctor2'],
+      code: 'SESSION_NOT_FOUND',
+      message: 'Không tìm thấy thông tin ca thi.',
+    };
+  }
+
+  const examType = String(session.examType || 'LAB_PC').toUpperCase();
+  if (examType === 'ONLINE_QUIZ') {
+    return {
+      isReady: true,
+      requiresTwoProctors: false,
+      missingRoles: [],
+      code: 'READY',
+      message: 'Ca Quiz trực tuyến không bắt buộc 2 giám thị.',
+    };
+  }
+
+  const extractId = (val) => {
+    if (!val) return '';
+    if (typeof val === 'object' && val._id) return String(val._id).trim();
+    return String(val).trim();
+  };
+
+  const p1 = extractId(session.proctor1);
+  const p2 = extractId(session.proctor2);
+  const missingRoles = [];
+  if (!p1) missingRoles.push('proctor1');
+  if (!p2) missingRoles.push('proctor2');
+
+  if (missingRoles.length > 0) {
+    const missingLabels = missingRoles.map((r) => (r === 'proctor1' ? 'Giám thị 1' : 'Giám thị 2')).join(' và ');
+    return {
+      isReady: false,
+      requiresTwoProctors: true,
+      missingRoles,
+      code: 'MISSING_PROCTORS',
+      message: `Ca thi chưa thể mở và phát đề do còn thiếu ${missingLabels}. Vui lòng liên hệ Phòng khảo thí bổ sung phân công.`,
+    };
+  }
+
+  if (p1 === p2) {
+    return {
+      isReady: false,
+      requiresTwoProctors: true,
+      missingRoles: ['proctor2'],
+      code: 'DUPLICATE_PROCTORS',
+      message: 'Giám thị 1 và Giám thị 2 không được là cùng một người. Vui lòng phân công lại trước khi mở ca.',
+    };
+  }
+
+  return {
+    isReady: true,
+    requiresTwoProctors: true,
+    missingRoles: [],
+    code: 'READY',
+    message: 'Ca thi đã đủ 2 giám thị hợp lệ.',
+  };
+}
+
 module.exports = {
   parseSeatKey,
   getDisabledSeatSet,
   getEffectiveCapacity,
   validateSessionTimeRange,
   checkSessionConflicts,
+  evaluateProctorReadiness,
 };

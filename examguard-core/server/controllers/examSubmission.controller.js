@@ -17,6 +17,8 @@ const ExamViolation = require('../models/examViolation.model');
 const Student = require('../models/student.model');
 const examService = require('../services/exam.service');
 const { isStaffOrAdminUser, verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
+const { evaluateProctorReadiness } = require('../utils/examSessionSchedule.helper');
+const { recordSessionEvent } = require('../services/examTimeline.service');
 const {
   resolveEffectiveSessionConfig,
   getGlobalProctorSettings,
@@ -184,7 +186,7 @@ exports.getSanitizedQuestions = async (req, res) => {
           code: s.code,
           title: s.title,
           subjectName: s.subject?.name || s.title,
-          roomName: s.room?.name || 'Phòng P302',
+          roomName: s.room?.name || s.room?.code || 'Chưa xếp phòng',
           startTime: sStart.toISOString(),
           endTime: sEnd.toISOString(),
           durationMinutes: s.durationMinutes || 60,
@@ -257,7 +259,7 @@ exports.getSanitizedQuestions = async (req, res) => {
             title: session.title,
             subjectName: session.subject?.name || session.title,
             roomCode: session.room?.code || 'P302',
-            roomName: session.room?.name || 'Phòng P302',
+            roomName: session.room?.name || session.room?.code || 'Chưa xếp phòng',
             startTime: startTime.toISOString(),
             endTime: endTime.toISOString(),
             durationMinutes,
@@ -267,6 +269,56 @@ exports.getSanitizedQuestions = async (req, res) => {
           savedAnswers: {},
           questions: [] // ZERO-KNOWLEDGE: Giữ bí mật đề thi tuyệt đối khi ca thi đã kết thúc
         }
+      });
+    }
+
+    // 0B. KIỂM TRA PHÂN CÔNG ĐỦ 2 GIÁM THỊ KHÁC NHAU (CHẶN MỞ CA & PHÁT ĐỀ KỂ CẢ KHI ĐÃ ĐẾN GIỜ)
+    const proctorReadiness = evaluateProctorReadiness(session);
+    if (!proctorReadiness.isReady) {
+      return res.json({
+        success: true,
+        data: {
+          isWaitingForProctors: true,
+          proctorReadinessCode: proctorReadiness.code,
+          missingProctorRoles: proctorReadiness.missingRoles,
+          hasActiveExamNow,
+          todaySessions,
+          nextSession,
+          serverTime: now.toISOString(),
+          startTime: startTime.toISOString(),
+          endTime: endTime.toISOString(),
+          message: proctorReadiness.message,
+          examStudent: {
+            id: examStudent._id,
+            candidateCode: examStudent.candidateCode,
+            seatRow: examStudent.seatRow,
+            seatCol: examStudent.seatCol,
+            seatPin: examStudent.seatPin,
+            trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
+            status: examStudent.status,
+          },
+          student: {
+            id: examStudent.student._id,
+            name: examStudent.student.fullName || examStudent.student.name || 'Thí sinh',
+            studentCode: examStudent.student.studentCode,
+            email: examStudent.student.email,
+            className: examStudent.student.class?.name || examStudent.student.class?.code || '',
+          },
+          session: {
+            id: session._id,
+            code: session.code,
+            title: session.title,
+            subjectName: session.subject?.name || session.title,
+            durationMinutes,
+            roomCode: session.room?.code || 'ONLINE',
+            roomName: session.room?.name || session.room?.code || 'Chưa xếp phòng',
+            startTime: startTime.toISOString(),
+            endTime: endTime.toISOString(),
+            status: session.status,
+          },
+          savedAnswers: {},
+          questions: [], // ZERO-KNOWLEDGE: Không bao giờ phát đề khi thiếu giám thị
+        },
       });
     }
 
@@ -350,7 +402,7 @@ exports.getSanitizedQuestions = async (req, res) => {
             subjectName: session.subject?.name || session.title,
             durationMinutes,
             roomCode: session.room?.code || 'P302',
-            roomName: session.room?.name || 'Phòng P302',
+            roomName: session.room?.name || session.room?.code || 'Chưa xếp phòng',
             startTime: startTime.toISOString(),
             endTime: endTime.toISOString(),
             proctorConfig: config
@@ -415,7 +467,7 @@ exports.getSanitizedQuestions = async (req, res) => {
             title: session.title,
             subjectName: session.subject?.name || session.title,
             roomCode: session.room?.code || 'P302',
-            roomName: session.room?.name || 'Phòng P302',
+            roomName: session.room?.name || session.room?.code || 'Chưa xếp phòng',
             startTime: startTime.toISOString()
           },
           questions: []
@@ -663,9 +715,13 @@ exports.getSanitizedQuestions = async (req, res) => {
 
     // Cập nhật trạng thái bắt đầu làm nếu đã CHECKED_IN (hoặc ASSIGNED khi ca thi tắt Face Check-in)
     let studentDocDirty = shuffleDirty;
+    let isFirstPaperDelivery = false;
     if (examStudent.status === 'CHECKED_IN' || (!requireCheckInEnabled && examStudent.status === 'ASSIGNED')) {
       examStudent.status = 'IN_EXAM';
-      if (!examStudent.startedAt) examStudent.startedAt = new Date();
+      if (!examStudent.startedAt) {
+        examStudent.startedAt = new Date();
+        isFirstPaperDelivery = true;
+      }
       if (incomingDeviceId && !examStudent.deviceSessionId) {
         examStudent.deviceSessionId = String(incomingDeviceId);
       }
@@ -673,6 +729,27 @@ exports.getSanitizedQuestions = async (req, res) => {
     }
     if (studentDocDirty) {
       await examStudent.save();
+    }
+    if (isFirstPaperDelivery) {
+      try {
+        await recordSessionEvent({
+          sessionId: session._id,
+          sessionCode: session.code,
+          eventType: 'PAPER_DELIVERED',
+          category: 'DELIVERY',
+          severity: 'INFO',
+          occurredAt: examStudent.startedAt || new Date(),
+          examStudentId: examStudent._id,
+          studentId: examStudent.student?._id || examStudent.student,
+          candidateCode: examStudent.candidateCode,
+          studentCode: examStudent.student?.studentCode || '',
+          studentName: examStudent.student?.fullName || examStudent.student?.name || '',
+          actorName: examStudent.student?.fullName || examStudent.student?.name || 'Thí sinh',
+          summary: `Phát đề thi cho thí sinh ${examStudent.student?.studentCode || examStudent.candidateCode}`,
+          source: 'EXAM_DELIVERY',
+          idempotencyKey: `paper_delivered:${String(examStudent._id)}`,
+        });
+      } catch (_) {}
     }
 
     // Lấy bài làm dở đã lưu trước đó nếu có
@@ -720,7 +797,7 @@ exports.getSanitizedQuestions = async (req, res) => {
           subjectName: session.subject?.name || session.title,
           durationMinutes: session.durationMinutes + examStudent.extraTimeMinutes,
           roomCode: session.room?.code || 'P302',
-          roomName: session.room?.name || 'Phòng P302',
+          roomName: session.room?.name || session.room?.code || 'Chưa xếp phòng',
           startTime: startTime.toISOString(),
           endTime: endTime.toISOString()
         },
@@ -894,6 +971,24 @@ exports.submitExam = async (req, res) => {
     }
 
     const result = await examService.submitExam(sessionStudentId, answers);
+    try {
+      await recordSessionEvent({
+        sessionId: examStudent.session?._id || examStudent.session,
+        eventType: 'EXAM_SUBMITTED',
+        category: 'SUBMISSION',
+        severity: 'INFO',
+        occurredAt: new Date(),
+        examStudentId: examStudent._id,
+        studentId: examStudent.student?._id || examStudent.student,
+        candidateCode: examStudent.candidateCode,
+        studentCode: examStudent.student?.studentCode || '',
+        studentName: examStudent.student?.fullName || examStudent.student?.name || '',
+        actorName: examStudent.student?.fullName || examStudent.student?.name || 'Thí sinh',
+        summary: `Thí sinh ${examStudent.student?.studentCode || examStudent.candidateCode} đã nộp bài`,
+        source: 'CANDIDATE_SUBMIT',
+        idempotencyKey: `exam_submitted:${String(examStudent._id)}`,
+      });
+    } catch (_) {}
     emitMasterEventAsync('exam.submitted', {
       sessionStudentId: String(sessionStudentId || ''),
       submittedAt: new Date().toISOString(),
@@ -1167,12 +1262,12 @@ exports.getStudentExamSchedule = async (req, res) => {
 
     const formattedSessions = candidateExams.map(item => {
       const s = item.session;
-      if (!s) return null;
+      if (!s || s.status === 'CANCELLED') return null;
       const sStart = s.startTime ? new Date(s.startTime) : new Date();
-      const sEnd = s.endTime ? new Date(s.endTime) : new Date(sStart.getTime() + (s.durationMinutes || 60) * 60000);
-      const isEnded = s.status === 'COMPLETED' || now.getTime() > sEnd.getTime() || item.status === 'SUBMITTED';
-      const isUpcoming = now.getTime() < sStart.getTime() && item.status !== 'SUBMITTED';
-      const isHappening = !isEnded && !isUpcoming && item.status !== 'SUBMITTED';
+      const sEnd = computeCandidateEndTime(s, item, sStart);
+      const isEnded = s.status === 'COMPLETED' || now >= sEnd || ['SUBMITTED', 'COMPLETED', 'ABSENT'].includes(item.status);
+      const isUpcoming = !isEnded && now < sStart;
+      const isHappening = !isEnded && !isUpcoming;
       const sCfg = mergeSessionWithGlobalConfig(globalCfg, s);
       const sEarlyMin = Number.isFinite(Number(sCfg.earlyCheckInMinutes)) ? Math.max(0, Number(sCfg.earlyCheckInMinutes)) : 30;
       const openEntryDate = sCfg.enableEarlyEntryLimit !== false && sEarlyMin > 0
@@ -1199,7 +1294,7 @@ exports.getStudentExamSchedule = async (req, res) => {
           code: s.code,
           title: s.title,
           subjectName: s.subject?.name || s.title,
-          roomName: s.room?.name || 'Phòng P302',
+          roomName: s.room?.name || s.room?.code || 'Chưa xếp phòng',
           startTime: sStart.toISOString(),
           endTime: sEnd.toISOString(),
           durationMinutes: s.durationMinutes || 60,
@@ -1219,6 +1314,7 @@ exports.getStudentExamSchedule = async (req, res) => {
     return res.json({
       success: true,
       activeSession,
+      serverTime: now.toISOString(),
       studentProfile,
       nextUpcomingSession,
       sessions: formattedSessions

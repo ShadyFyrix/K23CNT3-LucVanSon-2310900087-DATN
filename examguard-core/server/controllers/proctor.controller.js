@@ -444,6 +444,25 @@ exports.inspectCameraFrame = async (req, res) => {
                     message: `Nhắc nhở: phát hiện có vật/tay che khuôn mặt (${examStudent.consecutiveOccludedCount}/${occLimit}). Vui lòng để lộ rõ mặt, chưa trừ điểm.`
                   };
                 }
+              } else if (
+                config.enableEarphoneDetection !== false &&
+                (violations.includes('EARPHONE_DETECTED') || proctorAnalysis.ear_accessory?.detected)
+              ) {
+                examStudent.consecutiveOccludedCount = (examStudent.consecutiveOccludedCount || 0) + 1;
+                countersDirty = true;
+                const earLimit = config.consecutiveEarphoneLimit || 2;
+                aiMetadata.earAccessory = proctorAnalysis.ear_accessory || { detected: true };
+                if (examStudent.consecutiveOccludedCount >= earLimit) {
+                  detectedEvent = 'EARPHONE_DETECTED';
+                  penalty = getPenaltyForEvent(config, 'EARPHONE_DETECTED', 10);
+                  severity = 'MEDIUM';
+                  examStudent.consecutiveOccludedCount = 0;
+                } else {
+                  earlyWarning = {
+                    detectedEvent: 'EARPHONE_WARNING',
+                    message: `Nhắc nhở: Camera AI nghi ngờ có tai nghe/thiết bị đeo vùng tai (${examStudent.consecutiveOccludedCount}/${earLimit}). Vui lòng tháo tai nghe nếu không phải bài thi Nghe.`
+                  };
+                }
               } else {
                 if (
                   examStudent.consecutiveImpersonationCount > 0 ||
@@ -496,6 +515,25 @@ exports.inspectCameraFrame = async (req, res) => {
                       poseViolation === 'HEAD_POSE_PHONE'
                         ? `Nhắc nhở: bạn đang cúi đầu quá sâu (${examStudent.consecutivePoseCount}/${poseLimit}). Vui lòng nhìn thẳng vào màn hình, chưa trừ điểm.`
                         : `Nhắc nhở: bạn đang quay đầu lệch khỏi màn hình (${examStudent.consecutivePoseCount}/${poseLimit}). Vui lòng tập trung làm bài, chưa trừ điểm.`
+                  };
+                }
+              } else if (
+                config.enableEarphoneDetection !== false &&
+                (violations.includes('EARPHONE_DETECTED') || proctorAnalysis.ear_accessory?.detected)
+              ) {
+                examStudent.consecutiveOccludedCount = (examStudent.consecutiveOccludedCount || 0) + 1;
+                countersDirty = true;
+                const earLimit = config.consecutiveEarphoneLimit || 2;
+                aiMetadata.earAccessory = proctorAnalysis.ear_accessory || { detected: true };
+                if (examStudent.consecutiveOccludedCount >= earLimit) {
+                  detectedEvent = 'EARPHONE_DETECTED';
+                  penalty = getPenaltyForEvent(config, 'EARPHONE_DETECTED', 10);
+                  severity = 'MEDIUM';
+                  examStudent.consecutiveOccludedCount = 0;
+                } else {
+                  earlyWarning = {
+                    detectedEvent: 'EARPHONE_WARNING',
+                    message: `Nhắc nhở: Camera AI nghi ngờ có tai nghe/thiết bị đeo vùng tai (${examStudent.consecutiveOccludedCount}/${earLimit}). Vui lòng tháo tai nghe nếu không phải bài thi Nghe.`
                   };
                 }
               } else {
@@ -1209,12 +1247,58 @@ exports.verifyCheckIn = async (req, res) => {
       imageBuffer = Buffer.from(b64, 'base64');
     }
 
+    // Chặn Check-in nếu ca thi chính thức chưa đủ 2 giám thị khác nhau
+    let esForLog = null;
+    if (sessionStudentId && mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
+      esForLog = await ExamStudent.findById(sessionStudentId)
+        .populate('session', 'code examType proctor1 proctor2 status')
+        .populate('student', 'studentCode fullName name')
+        .lean();
+      if (esForLog?.session) {
+        const { evaluateProctorReadiness } = require('../utils/examSessionSchedule.helper');
+        const readiness = evaluateProctorReadiness(esForLog.session);
+        if (!readiness.isReady) {
+          return res.status(409).json({
+            success: false,
+            verified: false,
+            code: readiness.code,
+            missingRoles: readiness.missingRoles,
+            message: readiness.message,
+          });
+        }
+      }
+    }
+
     const result = await proctorService.verifyCheckIn({
       sessionStudentId,
       imageBuffer,
       deviceSessionId,
       requestUser: req.user,
     });
+
+    if (esForLog?.session) {
+      try {
+        const { recordSessionEvent } = require('../services/examTimeline.service');
+        await recordSessionEvent({
+          sessionId: esForLog.session._id,
+          sessionCode: esForLog.session.code,
+          eventType: 'CHECKIN_PASSED',
+          category: 'CHECKIN',
+          severity: 'INFO',
+          occurredAt: new Date(),
+          examStudentId: esForLog._id,
+          studentId: esForLog.student?._id || null,
+          candidateCode: esForLog.candidateCode,
+          studentCode: esForLog.student?.studentCode || '',
+          studentName: esForLog.student?.fullName || esForLog.student?.name || '',
+          actorName: esForLog.student?.fullName || esForLog.student?.name || 'Thí sinh',
+          summary: `Check-in khuôn mặt 1:1 thành công (độ khớp ${Math.round(Number(result?.similarity || 0) * 100)}%)`,
+          source: 'FACE_CHECKIN',
+          metadata: { similarity: result?.similarity ?? null },
+        });
+      } catch (_) {}
+    }
+
     return res.json({ success: true, ...result });
   } catch (error) {
     return res.status(error.status || 500).json({
@@ -1972,6 +2056,10 @@ exports.getPublicProctorConfig = async (req, res) => {
         enableWindowBlurCheck: config.enableWindowBlurCheck,
         windowBlurGraceSeconds: config.windowBlurGraceSeconds,
         kioskFullscreenLock: config.kioskFullscreenLock,
+        fullscreenGraceSeconds: config.fullscreenGraceSeconds ?? 5,
+        enableEarphoneDetection: config.enableEarphoneDetection !== false,
+        exemptEarphoneForAudioExam: config.exemptEarphoneForAudioExam !== false,
+        defaultCameraMirror: Boolean(config.defaultCameraMirror),
         tabLeaveLimit: config.tabLeaveLimit,
         orgProfile: config.orgProfile,
         notifications: config.notifications,

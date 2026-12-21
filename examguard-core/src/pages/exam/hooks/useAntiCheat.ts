@@ -9,6 +9,9 @@ interface UseAntiCheatOptions {
   enableWindowBlur?: boolean;
   windowBlurGraceMs?: number;
   enableFullscreenCheck?: boolean;
+  fullscreenGraceMs?: number;
+  onFullscreenGraceChange?: (secondsLeft: number | null) => void;
+  onFullscreenExitedChange?: (exited: boolean) => void;
 }
 
 function isEditableExamTarget(target: EventTarget | null): boolean {
@@ -35,6 +38,9 @@ export function useAntiCheat({
   enableWindowBlur = true,
   windowBlurGraceMs = 4000,
   enableFullscreenCheck = true,
+  fullscreenGraceMs = 5000,
+  onFullscreenGraceChange,
+  onFullscreenExitedChange,
 }: UseAntiCheatOptions) {
   const onViolationRef = useRef(onViolation);
   const isFullscreenRef = useRef(isFullscreen);
@@ -43,6 +49,9 @@ export function useAntiCheat({
   const enableBlurRef = useRef(enableWindowBlur);
   const blurGraceRef = useRef(windowBlurGraceMs);
   const enableFsCheckRef = useRef(enableFullscreenCheck);
+  const fsGraceMsRef = useRef(fullscreenGraceMs);
+  const onFsGraceChangeRef = useRef(onFullscreenGraceChange);
+  const onFsExitedChangeRef = useRef(onFullscreenExitedChange);
   const internalClipboardRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -53,6 +62,9 @@ export function useAntiCheat({
     enableBlurRef.current = enableWindowBlur;
     blurGraceRef.current = windowBlurGraceMs;
     enableFsCheckRef.current = enableFullscreenCheck;
+    fsGraceMsRef.current = fullscreenGraceMs;
+    onFsGraceChangeRef.current = onFullscreenGraceChange;
+    onFsExitedChangeRef.current = onFullscreenExitedChange;
   }, [
     onViolation,
     isFullscreen,
@@ -61,6 +73,9 @@ export function useAntiCheat({
     enableWindowBlur,
     windowBlurGraceMs,
     enableFullscreenCheck,
+    fullscreenGraceMs,
+    onFullscreenGraceChange,
+    onFullscreenExitedChange,
   ]);
 
   useEffect(() => {
@@ -104,9 +119,12 @@ export function useAntiCheat({
       clearBlurTimer();
     };
 
-    // 2. Chặn chuột phải ngoài vùng soạn thảo (cho phép thao tác trong ô code/văn bản nếu cần, chặn phần đề thi)
+    // 2. Chặn chuột phải ngoài vùng soạn thảo & nút gạch loại trừ đáp án
     const handleContextMenu = (e: MouseEvent) => {
       e.preventDefault();
+      if (e.target instanceof HTMLElement && e.target.closest('[data-allow-strikethrough="true"]')) {
+        return;
+      }
       if (allowInternalRef.current && isEditableExamTarget(e.target)) {
         return;
       }
@@ -192,17 +210,58 @@ export function useAntiCheat({
       }
     };
 
-    // 5. Thoát toàn màn hình
+    // 5. Thoát toàn màn hình (có thời gian ân hạn 5s trước khi ghi nhận vi phạm)
+    let fsGraceTimer: ReturnType<typeof setInterval> | null = null;
+    const clearFsGraceTimer = () => {
+      if (fsGraceTimer) {
+        clearInterval(fsGraceTimer);
+        fsGraceTimer = null;
+      }
+    };
+
     const handleFullscreenChange = () => {
       const isNowFull = Boolean(document.fullscreenElement);
       const wasFull = isFullscreenRef.current;
       isFullscreenRef.current = isNowFull;
       setIsFullscreenRef.current(isNowFull);
+
+      if (isNowFull) {
+        clearFsGraceTimer();
+        onFsGraceChangeRef.current?.(null);
+        onFsExitedChangeRef.current?.(false);
+        return;
+      }
+
       if (enableFsCheckRef.current && !isNowFull && wasFull) {
-        onViolationRef.current('FULLSCREEN_EXIT', {
-          reason: 'Thí sinh thoát chế độ toàn màn hình',
-          timestamp: new Date()
-        });
+        onFsExitedChangeRef.current?.(true);
+        const graceSeconds = Math.max(0, Math.ceil((fsGraceMsRef.current || 0) / 1000));
+        if (graceSeconds <= 0) {
+          onFsGraceChangeRef.current?.(0);
+          onViolationRef.current('FULLSCREEN_EXIT', {
+            reason: 'Thí sinh thoát chế độ toàn màn hình',
+            timestamp: new Date()
+          });
+          return;
+        }
+
+        let remaining = graceSeconds;
+        onFsGraceChangeRef.current?.(remaining);
+        clearFsGraceTimer();
+        fsGraceTimer = setInterval(() => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            clearFsGraceTimer();
+            onFsGraceChangeRef.current?.(0);
+            if (!document.fullscreenElement) {
+              onViolationRef.current('FULLSCREEN_EXIT', {
+                reason: `Thí sinh thoát chế độ toàn màn hình quá ${graceSeconds}s`,
+                timestamp: new Date()
+              });
+            }
+          } else {
+            onFsGraceChangeRef.current?.(remaining);
+          }
+        }, 1000);
       }
     };
 
@@ -218,6 +277,7 @@ export function useAntiCheat({
 
     return () => {
       clearBlurTimer();
+      clearFsGraceTimer();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('focus', handleWindowFocus);

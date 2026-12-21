@@ -17,7 +17,7 @@ const examSessionController = require('../controllers/examSession.controller');
 const examSubmissionController = require('../controllers/examSubmission.controller');
 const proctorController = require('../controllers/proctor.controller');
 const authMiddleware = require('../middlewares/authMiddleware');
-const { requireStaffOrAdmin, enforceProctorTimeWindow } = require('../middlewares/examAuth.middleware');
+const { requireStaffOrAdmin, enforceProctorTimeWindow, requireAssignedOrExamOffice } = require('../middlewares/examAuth.middleware');
 
 const examComputeLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -202,7 +202,7 @@ router.get('/sessions/student-import-template', authMiddleware, requireStaffOrAd
 router.post('/sessions/parse-student-file', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(studentFileUpload), examSessionController.parseStudentImportFile);
 router.post('/sessions', authMiddleware, requireStaffOrAdmin, examSessionController.createExamSession);
 router.get('/sessions', authMiddleware, requireStaffOrAdmin, examSessionController.getExamSessions);
-router.get('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.getExamSessionDetail);
+router.get('/sessions/:id', authMiddleware, requireAssignedOrExamOffice, examSessionController.getExamSessionDetail);
 router.put('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.updateExamSession);
 router.delete('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.deleteExamSession);
 router.post('/sessions/:sessionId/cancel', authMiddleware, requireStaffOrAdmin, examSessionController.cancelExamSession);
@@ -213,6 +213,7 @@ router.post('/sessions/:sessionId/generate-candidate-codes', authMiddleware, req
 router.post('/sessions/:sessionId/add-student', authMiddleware, requireStaffOrAdmin, examSessionController.addStudentToSession);
 router.post('/sessions/:sessionId/bulk-add-students', authMiddleware, requireStaffOrAdmin, examSessionController.bulkAddStudentsToSession);
 router.delete('/sessions/:sessionId/students/:examStudentId', authMiddleware, requireStaffOrAdmin, examSessionController.removeStudentFromSession);
+router.post('/sessions/:sessionId/open-session', authMiddleware, requireAssignedOrExamOffice, examSessionController.openExamSession);
 router.post('/sessions/:sessionId/end-session', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, examSessionController.endExamSession);
 
 // ==============================

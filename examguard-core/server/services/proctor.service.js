@@ -92,6 +92,12 @@ const ANTI_CHEAT_RULES = {
     title: 'Phát hiện sử dụng điện thoại di động',
     message: 'Camera AI phát hiện vật thể nghi vấn điện thoại trong phòng thi'
   },
+  'EARPHONE_DETECTED': {
+    severity: 'MEDIUM',
+    penalty: 10,
+    title: 'Phát hiện đeo tai nghe / thiết bị âm thanh',
+    message: 'Hệ thống phát hiện thí sinh đang đeo hoặc kết nối tai nghe trong phòng thi'
+  },
   'IMPERSONATION_DETECTED': {
     severity: 'CRITICAL',
     penalty: 50,

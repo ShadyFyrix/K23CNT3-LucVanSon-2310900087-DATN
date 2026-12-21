@@ -813,7 +813,7 @@ class FaceService:
             twin_candidate_id=twin_candidate_id,
             occlusion=occlusion,
             reasons=reasons,
-            face_box=rec_res.face_box
+            face_box=primary_face.bbox
         )
 
     def detect_face_action(self, image_bgr: np.ndarray, identify: bool = False) -> Dict[str, Any]:
@@ -838,6 +838,7 @@ class FaceService:
         eye_info = LivenessChecker.analyze_eye_state(image_bgr, face.landmarks, face.bbox)
         liveness = LivenessChecker.check_liveness(image_bgr, face.bbox, landmarks=face.landmarks)
         raw_occ = LivenessChecker.analyze_occlusion(image_bgr, face.landmarks, face.bbox)
+        ear_accessory = LivenessChecker.detect_ear_accessory(image_bgr, face.landmarks, face.bbox)
         occlusion = self._filter_occlusion_for_pose(
             raw_occ,
             float(pose_info.get("yaw_deg", 0.0)),
@@ -906,6 +907,7 @@ class FaceService:
             "quality": face.quality.model_dump() if hasattr(face.quality, 'model_dump') else face.quality.dict(),
             "liveness_score": liveness.score,
             "occlusion": occlusion,
+            "ear_accessory": ear_accessory,
             "identity": identity
         }
 
@@ -1166,8 +1168,11 @@ class FaceService:
             suggested_penalty += 5
 
         face_occluded = bool(occlusion.get("face_occluded") or occlusion.get("mouth_occluded") or occlusion.get("eye_occluded"))
+        ear_accessory = LivenessChecker.detect_ear_accessory(image_bgr, primary_face.landmarks, primary_face.bbox)
         if enable_occlusion and face_occluded:
             violations.append("FACE_OCCLUDED")
+        if ear_accessory.get("detected"):
+            violations.append("EARPHONE_DETECTED")
             if severity not in ("HIGH", "CRITICAL"):
                 severity = "MEDIUM"
             suggested_penalty += 5
@@ -1293,6 +1298,7 @@ class FaceService:
             },
             "face_occluded": face_occluded,
             "occlusion": occlusion,
+            "ear_accessory": ear_accessory,
             "eye_gaze": eye_gaze,
             "liveness_passed": liveness.is_live,
             "liveness_score": liveness.score,

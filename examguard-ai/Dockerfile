@@ -14,7 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN grep -v -E '^(pytest|coverage|flake8|black)' requirements.txt > /tmp/requirements-prod.txt \
+    && pip install --no-cache-dir -r /tmp/requirements-prod.txt \
+    && rm -f /tmp/requirements-prod.txt
 
 COPY . .
 

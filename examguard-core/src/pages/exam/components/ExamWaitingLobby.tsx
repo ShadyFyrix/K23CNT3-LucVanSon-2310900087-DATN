@@ -1,3 +1,4 @@
+import { matchesExam, roomSchedule } from '../roomSchedule';
 import React, { useState, useMemo } from 'react';
 import {
   ShieldCheck,
@@ -30,7 +31,8 @@ interface ExamWaitingLobbyProps {
     departmentName?: string;
   };
   sessions: StudentSessionItem[];
-  activeSession: StudentSessionItem | null;
+  offset: number;
+  remembered: string | null;
   isLoading: boolean;
   onSelectSession: (sessionItem: StudentSessionItem) => void;
   onRefresh: () => void;
@@ -39,8 +41,9 @@ interface ExamWaitingLobbyProps {
 
 export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
   studentProfile,
-  sessions,
-  activeSession,
+  sessions: items,
+  offset,
+  remembered,
   isLoading,
   onSelectSession,
   onRefresh,
@@ -49,15 +52,21 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
   const { isDark, toggleTheme } = useTheme();
   const [filterTab, setFilterTab] = useState<'ALL' | 'ACTIVE_UPCOMING' | 'ENDED'>('ALL');
 
-  const filteredSessions = useMemo(() => {
-    if (filterTab === 'ACTIVE_UPCOMING') {
-      return sessions.filter(s => !s.isEnded && s.status !== 'SUBMITTED');
-    }
-    if (filterTab === 'ENDED') {
-      return sessions.filter(s => s.isEnded || s.status === 'SUBMITTED');
-    }
-    return sessions;
-  }, [sessions, filterTab]);
+  const [query, setQuery] = useState('');
+  const [clock, setClock] = useState(Date.now);
+  React.useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const sessions = useMemo(() => roomSchedule(items, remembered, clock + offset), [items, remembered, clock, offset]);
+  const activeSession = sessions.find(s => !s.isEnded && s.status !== 'SUSPENDED');
+  const filteredSessions = sessions.filter(item => {
+    if (filterTab === 'ACTIVE_UPCOMING' && item.isEnded) return false;
+    if (filterTab === 'ENDED' && !item.isEnded) return false;
+    const s = item.session;
+    return matchesExam(query, [s.code, s.title, s.subjectName, s.roomName, item.candidateCode,
+      new Date(s.startTime).toLocaleDateString('vi-VN')]);
+  });
 
   const activeCount = sessions.filter(s => s.isHappening).length;
   const upcomingCount = sessions.filter(s => s.isUpcoming).length;
@@ -148,7 +157,7 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="eg-state-cell eg-state-cell--safe uppercase">
                     <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                    <span>Ca thi đang mở · Sẵn sàng vào phòng</span>
+                    <span>{activeSession.isHappening ? 'Đang trong giờ thi' : activeSession.waiting ? 'Đang chờ phát đề' : activeSession.isGateOpen ? 'Phòng chờ đã mở' : 'Ca thi tiếp theo'}</span>
                   </span>
                   <span className="text-xs px-2.5 py-0.5 rounded-lg font-mono bg-[var(--color-paper)] text-[var(--color-ink-2)] border border-[var(--color-rule)]">
                     Mã ca: {activeSession.session.code}
@@ -201,11 +210,12 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
                     className="min-h-[44px] py-2.5 px-6 eg-btn-gradient text-xs sm:text-sm uppercase tracking-wider rounded-lg flex items-center justify-center space-x-2 group cursor-pointer"
                   >
                     <ScanFace className="w-4 h-4" />
-                    <span>Xác thực khuôn mặt để vào thi</span>
+                    <span>{activeSession.waiting ? 'Quay lại phòng thi' : activeSession.isUpcoming ? 'Xem phòng chờ' : 'Vào phòng thi'}</span>
                     <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
                   </button>
                   <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
-                    Bắt buộc xác thực khuôn mặt trước khi mở đề thi
+                    {new Date(activeSession.session.startTime).toLocaleString('vi-VN', { dateStyle: 'short', timeStyle: 'short' })}
+                    {activeSession.isUpcoming && ` · Phát đề sau ${Math.floor(activeSession.countdownSeconds / 60)} phút ${activeSession.countdownSeconds % 60}s`}
                   </p>
                 </div>
               </div>
@@ -245,7 +255,7 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
 
         {/* ── SECTION: DANH SÁCH CA THI ── */}
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-[var(--color-rule)]">
+          <div className="flex flex-col sm:flex-row flex-wrap sm:items-center justify-between gap-3 pb-2 border-b border-[var(--color-rule)]">
             <div>
               <h3 className="text-base sm:text-lg font-bold text-[var(--color-ink)] flex items-center space-x-2">
                 <Calendar className="w-5 h-5 text-[var(--color-electric)]" />
@@ -259,6 +269,9 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
               </p>
             </div>
 
+            <input type="search" aria-label="Tìm ca thi" value={query} onChange={e => setQuery(e.target.value)}
+              placeholder="Tìm môn, phòng, mã ca, SBD, ngày…"
+              className="min-w-0 w-full sm:w-64 px-3 py-2 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-sm text-[var(--color-ink)]" />
             {/* Filter Tabs */}
             <div className="eg-tab-bar self-start sm:self-auto text-xs">
               <button
@@ -305,10 +318,10 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
                 />
               </div>
               <p className="text-sm font-bold text-[var(--color-ink)]">
-                Không có ca thi nào trong danh mục này
+                {query.trim() ? 'Không tìm thấy ca thi phù hợp' : 'Không có ca thi nào trong danh mục này'}
               </p>
               <p className="text-xs text-[var(--color-muted)]">
-                Hãy liên hệ với Cán bộ Khảo thí nếu bạn chưa được xếp lịch thi.
+                {query.trim() ? 'Thử mã ca, tên môn hoặc tên phòng khác.' : 'Hãy liên hệ với Cán bộ Khảo thí nếu bạn chưa được xếp lịch thi.'}
               </p>
             </div>
           ) : (

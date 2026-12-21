@@ -1277,6 +1277,67 @@ exports.getExamSessions = async (req, res) => {
 };
 
 // Kết thúc ca thi & Đóng buồng thi thủ công
+exports.openExamSession = async (req, res) => {
+  try {
+    const { sessionId } = req.params;
+    const { targetStatus } = req.body || {};
+    const session = await ExamSession.findById(sessionId)
+      .populate('proctor1', 'fullName name email')
+      .populate('proctor2', 'fullName name email');
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
+    }
+    if (['COMPLETED', 'CANCELLED'].includes(session.status)) {
+      return res.status(400).json({ success: false, message: 'Ca thi đã kết thúc hoặc đã hủy, không thể mở lại!' });
+    }
+
+    const { evaluateProctorReadiness } = require('../utils/examSessionSchedule.helper');
+    const readiness = evaluateProctorReadiness(session);
+    if (!readiness.isReady) {
+      return res.status(409).json({
+        success: false,
+        code: readiness.code,
+        missingRoles: readiness.missingRoles,
+        message: readiness.message,
+      });
+    }
+
+    const nextStatus = targetStatus === 'CHECKING_IN' ? 'CHECKING_IN' : 'IN_PROGRESS';
+    const prevStatus = session.status;
+    session.status = nextStatus;
+    await session.save();
+
+    try {
+      const { recordSessionEvent } = require('../services/examTimeline.service');
+      await recordSessionEvent({
+        sessionId: session._id,
+        sessionCode: session.code,
+        eventType: 'SESSION_OPENED',
+        category: 'LIFECYCLE',
+        severity: 'INFO',
+        occurredAt: new Date(),
+        actorId: req.user?._id || null,
+        actorName: req.user?.fullName || req.user?.name || req.user?.email || 'Cán bộ khảo thí',
+        summary: `Mở ca thi ${session.code} thủ công (${prevStatus} → ${nextStatus})`,
+        source: 'MANUAL_OPEN',
+        metadata: { prevStatus, nextStatus },
+      });
+      socketService.emitRoomBroadcast(session._id, 'session:status_changed', {
+        sessionId: session._id,
+        status: nextStatus,
+      });
+    } catch (_) {}
+
+    return res.json({
+      success: true,
+      message: `Đã mở ca thi ${session.code} thành công (${nextStatus}).`,
+      data: session,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 exports.endExamSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
@@ -1294,6 +1355,23 @@ exports.endExamSession = async (req, res) => {
     await session.save();
 
     await autoSubmitRemainingStudents(sessionId);
+
+    try {
+      const { recordSessionEvent } = require('../services/examTimeline.service');
+      await recordSessionEvent({
+        sessionId: session._id,
+        sessionCode: session.code,
+        eventType: 'SESSION_ENDED',
+        category: 'LIFECYCLE',
+        severity: 'INFO',
+        occurredAt: now,
+        actorId: req.user?._id || null,
+        actorName: req.user?.fullName || req.user?.name || req.user?.email || 'Cán bộ coi thi',
+        summary: `Kết thúc ca thi ${session.code} và thu toàn bộ bài thi còn lại`,
+        source: 'MANUAL_END',
+        idempotencyKey: `session_ended:${String(session._id)}`,
+      });
+    } catch (_) {}
 
     try {
       socketService.emitRoomBroadcast(sessionId, 'session:ended', {

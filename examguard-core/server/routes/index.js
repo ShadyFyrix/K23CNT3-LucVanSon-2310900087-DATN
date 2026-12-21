@@ -79,4 +79,8 @@ const integrationRoutes = require('./integration.route');
 router.use('/integration/v1', integrationRoutes);
 router.use('/integration', integrationRoutes);
 
+// 10. Biên bản ca thi, Bảng Timeline 3 tab, Ký số Excel 3 cấp & Xác minh QR
+const examReportRoutes = require('./examReport.route');
+router.use('/reports', examReportRoutes);
+
 module.exports = router;

@@ -1,3 +1,4 @@
+import { RoomReminder } from './pages/exam/RoomReminder';
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { MotionConfig } from 'motion/react';
@@ -24,6 +25,9 @@ const ExamSessions = lazy(() => import('./pages/exam/ExamSessions'));
 const ExamPapers = lazy(() => import('./pages/exam/ExamPapers'));
 const QuizArenaHost = lazy(() => import('./pages/exam/QuizArenaHost'));
 const QuizArenaPlayer = lazy(() => import('./pages/exam/QuizArenaPlayer'));
+const ExamTimelinePage = lazy(() => import('./pages/exam/ExamTimelinePage'));
+const ConsolidatedReportsPage = lazy(() => import('./pages/exam/ConsolidatedReportsPage'));
+const VerifyReportPage = lazy(() => import('./pages/VerifyReportPage'));
 
 // Academic & System Modules
 const Students = lazy(() => import('./pages/Students'));
@@ -98,9 +102,11 @@ export default function App() {
           />
           <ErrorBoundary>
             <Router>
+              <RoomReminder />
               <Suspense fallback={<PageLoadingFallback />}>
                 <Routes>
                   <Route path="/login" element={<Login />} />
+                  <Route path="/verify-report/:qrToken" element={<VerifyReportPage />} />
 
                   {/* Workspace Thí sinh Làm bài Thi — Toàn màn hình & SEB Lockdown */}
                   <Route path="/exam/take" element={<ProtectedRoute><TakeExam /></ProtectedRoute>} />
@@ -132,6 +138,9 @@ export default function App() {
                             <Route path="/live-proctor" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><LiveProctor /></ProtectedRoute>} />
                             <Route path="/grading-review/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><GradingReview /></ProtectedRoute>} />
                             <Route path="/grading-review" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><GradingReview /></ProtectedRoute>} />
+                            <Route path="/exam-timeline/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer', 'inspector']}><ExamTimelinePage /></ProtectedRoute>} />
+                            <Route path="/exam-timeline" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer', 'inspector']}><ExamTimelinePage /></ProtectedRoute>} />
+                            <Route path="/consolidated-reports" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'academic', 'giao_vu', 'academic_staff']}><ConsolidatedReportsPage /></ProtectedRoute>} />
 
                             {/* Cổng Cá nhân Chuyên biệt Sinh viên & Giảng viên */}
                             <Route path="/student" element={<StudentPortalPage />} />

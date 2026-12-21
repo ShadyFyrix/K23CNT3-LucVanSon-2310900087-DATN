@@ -524,4 +524,132 @@ class LivenessChecker:
             "eye_open_score": round(avg_open, 3)
         }
 
+    @staticmethod
+    def detect_ear_accessory(image_bgr: np.ndarray, landmarks, bbox: BoundingBox) -> Dict[str, Any]:
+        """
+        Phát hiện thiết bị đeo vùng tai (tai nghe in-ear, Bluetooth earbuds, tai nghe chụp tai)
+        trên khung hình webcam bằng phân tích ROI hai bên tai kết hợp so sánh màu da Lab,
+        mật độ cạnh sắc nét và điểm phản sáng vật liệu nhựa/kim loại.
+        """
+        default_res = {
+            "detected": False,
+            "side": "NONE",
+            "confidence": 0.0,
+            "reason": ""
+        }
+        if cv2 is None or image_bgr is None or landmarks is None or bbox is None:
+            return default_res
+
+        h, w = image_bgr.shape[:2]
+        bw = float(bbox.width)
+        bh = float(bbox.height)
+        if bw < 70 or bh < 70:
+            return default_res
+
+        try:
+            # 1. Lấy mẫu màu da vùng má trung tâm làm chuẩn
+            cx1 = max(0, int(bbox.x + bw * 0.28))
+            cx2 = min(w, int(bbox.x + bw * 0.72))
+            cy1 = max(0, int(bbox.y + bh * 0.42))
+            cy2 = min(h, int(bbox.y + bh * 0.65))
+            cheek_bgr = image_bgr[cy1:cy2, cx1:cx2]
+            if cheek_bgr.size == 0 or cheek_bgr.shape[0] < 8 or cheek_bgr.shape[1] < 8:
+                return default_res
+
+            cheek_lab = cv2.cvtColor(cheek_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+            skin_mean = np.mean(cheek_lab.reshape(-1, 3), axis=0)
+
+            # 2. Xác định 2 vùng ROI tai trái & tai phải theo tọa độ mắt/mũi/bbox
+            eye_y = int((float(landmarks.left_eye.y) + float(landmarks.right_eye.y)) * 0.5)
+            mouth_y = int((float(landmarks.mouth_left.y) + float(landmarks.mouth_right.y)) * 0.5)
+            ear_y1 = max(0, eye_y - int(bh * 0.05))
+            ear_y2 = min(h, max(mouth_y + int(bh * 0.06), ear_y1 + int(bh * 0.34)))
+            ear_w = max(14, int(bw * 0.20))
+
+            # Viền trái ảnh tương ứng tai phải của người, viền phải ảnh tương ứng tai trái
+            rois = {
+                "RIGHT": (max(0, int(bbox.x - ear_w * 0.75)), min(w, int(bbox.x + ear_w * 0.45))),
+                "LEFT": (max(0, int(bbox.x + bw - ear_w * 0.45)), min(w, int(bbox.x + bw + ear_w * 0.75))),
+            }
+
+            detected_sides = []
+            best_conf = 0.0
+
+            for side, (ex1, ex2) in rois.items():
+                if ex2 - ex1 < 12 or ear_y2 - ear_y1 < 16:
+                    continue
+                crop = image_bgr[ear_y1:ear_y2, ex1:ex2]
+                if crop.size == 0:
+                    continue
+
+                lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
+                gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+                hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+
+                # Khoảng cách màu so với da má chuẩn
+                delta_e = np.linalg.norm(lab - skin_mean, axis=2)
+                skin_mask = (delta_e < 22.0).astype(np.uint8)
+                skin_ratio = float(np.mean(skin_mask))
+
+                # Chỉ phân tích nếu thực sự thấy vùng tai (có ít nhất 12% pixel da tai)
+                if skin_ratio < 0.12:
+                    continue
+
+                # Tìm dị vật nhỏ nằm trong/sát vùng da tai: khác màu da (delta_e > 26),
+                # không phải tóc đen tuyền (V > 38), có phản sáng hoặc cạnh rõ nét
+                edges = cv2.Canny(gray, 55, 145)
+                v_chan = hsv[:, :, 2]
+                s_chan = hsv[:, :, 1]
+
+                # Phản sáng kim loại/nhựa bóng (như tai nghe trắng, bạc, vàng đồng, đen bóng)
+                specular_mask = ((v_chan >= 175) & (delta_e >= 24.0)).astype(np.uint8)
+                foreign_mask = ((delta_e >= 26.0) & (v_chan >= 38) & (v_chan <= 245)).astype(np.uint8)
+
+                # Loại nhiễu nhỏ bằng morphological opening
+                kernel = np.ones((3, 3), np.uint8)
+                foreign_clean = cv2.morphologyEx(foreign_mask, cv2.MORPH_OPEN, kernel)
+
+                # Tìm connected components để xác định cụm tai nghe nhỏ gọn
+                num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(foreign_clean, connectivity=8)
+                roi_area = float(crop.shape[0] * crop.shape[1])
+
+                side_score = 0.0
+                for lbl in range(1, num_labels):
+                    comp_area = float(stats[lbl, cv2.CC_STAT_AREA])
+                    area_ratio = comp_area / max(roi_area, 1.0)
+                    # Cụm tai nghe thường chiếm 3% - 36% diện tích ROI tai
+                    if not (0.03 <= area_ratio <= 0.36):
+                        continue
+
+                    comp_mask = (labels == lbl)
+                    comp_edge_density = float(np.mean(edges[comp_mask] > 0))
+                    comp_spec_ratio = float(np.mean(specular_mask[comp_mask] > 0))
+                    comp_sat = float(np.mean(s_chan[comp_mask]))
+
+                    # Điểm tổng hợp từ cạnh sắc nét + độ bóng vật liệu + độ bão hòa/tương phản
+                    score = (
+                        min(1.0, comp_edge_density / 0.18) * 0.45
+                        + min(1.0, comp_spec_ratio / 0.12) * 0.35
+                        + (0.20 if comp_sat > 45 or comp_spec_ratio > 0.08 else 0.08)
+                    )
+                    if score > side_score:
+                        side_score = score
+
+                if side_score >= 0.62:
+                    detected_sides.append(side)
+                    best_conf = max(best_conf, side_score)
+
+            if detected_sides:
+                side_str = "BOTH" if len(detected_sides) == 2 else detected_sides[0]
+                return {
+                    "detected": True,
+                    "side": side_str,
+                    "confidence": round(min(0.99, best_conf), 3),
+                    "reason": f"Phát hiện vật thể nghi vấn tai nghe ở vùng tai ({side_str})"
+                }
+            return default_res
+        except Exception:
+            return default_res
+
+
 

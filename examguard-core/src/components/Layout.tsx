@@ -65,6 +65,8 @@ const defaultNavGroups: NavGroup[] = [
       { name: 'Đề thi', path: '/exam-papers', icon: BookOpen, category: 'Khảo thí' },
       { name: 'Giám thị 3D', path: '/live-proctor', icon: Eye, badge: 'Trực tiếp', category: 'Giám sát 3D' },
       { name: 'Duyệt điểm', path: '/grading-review', icon: FileCheck2, category: 'Khảo thí' },
+      { name: 'Timeline & Biên bản', path: '/exam-timeline', icon: ClipboardCheck, category: 'Khảo thí' },
+      { name: 'Báo cáo tổng hợp', path: '/consolidated-reports', icon: Layers, category: 'Khảo thí' },
       { name: 'Phòng thi', path: '/exam/take', icon: Monitor, category: 'Thí sinh' },
       { name: 'Bảng điểm ca thi', path: '/exam/result?view=lecturer', icon: Award, category: 'Kết quả' },
       { name: 'Bài thi thí sinh', path: '/exam/result?view=student', icon: ClipboardCheck, category: 'Kết quả' },
@@ -248,6 +250,7 @@ export function Layout({ children }: { children: ReactNode }) {
           items: [
             { name: 'Giám thị 3D', path: '/live-proctor', icon: Eye, badge: 'Trực tiếp', category: 'Giám sát 3D' },
             { name: 'Duyệt điểm', path: '/grading-review', icon: FileCheck2, category: 'Khảo thí' },
+            { name: 'Timeline & Biên bản', path: '/exam-timeline', icon: ClipboardCheck, category: 'Khảo thí' },
             { name: 'Đề thi', path: '/exam-papers', icon: BookOpen, category: 'Khảo thí' },
             { name: 'Lịch & Ca thi', path: '/exam-sessions', icon: Calendar, category: 'Khảo thí' },
             { name: 'Bảng điểm', path: '/exam/result?view=lecturer', icon: Award, category: 'Kết quả' },

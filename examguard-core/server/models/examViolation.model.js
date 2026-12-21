@@ -22,6 +22,7 @@ const ExamViolationSchema = new mongoose.Schema({
       'MULTIPLE_FACES',     // Phát hiện 2 khuôn mặt trong khung hình (-15đ)
       'NO_FACE',            // Rời khỏi khung hình quá 10s (-10đ)
       'PHONE_DETECTED',     // Phát hiện điện thoại (-20đ)
+      'EARPHONE_DETECTED',  // Phát hiện đeo tai nghe / thiết bị âm thanh (-10đ)
       'SUSPICIOUS_OBJECT',  // Tài liệu / vật dụng khả nghi (-10đ)
       'PROCTOR_INSPECTION', // Cán bộ coi thi đi ngang kiểm tra bàn (0đ - Không trừ điểm)
       'SEB_INTEGRITY_BREACH',// Vi phạm phần mềm khóa màn hình (-30đ)

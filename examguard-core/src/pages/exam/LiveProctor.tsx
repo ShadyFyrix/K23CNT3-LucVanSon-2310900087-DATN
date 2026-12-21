@@ -1,3 +1,4 @@
+import { SessionPicker } from './SessionPicker';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
@@ -915,23 +916,7 @@ export default function LiveProctor() {
               {/* BỘ CHUYỂN PHÒNG THI NHANH */}
               <div className="flex items-center space-x-1.5 bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-full px-3 py-1">
                 <Building2 className="w-3.5 h-3.5 text-[var(--color-royal)] dark:text-[var(--color-azure)]" />
-                <label htmlFor="live-proctor-room-select" className="text-xs text-[var(--color-muted)] font-semibold">
-                  Phòng:
-                </label>
-                <select
-                  id="live-proctor-room-select"
-                  value={session?._id || ''}
-                  onChange={e => {
-                    if (e.target.value) navigate(`/live-proctor/${e.target.value}`);
-                  }}
-                  className="bg-transparent text-xs text-[var(--color-ink)] font-bold outline-none cursor-pointer pr-1"
-                >
-                  {allSessions.map(s => (
-                    <option key={s._id} value={s._id} className="bg-[var(--color-paper-2)] text-[var(--color-ink)]">
-                      {s.room?.code || 'Phòng'} - {s.code} ({s.status === 'IN_PROGRESS' ? 'Đang thi' : 'Lên lịch'})
-                    </option>
-                  ))}
-                </select>
+                <SessionPicker current={session} sessions={allSessions} refresh={fetchAllSessions} />
               </div>
             </div>
 

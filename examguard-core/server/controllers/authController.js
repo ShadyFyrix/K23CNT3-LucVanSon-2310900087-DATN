@@ -244,7 +244,7 @@ const forceLogoutUser = async (req, res) => {
           targetEmail: targetUser.email,
           reason: reason || 'Quản trị viên thu hồi quyền truy cập',
         },
-        ipAddress: (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(),
+        ipAddress: String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '').trim(),
       });
     } catch (_) {}
 
@@ -295,7 +295,7 @@ const forceLogoutAll = async (req, res) => {
           affectedCount: users.length,
           reason: reason || 'Thu hồi toàn bộ phiên đăng nhập',
         },
-        ipAddress: (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(),
+        ipAddress: String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '').trim(),
       });
     } catch (_) {}
 
@@ -315,12 +315,7 @@ const forceLogoutAll = async (req, res) => {
  */
 const getIpLocation = async (req, res) => {
   try {
-    const rawIp = req.headers['cf-connecting-ip'] || 
-                  req.headers['x-real-ip'] || 
-                  (req.headers['x-forwarded-for'] ? req.headers['x-forwarded-for'].split(',')[0].trim() : null) || 
-                  req.socket.remoteAddress || 
-                  req.ip || 
-                  '';
+    const rawIp = req.ip || req.socket?.remoteAddress || '';
 
     const cleanIp = String(rawIp).replace(/^::ffff:/, '').trim();
 

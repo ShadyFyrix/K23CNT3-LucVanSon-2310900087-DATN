@@ -266,11 +266,135 @@ function verifyCandidateOwnership(user, examStudent, options = { allowStaff: tru
   return false;
 }
 
+const EXAM_OFFICE_ROLES = new Set([
+  'admin',
+  'superadmin',
+  'system_admin',
+  'administrator',
+  'academic',
+  'giao_vu',
+  'academic_staff',
+]);
+
+function isExamOfficeUser(user) {
+  const roles = extractUserRoles(user);
+  return roles.some((r) => EXAM_OFFICE_ROLES.has(r));
+}
+
+function requireExamOffice(req, res, next) {
+  if (!req.user) {
+    return res.status(401).json({ success: false, message: 'Chưa xác thực tài khoản.' });
+  }
+  if (!isExamOfficeUser(req.user)) {
+    return res.status(403).json({
+      success: false,
+      code: 'EXAM_OFFICE_ONLY',
+      message: 'Truy cập bị từ chối: Chỉ Phòng khảo thí hoặc Quản trị viên mới có quyền thực hiện thao tác này.',
+    });
+  }
+  return next();
+}
+
+async function isUserAssignedToSession(user, session) {
+  if (!user || !session) return false;
+  if (isExamOfficeUser(user)) return true;
+
+  const assignedStaff = [session.proctor1, session.proctor2, session.inspector]
+    .filter(Boolean)
+    .map((x) => String(typeof x === 'object' && x._id ? x._id : x));
+
+  if (assignedStaff.length === 0) return false;
+
+  const reqUserIds = new Set(
+    [user._id, user.id, user.teacherId].filter(Boolean).map(String)
+  );
+  if (assignedStaff.some((sid) => reqUserIds.has(sid))) {
+    return true;
+  }
+
+  if (user.email) {
+    try {
+      const Teacher = require('../models/teacher.model');
+      const tDoc = await Teacher.findOne({
+        $or: [{ userId: user._id }, { email: user.email }],
+      })
+        .select('_id')
+        .lean();
+      if (tDoc && assignedStaff.includes(String(tDoc._id))) {
+        return true;
+      }
+    } catch (_) {}
+  }
+
+  return false;
+}
+
+/**
+ * RBAC Guard cho Timeline, Biên bản & Chi tiết thí sinh:
+ * - Phòng khảo thí / Admin: xem mọi ca thi.
+ * - Giám thị / Thanh tra: CHỈ xem và thao tác đúng ca thi được phân công (proctor1 / proctor2 / inspector).
+ * - Thí sinh / Giảng viên ngoài phân công: 403.
+ */
+async function requireAssignedOrExamOffice(req, res, next) {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ success: false, message: 'Chưa xác thực tài khoản.' });
+    }
+    if (!isStaffOrAdminUser(req.user)) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_ROLE',
+        message: 'Truy cập bị từ chối: Chỉ Cán bộ coi thi được phân công hoặc Phòng khảo thí mới có quyền truy cập.',
+      });
+    }
+    if (isExamOfficeUser(req.user)) {
+      return next();
+    }
+
+    const sessionId = req.params?.sessionId || req.params?.id || req.query?.sessionId || req.body?.sessionId;
+    if (!sessionId) {
+      return res.status(400).json({
+        success: false,
+        code: 'SESSION_ID_REQUIRED',
+        message: 'Thiếu mã định danh ca thi để kiểm tra quyền truy cập.',
+      });
+    }
+
+    const session = await ExamSession.findById(sessionId)
+      .select('proctor1 proctor2 inspector code title')
+      .lean();
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi.' });
+    }
+
+    const allowed = await isUserAssignedToSession(req.user, session);
+    if (!allowed) {
+      return res.status(403).json({
+        success: false,
+        code: 'PROCTOR_NOT_ASSIGNED',
+        message: 'Truy cập bị từ chối: Bạn không được phân công vào ca thi này nên không thể xem chi tiết thí sinh hoặc nhật ký ca thi.',
+      });
+    }
+
+    req.authorizedSession = session;
+    return next();
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi kiểm tra quyền truy cập ca thi: ' + err.message,
+    });
+  }
+}
+
 module.exports = {
   isAdminUser,
   isStaffOrAdminUser,
+  isExamOfficeUser,
+  isUserAssignedToSession,
   requireStaffOrAdmin,
   requireAdmin,
+  requireExamOffice,
+  requireAssignedOrExamOffice,
   verifyCandidateOwnership,
   enforceProctorTimeWindow,
 };

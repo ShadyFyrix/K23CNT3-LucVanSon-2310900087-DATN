@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -9,10 +9,14 @@ import {
   Sun,
   Moon,
   ArrowLeft,
-  RotateCw
+  RotateCw,
+  FlipHorizontal2
 } from 'lucide-react';
 import { useTheme } from '../../../context/ThemeContext';
-import { FaceIdVerificationAnimation } from '../../../components/biometrics/FaceIdVerificationAnimation';
+import {
+  LiveFaceTrackingOverlay,
+  LiveFaceTrackingStatus
+} from '../../../components/biometrics/LiveFaceTrackingOverlay';
 
 export interface FaceCheckInExamData {
   session: {
@@ -77,6 +81,17 @@ export const FaceCheckInGate: React.FC<FaceCheckInGateProps> = ({
   onRetryCamera
 }) => {
   const { isDark, toggleTheme } = useTheme();
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [trackingStatus, setTrackingStatus] = useState<LiveFaceTrackingStatus | null>(null);
+  const [mirrored, setMirrored] = useState(false);
+
+  const handleVideoRef = useCallback(
+    (el: HTMLVideoElement | null) => {
+      localVideoRef.current = el;
+      bindVideoRef(el);
+    },
+    [bindVideoRef]
+  );
 
   const scanStatus = isFaceCheckingIn
     ? 'scanning'
@@ -174,21 +189,23 @@ export const FaceCheckInGate: React.FC<FaceCheckInGateProps> = ({
             }`}
           >
             <video
-              ref={bindVideoRef}
+              ref={handleVideoRef}
               autoPlay
               playsInline
               muted
-              className="w-full h-full object-cover transform -scale-x-100"
+              disablePictureInPicture
+              controlsList="nodownload noplaybackrate"
+              className={`w-full h-full object-cover ${mirrored ? 'transform -scale-x-100' : ''}`}
             />
 
-            <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-              <FaceIdVerificationAnimation
-                status={scanStatus}
-                similarity={faceSimilarity}
-                size={220}
-                showLivenessRing={true}
-              />
-            </div>
+            <LiveFaceTrackingOverlay
+              videoRef={localVideoRef}
+              cameraActive={cameraActive}
+              scanStatus={scanStatus}
+              similarity={faceSimilarity}
+              mirrored={mirrored}
+              onStatusChange={setTrackingStatus}
+            />
 
             <div className="absolute top-3.5 left-3.5 flex items-center space-x-2 bg-slate-950/85 backdrop-blur-sm px-3 py-1 rounded-full border border-slate-700/60 text-xs">
               <span className={`w-2 h-2 rounded-full ${cameraActive ? 'bg-emerald-400' : 'bg-amber-400'}`} />
@@ -197,9 +214,41 @@ export const FaceCheckInGate: React.FC<FaceCheckInGateProps> = ({
               </span>
             </div>
 
-            <div className="hidden sm:flex absolute top-3.5 right-3.5 bg-slate-950/85 backdrop-blur-sm px-2.5 py-1 rounded-full text-[11px] text-slate-200 font-mono border border-slate-700/70 items-center space-x-1.5">
-              <span className={`w-1.5 h-1.5 rounded-full ${cameraActive ? 'bg-teal-400' : 'bg-slate-400'}`} />
-              <span>{cameraActive ? 'Sẵn sàng quét' : 'Đang chờ cấp quyền'}</span>
+            <div className="absolute top-3.5 right-3.5 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setMirrored((m) => !m)}
+                title={mirrored ? 'Đang lật gương · Bấm để xem đúng chiều thực tế' : 'Đang xem đúng chiều thực tế · Bấm để lật gương'}
+                className={`p-1.5 rounded-full border backdrop-blur-sm transition cursor-pointer ${
+                  mirrored
+                    ? 'bg-blue-600/85 border-blue-400/60 text-white'
+                    : 'bg-slate-950/85 border-slate-700/70 text-slate-200 hover:text-white'
+                }`}
+              >
+                <FlipHorizontal2 className="w-3.5 h-3.5" />
+              </button>
+              <div className="hidden sm:flex bg-slate-950/85 backdrop-blur-sm px-2.5 py-1 rounded-full text-[11px] text-slate-200 font-mono border border-slate-700/70 items-center space-x-1.5">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    !cameraActive
+                      ? 'bg-slate-400'
+                      : trackingStatus?.ready
+                      ? 'bg-emerald-400'
+                      : trackingStatus?.faceDetected
+                      ? 'bg-amber-400'
+                      : 'bg-teal-400'
+                  }`}
+                />
+                <span>
+                  {!cameraActive
+                    ? 'Đang chờ cấp quyền'
+                    : trackingStatus?.ready
+                    ? 'AI Tracking · Đạt chuẩn'
+                    : trackingStatus?.faceDetected
+                    ? 'AI Tracking · Chỉnh tư thế'
+                    : 'AI Tracking · Đang tìm mặt'}
+                </span>
+              </div>
             </div>
           </div>
 
