@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Globe,
   Monitor,
+  PenTool,
 } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 
@@ -66,6 +67,7 @@ interface ResourceTimelineViewProps {
   canCreateSession?: boolean;
   onOpenCreateModal: (roomId?: string, defaultStartTime?: string) => void;
   onOpenCandidateManager: (session: ExamSessionItem) => void;
+  onOpenReportSigning?: (session: ExamSessionItem) => void;
   onEditSession?: (session: ExamSessionItem) => void;
   onDuplicateSession?: (session: ExamSessionItem) => void;
   onCancelSession?: (session: ExamSessionItem) => void;
@@ -130,6 +132,7 @@ export function ResourceTimelineView({
   canCreateSession = true,
   onOpenCreateModal,
   onOpenCandidateManager,
+  onOpenReportSigning,
   onEditSession,
   onDuplicateSession,
   onCancelSession,
@@ -780,6 +783,25 @@ export function ResourceTimelineView({
                     <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{st.isEnded ? 'Rà soát điểm' : 'Xem bảng điểm'}</span>
                   </button>
+
+                  {onOpenReportSigning && activeSessionDetail.status !== 'CANCELLED' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = activeSessionDetail;
+                        setActiveSessionDetail(null);
+                        onOpenReportSigning(target);
+                      }}
+                      className={`py-2 rounded-lg font-semibold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                        st.isEnded
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                          : 'border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      <PenTool className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Biên bản & Ký số</span>
+                    </button>
+                  )}
 
                   {canCreateSession && !st.isEnded && (
                     <button

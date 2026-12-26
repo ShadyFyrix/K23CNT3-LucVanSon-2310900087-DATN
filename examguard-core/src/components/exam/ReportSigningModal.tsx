@@ -216,7 +216,7 @@ export const ReportSigningModal: React.FC<Props> = ({
                 Biên bản Ca thi & Ký số 3 cấp · {sessionCode}
               </h2>
               <p className="text-xs text-[var(--color-muted)]">
-                Thứ tự bắt buộc: Giám thị 1 → Giám thị 2 → Phòng khảo thí (nhúng trực tiếp vào tệp .xlsx)
+                Thứ tự bắt buộc: Giám thị 1 → Giám thị 2 → Phòng khảo thí · Khung chữ ký hiển thị ở cuối Sheet 1 & chữ ký số X.509 nhúng trực tiếp trong tệp .xlsx
               </p>
             </div>
           </div>
@@ -442,15 +442,30 @@ export const ReportSigningModal: React.FC<Props> = ({
                               )}
                             </div>
                             {sig ? (
-                              <div className="mt-1 space-y-0.5 text-[11px] text-[var(--color-muted)]">
-                                <div className="text-[var(--color-ink)] font-medium">{sig.signerName}</div>
-                                <div>{new Date(sig.signedAt).toLocaleString('vi-VN')}</div>
-                                <div className="font-mono truncate">
+                              <div className="mt-2 rounded-lg border-2 border-dashed border-emerald-600/50 bg-emerald-50/70 dark:bg-emerald-950/35 px-2.5 py-2 space-y-1 text-[11px]">
+                                <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Đã ký số điện tử · Hợp lệ</span>
+                                </div>
+                                <div className="text-xs font-bold text-[var(--color-ink)] leading-snug">
+                                  {sig.signerName}
+                                </div>
+                                <div className="text-[10.5px] text-[var(--color-muted)]">
+                                  Ký lúc: {new Date(sig.signedAt).toLocaleString('vi-VN')}
+                                </div>
+                                {sig.certSerial && (
+                                  <div className="font-mono text-[10px] text-emerald-800/80 dark:text-emerald-300/80 truncate" title={sig.certSerial}>
+                                    Serial: {sig.certSerial}
+                                  </div>
+                                )}
+                                <div className="font-mono text-[10px] text-[var(--color-muted)] truncate">
                                   {sig.signaturePartPath} · {sig.providerType}
                                 </div>
                               </div>
                             ) : (
-                              <div className="mt-1 text-[11px] text-[var(--color-muted)]">Chưa ký</div>
+                              <div className="mt-2 rounded-lg border border-dashed border-[var(--color-rule)] px-2.5 py-3 text-center text-[11px] text-[var(--color-muted)]">
+                                {v.status === 'SUPERSEDED' ? 'Đã khóa (có bản mới)' : 'Chưa ký số'}
+                              </div>
                             )}
                           </div>
                         );

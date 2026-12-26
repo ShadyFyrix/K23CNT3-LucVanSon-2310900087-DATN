@@ -71,6 +71,7 @@ async function buildThreeSheetReportXlsx({
     amendmentNote = '',
     revisionReason = '',
     generatedAtVn = formatVnDateTime(new Date()),
+    signers = null,
   } = reportMeta;
 
   // =========================================================================
@@ -176,6 +177,212 @@ async function buildThreeSheetReportXlsx({
     ];
     styleDataRow(row, [1]);
   });
+
+  // =========================================================================
+  // VISUAL DIGITAL SIGNATURE BLOCK AT BOTTOM OF SHEET 1 (Lich_Thi)
+  // Frozen before Level 1 signing so all 3 OOXML XMLDSig signatures remain valid.
+  // =========================================================================
+  const scheduleRowCount = (dataset.scheduleRows || []).length;
+  const sigStartRow = 8 + Math.max(1, scheduleRowCount) + 2;
+  const firstSchedule = (dataset.scheduleRows || [])[0] || {};
+  const isPreviewOnly = !qrUrl;
+
+  const p1Name =
+    signers?.proctor1Name || firstSchedule.proctor1Name || MISSING_DATA_LABEL;
+  const p1Email = signers?.proctor1Email ? ` (${signers.proctor1Email})` : '';
+  const p2Name =
+    signers?.proctor2Name || firstSchedule.proctor2Name || MISSING_DATA_LABEL;
+  const p2Email = signers?.proctor2Email ? ` (${signers.proctor2Email})` : '';
+  const officeLabel =
+    signers?.examOfficeName || 'Phòng Khảo thí & Đảm bảo chất lượng';
+
+  const applyRangeBorder = (ws, startR, endR, startC, endC, borderStyle = THIN_BORDER) => {
+    for (let r = startR; r <= endR; r++) {
+      for (let c = startC; c <= endC; c++) {
+        ws.getCell(r, c).border = borderStyle;
+      }
+    }
+  };
+
+  const STAMP_BORDER = {
+    top: { style: 'medium', color: { argb: isPreviewOnly ? 'FF94A3B8' : 'FF059669' } },
+    left: { style: 'medium', color: { argb: isPreviewOnly ? 'FF94A3B8' : 'FF059669' } },
+    bottom: { style: 'medium', color: { argb: isPreviewOnly ? 'FF94A3B8' : 'FF059669' } },
+    right: { style: 'medium', color: { argb: isPreviewOnly ? 'FF94A3B8' : 'FF059669' } },
+  };
+
+  // Banner title row
+  wsSchedule.mergeCells(sigStartRow, 1, sigStartRow, 11);
+  const sigBannerCell = wsSchedule.getCell(sigStartRow, 1);
+  sigBannerCell.value =
+    reportKind === 'CONSOLIDATED'
+      ? 'XÁC NHẬN & KHUNG KÝ SỐ PHÊ DUYỆT BÁO CÁO TỔNG HỢP (OOXML XMLDSig · X.509 RSA-2048)'
+      : 'XÁC NHẬN & KHUNG KÝ SỐ ĐIỆN TỬ 3 CẤP (OOXML XMLDSig · X.509 RSA-2048)';
+  sigBannerCell.fill = HEADER_FILL;
+  sigBannerCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+  sigBannerCell.alignment = { vertical: 'middle', horizontal: 'center' };
+  wsSchedule.getRow(sigStartRow).height = 24;
+  applyRangeBorder(wsSchedule, sigStartRow, sigStartRow, 1, 11, THIN_BORDER);
+
+  // Verification guidance row
+  wsSchedule.mergeCells(sigStartRow + 1, 1, sigStartRow + 1, 11);
+  const sigGuideCell = wsSchedule.getCell(sigStartRow + 1, 1);
+  sigGuideCell.value = isPreviewOnly
+    ? 'Bản xem trước chưa chốt ký số. Chữ ký số chính thức chỉ được nhúng sau khi chốt phiên bản biên bản và ký duyệt đầy đủ.'
+    : 'Chữ ký số mật mã học X.509 được nhúng trực tiếp vào tệp (.xlsx → _xmlsignatures/sig*.xml). Mở bằng Microsoft Excel (File → Info → View Signatures) hoặc quét mã QR phía trên để xác thực tính toàn vẹn và thời điểm ký.';
+  sigGuideCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  sigGuideCell.font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF334155' } };
+  sigGuideCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+  wsSchedule.getRow(sigStartRow + 1).height = 28;
+  applyRangeBorder(wsSchedule, sigStartRow + 1, sigStartRow + 1, 1, 11, THIN_BORDER);
+
+  const stampBg = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: isPreviewOnly ? 'FFF8FAFC' : 'FFF0FDF4' },
+  };
+  const roleHeaderBg = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FFE2E8F0' },
+  };
+  const stampFontColor = isPreviewOnly ? 'FF64748B' : 'FF047857';
+
+  if (reportKind === 'CONSOLIDATED') {
+    const blocks = [
+      {
+        c1: 1,
+        c2: 6,
+        header: 'NGUỒN DỮ LIỆU TỔNG HỢP',
+        body: isPreviewOnly
+          ? '[ BẢN XEM TRƯỚC BÁO CÁO TỔNG HỢP ]'
+          : `Báo cáo tổng hợp ${scheduleRowCount} ca thi đã hoàn tất ký số 3 cấp (PUBLISHED).\nMọi chỉnh sửa dù chỉ 1 ô dữ liệu sẽ làm mất hiệu lực chữ ký số.`,
+        signerLine: `Mã báo cáo: ${reportCode}`,
+        certLine: `Thời điểm chốt (VN): ${generatedAtVn}`,
+      },
+      {
+        c1: 7,
+        c2: 11,
+        header: 'PHÊ DUYỆT · PHÒNG KHẢO THÍ & ĐBCL',
+        body: isPreviewOnly
+          ? '[ CHƯA KÝ SỐ ]'
+          : '✓ ĐƯỢC KÝ SỐ ĐIỆN TỬ (X.509 RSA-2048)\nChứng thư số nhúng tại: _xmlsignatures/sig1.xml\nPhát hành chính thức & kích hoạt tra cứu QR',
+        signerLine: `Đơn vị duyệt: ${officeLabel}`,
+        certLine: 'Kiểm tra chữ ký: Excel → File → Info → View Signatures',
+      },
+    ];
+
+    wsSchedule.getRow(sigStartRow + 2).height = 22;
+    for (let r = sigStartRow + 3; r <= sigStartRow + 6; r++) {
+      wsSchedule.getRow(r).height = 19;
+    }
+    wsSchedule.getRow(sigStartRow + 7).height = 22;
+    wsSchedule.getRow(sigStartRow + 8).height = 19;
+
+    for (const b of blocks) {
+      wsSchedule.mergeCells(sigStartRow + 2, b.c1, sigStartRow + 2, b.c2);
+      const hCell = wsSchedule.getCell(sigStartRow + 2, b.c1);
+      hCell.value = b.header;
+      hCell.fill = roleHeaderBg;
+      hCell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F172A' } };
+      hCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      applyRangeBorder(wsSchedule, sigStartRow + 2, sigStartRow + 2, b.c1, b.c2, THIN_BORDER);
+
+      wsSchedule.mergeCells(sigStartRow + 3, b.c1, sigStartRow + 6, b.c2);
+      const bodyCell = wsSchedule.getCell(sigStartRow + 3, b.c1);
+      bodyCell.value = b.body;
+      bodyCell.fill = stampBg;
+      bodyCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: stampFontColor } };
+      bodyCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      applyRangeBorder(wsSchedule, sigStartRow + 3, sigStartRow + 6, b.c1, b.c2, STAMP_BORDER);
+
+      wsSchedule.mergeCells(sigStartRow + 7, b.c1, sigStartRow + 7, b.c2);
+      const nameCell = wsSchedule.getCell(sigStartRow + 7, b.c1);
+      nameCell.value = b.signerLine;
+      nameCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      nameCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      applyRangeBorder(wsSchedule, sigStartRow + 7, sigStartRow + 7, b.c1, b.c2, THIN_BORDER);
+
+      wsSchedule.mergeCells(sigStartRow + 8, b.c1, sigStartRow + 8, b.c2);
+      const certCell = wsSchedule.getCell(sigStartRow + 8, b.c1);
+      certCell.value = b.certLine;
+      certCell.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF475569' } };
+      certCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      applyRangeBorder(wsSchedule, sigStartRow + 8, sigStartRow + 8, b.c1, b.c2, THIN_BORDER);
+    }
+  } else {
+    const blocks = [
+      {
+        c1: 1,
+        c2: 3,
+        header: 'CẤP 1 · GIÁM THỊ 1 (CHÍNH)',
+        body: isPreviewOnly
+          ? '[ BẢN XEM TRƯỚC · CHƯA KÝ SỐ ]'
+          : '✓ KHUNG KÝ SỐ ĐIỆN TỬ · CẤP 1\nKý nhúng XMLDSig: _xmlsignatures/sig1.xml\nXác nhận diễn biến & danh sách thí sinh ca thi',
+        signerLine: `Họ và tên: ${p1Name}${p1Email}`,
+        certLine: 'Chứng thư số Cấp 1: _xmlsignatures/sig1.xml',
+      },
+      {
+        c1: 4,
+        c2: 7,
+        header: 'CẤP 2 · GIÁM THỊ 2 (PHỤ)',
+        body: isPreviewOnly
+          ? '[ BẢN XEM TRƯỚC · CHƯA KÝ SỐ ]'
+          : '✓ KHUNG KÝ SỐ ĐIỆN TỬ · CẤP 2\nKý nhúng XMLDSig: _xmlsignatures/sig2.xml\nĐồng xác nhận biên bản coi thi hợp lệ',
+        signerLine: `Họ và tên: ${p2Name}${p2Email}`,
+        certLine: 'Chứng thư số Cấp 2: _xmlsignatures/sig2.xml',
+      },
+      {
+        c1: 8,
+        c2: 11,
+        header: 'CẤP 3 · PHÒNG KHẢO THÍ & ĐBCL',
+        body: isPreviewOnly
+          ? '[ BẢN XEM TRƯỚC · CHƯA KÝ SỐ ]'
+          : '✓ KHUNG KÝ SỐ PHÊ DUYỆT · CẤP 3\nKý nhúng XMLDSig: _xmlsignatures/sig3.xml\nPhát hành chính thức & kích hoạt mã QR đối chiếu',
+        signerLine: `Đơn vị duyệt: ${officeLabel}`,
+        certLine: 'Chứng thư số Cấp 3: _xmlsignatures/sig3.xml',
+      },
+    ];
+
+    wsSchedule.getRow(sigStartRow + 2).height = 22;
+    for (let r = sigStartRow + 3; r <= sigStartRow + 6; r++) {
+      wsSchedule.getRow(r).height = 19;
+    }
+    wsSchedule.getRow(sigStartRow + 7).height = 24;
+    wsSchedule.getRow(sigStartRow + 8).height = 19;
+
+    for (const b of blocks) {
+      wsSchedule.mergeCells(sigStartRow + 2, b.c1, sigStartRow + 2, b.c2);
+      const hCell = wsSchedule.getCell(sigStartRow + 2, b.c1);
+      hCell.value = b.header;
+      hCell.fill = roleHeaderBg;
+      hCell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F172A' } };
+      hCell.alignment = { vertical: 'middle', horizontal: 'center' };
+      applyRangeBorder(wsSchedule, sigStartRow + 2, sigStartRow + 2, b.c1, b.c2, THIN_BORDER);
+
+      wsSchedule.mergeCells(sigStartRow + 3, b.c1, sigStartRow + 6, b.c2);
+      const bodyCell = wsSchedule.getCell(sigStartRow + 3, b.c1);
+      bodyCell.value = b.body;
+      bodyCell.fill = stampBg;
+      bodyCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: stampFontColor } };
+      bodyCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      applyRangeBorder(wsSchedule, sigStartRow + 3, sigStartRow + 6, b.c1, b.c2, STAMP_BORDER);
+
+      wsSchedule.mergeCells(sigStartRow + 7, b.c1, sigStartRow + 7, b.c2);
+      const nameCell = wsSchedule.getCell(sigStartRow + 7, b.c1);
+      nameCell.value = b.signerLine;
+      nameCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      nameCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      applyRangeBorder(wsSchedule, sigStartRow + 7, sigStartRow + 7, b.c1, b.c2, THIN_BORDER);
+
+      wsSchedule.mergeCells(sigStartRow + 8, b.c1, sigStartRow + 8, b.c2);
+      const certCell = wsSchedule.getCell(sigStartRow + 8, b.c1);
+      certCell.value = b.certLine;
+      certCell.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FF475569' } };
+      certCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      applyRangeBorder(wsSchedule, sigStartRow + 8, sigStartRow + 8, b.c1, b.c2, THIN_BORDER);
+    }
+  }
 
   // =========================================================================
   // SHEET 2: Nhat_Ky_Ca_Thi

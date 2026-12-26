@@ -142,6 +142,22 @@ test('3-sheet Excel export preserves leading zeros, >50 events, QR image, and 3-
     assert.equal(svRow.getCell(4).value, '001234'); // leading zero preserved
     assert.equal(svRow.getCell(8).value, MISSING_DATA_LABEL); // missing legacy timestamp preserved
 
+    // Verify visual 3-level signature block exists on Sheet 1 (Lich_Thi)
+    const wsLichThi = wb.getWorksheet('Lich_Thi');
+    const lichThiTexts = [];
+    wsLichThi.eachRow((r) => {
+      r.eachCell((c) => {
+        if (typeof c.value === 'string') lichThiTexts.push(c.value);
+      });
+    });
+    const joinedLichThi = lichThiTexts.join('\n');
+    assert.equal(joinedLichThi.includes('KHUNG KÝ SỐ ĐIỆN TỬ 3 CẤP'), true);
+    assert.equal(joinedLichThi.includes('CẤP 1 · GIÁM THỊ 1'), true);
+    assert.equal(joinedLichThi.includes('CẤP 2 · GIÁM THỊ 2'), true);
+    assert.equal(joinedLichThi.includes('CẤP 3 · PHÒNG KHẢO THÍ'), true);
+    assert.equal(joinedLichThi.includes('_xmlsignatures/sig1.xml'), true);
+    assert.equal(joinedLichThi.includes('_xmlsignatures/sig3.xml'), true);
+
     // Verify QR image exists inside ZIP
     const baseZip = await JSZip.loadAsync(baseBuf);
     const hasQrMedia = Object.keys(baseZip.files).some((k) => k.startsWith('xl/media/image'));

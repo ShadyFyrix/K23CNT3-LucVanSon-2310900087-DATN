@@ -1,0 +1,40 @@
+# ==============================================================================
+# EXAMGUARD AI — TỔNG HỢP THƯ VIỆN PYTHON (ROOT requirements.txt)
+# Cài đặt nhanh cả 2 microservice Python (examguard-ai + examguard-flask):
+#   pip install -r requirements.txt
+#
+# Lưu ý các tầng công nghệ khác trong dự án:
+#   - Frontend & Core Backend (Node.js 22, React 19, Vite 6, Express 5, Tailwind v4,
+#     Socket.IO, Three.js, Mongoose, MySQL2, Gemini AI, OOXML Signing...):
+#     xem chi tiết tại examguard-core/package.json (cài bằng: npm ci)
+#   - Cơ sở dữ liệu: MySQL 8.0 (database/init_mysql.sql) & MongoDB 7.0
+#   - Mô hình AI ONNX:
+#       * examguard-ai/data/models/: face_detection_yunet.onnx, w600k_mbf.onnx, face_recognition_sface.onnx
+#       * examguard-flask/surveillance/models/: yolo11n-pose.onnx, yolo11n.onnx
+#   - Hạ tầng Production: Docker Compose, Nginx, Cloudflare Tunnel (xem deploy/)
+# ==============================================================================
+
+# --- Face AI Microservice (examguard-ai :8000 — FastAPI ASGI) ---
+fastapi>=0.110.0
+uvicorn>=0.28.0
+pydantic>=2.6.0
+python-multipart>=0.0.9
+pillow>=10.0.0
+
+# --- Governance & CCTV Surveillance Microservice (examguard-flask :5000 — Flask) ---
+flask>=3.0.0
+flask-cors>=4.0.0
+gunicorn>=22.0.0
+pymysql>=1.1.0
+mediapipe>=0.10.9; python_version < "3.13"
+
+# --- Thư viện dùng chung (Computer Vision, ONNX CPU, MongoDB, HTTP, Env) ---
+numpy>=1.24.0
+opencv-python-headless>=4.8.0
+onnxruntime>=1.16.0
+pymongo>=4.6.0
+requests>=2.31.0
+python-dotenv>=1.0.0
+
+# --- Kiểm thử (Dev / CI) ---
+pytest>=8.0.0

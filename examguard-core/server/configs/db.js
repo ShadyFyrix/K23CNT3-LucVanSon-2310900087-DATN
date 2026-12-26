@@ -58,17 +58,17 @@ const DEFAULT_ROLES = [
       'teachers.view', 'teachers.manage',
       'rooms.view', 'rooms.manage',
       'exams.view', 'exams.manage',
-      'papers.view'
+      'papers.view', 'papers.manage'
     ],
     isSystem: true
   },
   {
     name: 'teacher',
-    description: 'Giảng viên — Soạn đề thi, Cán bộ Coi thi (Giám thị), Thanh tra, Rà soát và Duyệt điểm thi',
+    description: 'Giảng viên — Soạn đề thi, Tạo & lập lịch ca thi, Cán bộ Coi thi (Giám thị), Thanh tra, Rà soát và Duyệt điểm thi',
     permissions: [
       'dashboard.view',
       'papers.view', 'papers.manage',
-      'exams.view', 'proctor.live', 'proctor.override',
+      'exams.view', 'exams.manage', 'proctor.live', 'proctor.override',
       'grading.review', 'grading.adjust', 'grading.approve',
       'classes.view', 'students.view',
       'face.kyc'

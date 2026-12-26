@@ -337,7 +337,7 @@ export function CreateSessionModal({
         apiClient.get('/api/courses').catch(() => ({ data: { data: [] } })),
         apiClient.get('/api/exam/papers').catch(() => ({ data: { data: [] } })),
         apiClient.get('/api/exam/rooms').catch(() => ({ data: { data: [] } })),
-        apiClient.get('/api/users').catch(() => ({ data: { data: [] } })),
+        apiClient.get('/api/users/staff-directory').catch(() => ({ data: { data: [] } })),
         apiClient.get('/api/classes').catch(() => ({ data: { data: [] } })),
         apiClient.get('/api/proctor/config/public').catch(() => ({ data: { config: null } })),
       ]);

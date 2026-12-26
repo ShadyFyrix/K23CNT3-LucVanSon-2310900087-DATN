@@ -18,6 +18,8 @@ const examSubmissionController = require('../controllers/examSubmission.controll
 const proctorController = require('../controllers/proctor.controller');
 const authMiddleware = require('../middlewares/authMiddleware');
 const { requireStaffOrAdmin, enforceProctorTimeWindow, requireAssignedOrExamOffice } = require('../middlewares/examAuth.middleware');
+const { checkPermission } = require('../middlewares/permission.middleware');
+const { PERMISSIONS } = require('../constants/permissions');
 
 const examComputeLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -182,17 +184,17 @@ router.get('/knowledge-documents', authMiddleware, requireStaffOrAdmin, examPape
 router.post('/extract-scan-paper', authMiddleware, requireStaffOrAdmin, examComputeLimiter, wrapMulterSingle(aiDocUpload), examPaperController.extractScanPaperWithAi);
 router.post('/upload-question-media', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(mediaUpload), examPaperController.uploadQuestionMedia);
 router.post('/run-code-tests', authMiddleware, examComputeLimiter, examPaperController.runCodeTests);
-router.post('/papers', authMiddleware, requireStaffOrAdmin, examPaperController.createExamPaper);
+router.post('/papers', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.createExamPaper);
 router.get('/papers', authMiddleware, requireStaffOrAdmin, examPaperController.getExamPapers);
 router.get('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperController.getExamPaperDetail);
-router.put('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperController.updateExamPaper);
-router.delete('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperController.deleteExamPaper);
+router.put('/papers/:id', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.updateExamPaper);
+router.delete('/papers/:id', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.deleteExamPaper);
 
 // ==============================
 // 2. PHÒNG THI (EXAM ROOMS)
 // ==============================
 router.get('/rooms', authMiddleware, requireStaffOrAdmin, examSessionController.getExamRooms);
-router.post('/rooms', authMiddleware, requireStaffOrAdmin, examSessionController.createExamRoom);
+router.post('/rooms', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.ROOMS.MANAGE), examSessionController.createExamRoom);
 
 // ==============================
 // 3. CA THI & THÍ SINH (EXAM SESSIONS)
@@ -200,19 +202,19 @@ router.post('/rooms', authMiddleware, requireStaffOrAdmin, examSessionController
 router.post('/sessions/check-conflicts', authMiddleware, requireStaffOrAdmin, examSessionController.checkSessionConflictsEndpoint);
 router.get('/sessions/student-import-template', authMiddleware, requireStaffOrAdmin, examSessionController.downloadStudentImportTemplate);
 router.post('/sessions/parse-student-file', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(studentFileUpload), examSessionController.parseStudentImportFile);
-router.post('/sessions', authMiddleware, requireStaffOrAdmin, examSessionController.createExamSession);
+router.post('/sessions', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.createExamSession);
 router.get('/sessions', authMiddleware, requireStaffOrAdmin, examSessionController.getExamSessions);
 router.get('/sessions/:id', authMiddleware, requireAssignedOrExamOffice, examSessionController.getExamSessionDetail);
-router.put('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.updateExamSession);
-router.delete('/sessions/:id', authMiddleware, requireStaffOrAdmin, examSessionController.deleteExamSession);
-router.post('/sessions/:sessionId/cancel', authMiddleware, requireStaffOrAdmin, examSessionController.cancelExamSession);
-router.put('/sessions/:sessionId/proctor-config', authMiddleware, requireStaffOrAdmin, examSessionController.updateProctorConfig);
-router.post('/sessions/:sessionId/assign-students', authMiddleware, requireStaffOrAdmin, examSessionController.assignStudentsToSession);
-router.put('/sessions/:sessionId/students/:examStudentId', authMiddleware, requireStaffOrAdmin, examSessionController.updateExamStudent);
-router.post('/sessions/:sessionId/generate-candidate-codes', authMiddleware, requireStaffOrAdmin, examSessionController.bulkGenerateCandidateCodes);
-router.post('/sessions/:sessionId/add-student', authMiddleware, requireStaffOrAdmin, examSessionController.addStudentToSession);
-router.post('/sessions/:sessionId/bulk-add-students', authMiddleware, requireStaffOrAdmin, examSessionController.bulkAddStudentsToSession);
-router.delete('/sessions/:sessionId/students/:examStudentId', authMiddleware, requireStaffOrAdmin, examSessionController.removeStudentFromSession);
+router.put('/sessions/:id', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.updateExamSession);
+router.delete('/sessions/:id', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.deleteExamSession);
+router.post('/sessions/:sessionId/cancel', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.cancelExamSession);
+router.put('/sessions/:sessionId/proctor-config', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.updateProctorConfig);
+router.post('/sessions/:sessionId/assign-students', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.assignStudentsToSession);
+router.put('/sessions/:sessionId/students/:examStudentId', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.updateExamStudent);
+router.post('/sessions/:sessionId/generate-candidate-codes', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.bulkGenerateCandidateCodes);
+router.post('/sessions/:sessionId/add-student', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.addStudentToSession);
+router.post('/sessions/:sessionId/bulk-add-students', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.bulkAddStudentsToSession);
+router.delete('/sessions/:sessionId/students/:examStudentId', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.removeStudentFromSession);
 router.post('/sessions/:sessionId/open-session', authMiddleware, requireAssignedOrExamOffice, examSessionController.openExamSession);
 router.post('/sessions/:sessionId/end-session', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, examSessionController.endExamSession);
 

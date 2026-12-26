@@ -165,7 +165,7 @@ export const useAuthStore = create<AuthState>()(
         const teacherDefaults = [
           'dashboard.view',
           'papers.view', 'papers.manage',
-          'exams.view', 'proctor.live', 'proctor.override',
+          'exams.view', 'exams.manage', 'proctor.live', 'proctor.override',
           'grading.review', 'grading.adjust', 'grading.approve',
           'classes.view', 'students.view',
           'face.kyc', 'posts.view'
@@ -182,7 +182,7 @@ export const useAuthStore = create<AuthState>()(
           'teachers.view', 'teachers.manage',
           'rooms.view', 'rooms.manage',
           'exams.view', 'exams.manage',
-          'papers.view', 'posts.view', 'posts.manage'
+          'papers.view', 'papers.manage', 'posts.view', 'posts.manage'
         ];
         if (academicDefaults.includes(permissionCode)) return true;
       }

@@ -45,6 +45,7 @@ skills/
 
 # Thesis docs & local AI/agent tooling (excluded from production server)
 docs_datn/
+NOP_DATN_*/
 .agents/
 .hallmark/
 .impeccable/

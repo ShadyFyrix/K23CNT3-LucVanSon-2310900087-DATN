@@ -25,13 +25,15 @@ import {
   Edit3,
   Copy,
   Ban,
-  Trash2
+  Trash2,
+  PenTool
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../../api/apiClient';
 import { CandidateManagerModal } from './CandidateManagerModal';
 import { ResourceTimelineView, type ExamSessionItem } from './ResourceTimelineView';
 import { CreateSessionModal } from './CreateSessionModal';
+import { ReportSigningModal } from '../../components/exam/ReportSigningModal';
 import { useAuth } from '../../context/AuthContext';
 import { AceternityPageBanner } from '@/components/ui/aceternity-examguard';
 import { Tabs as AceternityTabs } from '@/components/ui/tabs';
@@ -49,7 +51,7 @@ function toLocalDateKey(input: Date | string): string {
 
 export default function ExamSessions() {
   const navigate = useNavigate();
-  const { user, hasRole } = useAuth();
+  const { user, hasRole, can } = useAuth();
   const [sessions, setSessions] = useState<ExamSessionItem[]>([]);
   const [rooms, setRooms] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -58,6 +60,7 @@ export default function ExamSessions() {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [typeFilter, setTypeFilter] = useState('ALL');
   const [selectedSessionForCandidates, setSelectedSessionForCandidates] = useState<ExamSessionItem | null>(null);
+  const [signingSession, setSigningSession] = useState<ExamSessionItem | null>(null);
 
   // Confirm Dialog states
   const [closingSessionId, setClosingSessionId] = useState<string | null>(null);
@@ -87,7 +90,7 @@ export default function ExamSessions() {
     (user as any)?.department === 'teacher' ||
     hasRole('teacher') ||
     hasRole('academic');
-  const canCreateSession = isAdmin || isTeacher;
+  const canCreateSession = isAdmin || can('exams.manage');
   const isStudentUser = (user as any)?.role?.name === 'student' || (user as any)?.role === 'student';
 
   // State Modal Tạo Phòng Quiz Nhanh
@@ -626,6 +629,7 @@ export default function ExamSessions() {
               openNewSessionModal(roomId, defaultTime);
             }}
             onOpenCandidateManager={(s) => setSelectedSessionForCandidates(s)}
+            onOpenReportSigning={!isStudentUser ? (s) => setSigningSession(s) : undefined}
             onEditSession={(s) => openEditSessionModal(s)}
             onDuplicateSession={(s) => openDuplicateSessionModal(s)}
             onCancelSession={(s) => setConfirmCancelSession(s)}
@@ -821,6 +825,21 @@ export default function ExamSessions() {
                           </button>
                         </div>
 
+                        {!isStudentUser && !statusInfo.isCancelled && (
+                          <button
+                            type="button"
+                            onClick={() => setSigningSession(s)}
+                            className={`w-full py-2 rounded-full text-xs font-bold transition flex items-center justify-center space-x-1.5 cursor-pointer ${
+                              statusInfo.isEnded
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md'
+                                : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                            }`}
+                          >
+                            <PenTool className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Biên bản & Ký số 3 cấp</span>
+                          </button>
+                        )}
+
                         {canCreateSession && (
                           <div className="flex items-center justify-end gap-1.5 pt-1">
                             {isEditable && (
@@ -884,6 +903,17 @@ export default function ExamSessions() {
           onClose={() => setSelectedSessionForCandidates(null)}
           session={selectedSessionForCandidates}
           onRefreshParent={fetchSessions}
+        />
+      )}
+
+      {/* Modal Biên bản Ca thi & Ký số 3 cấp */}
+      {signingSession && (
+        <ReportSigningModal
+          isOpen={!!signingSession}
+          onClose={() => setSigningSession(null)}
+          sessionId={signingSession._id}
+          sessionCode={signingSession.code}
+          onUpdated={fetchSessions}
         />
       )}
 

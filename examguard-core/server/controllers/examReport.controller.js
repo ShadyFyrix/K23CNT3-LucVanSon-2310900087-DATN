@@ -282,6 +282,12 @@ exports.createSessionReportVersion = async (req, res) => {
         title: `BIÊN BẢN CA THI ${session.code}`,
         versionNumber: nextVersionNumber,
         revisionReason: String(revisionReason || '').trim(),
+        signers: {
+          proctor1Name: session.proctor1?.fullName || session.proctor1?.name || '',
+          proctor1Email: session.proctor1?.email || '',
+          proctor2Name: session.proctor2?.fullName || session.proctor2?.name || '',
+          proctor2Email: session.proctor2?.email || '',
+        },
       },
       qrUrl: verifyUrl,
     });
@@ -616,6 +622,12 @@ exports.createAmendmentReport = async (req, res) => {
         versionNumber: amendIndex,
         parentReportCode: parent.reportCode,
         amendmentNote: String(amendmentNote).trim(),
+        signers: {
+          proctor1Name: session.proctor1?.fullName || session.proctor1?.name || '',
+          proctor1Email: session.proctor1?.email || '',
+          proctor2Name: session.proctor2?.fullName || session.proctor2?.name || '',
+          proctor2Email: session.proctor2?.email || '',
+        },
       },
       qrUrl: verifyUrl,
     });

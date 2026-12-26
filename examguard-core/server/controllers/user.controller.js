@@ -20,6 +20,31 @@ exports.createUser = async(req,res)=>{
 };
 
 
+exports.getStaffDirectory = async (req, res) => {
+  try {
+    const User = require('../models/user.model');
+    const { isStaffOrAdminUser } = require('../middlewares/examAuth.middleware');
+    const users = await User.find({ status: { $ne: 'inactive' } })
+      .select('_id fullName email department status role roles')
+      .populate('role', 'name description')
+      .populate('roles', 'name description')
+      .sort({ fullName: 1 })
+      .lean();
+
+    const staff = users.filter((u) => isStaffOrAdminUser(u));
+    return res.json({
+      success: true,
+      data: staff,
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+    });
+  }
+};
+
+
 exports.getUsers = async(req,res)=>{
   try{
 
