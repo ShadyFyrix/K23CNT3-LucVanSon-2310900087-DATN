@@ -6,7 +6,8 @@ const ExamSession = require('../models/examSession.model');
 const ExamPaper = require('../models/examPaper.model');
 const ExamStudent = require('../models/examStudent.model');
 const ExamSubmission = require('../models/examSubmission.model');
-const { resolveSafeSubmissionPath, WHOLE_EXAM_FILE_KEY } = require('../utils/submissionFile.helper');
+const crypto = require('crypto');
+const { resolveSafeSubmissionPath, WHOLE_EXAM_FILE_KEY, normalizeWholeExamFiles } = require('../utils/submissionFile.helper');
 
 /**
  * =========================================================================
@@ -236,6 +237,57 @@ async function readDocForAnswer(answer, ansKey) {
   if (!answer || typeof answer !== 'object') return { skipped: 'EMPTY' };
 
   const textual = [answer.text, answer.code].filter((x) => typeof x === 'string' && x.trim()).join('\n');
+
+  // Hỗ trợ bài nộp nhiều tệp rời kiểu Google Classroom (WHOLE_EXAM files[])
+  if (Array.isArray(answer.files) && answer.files.length > 0) {
+    const fileItems = normalizeWholeExamFiles(answer);
+    if (fileItems.length === 1) {
+      return readDocForAnswer({ ...fileItems[0], text: textual }, ansKey);
+    }
+    const textParts = [];
+    const hashes = [];
+    const origNames = [];
+    const blindNames = [];
+    let lastSkipReason = null;
+
+    for (const item of fileItems) {
+      if (!item.storageName) continue;
+      const abs = resolveSafeSubmissionPath(item.storageName);
+      if (!abs || !fs.existsSync(abs)) {
+        lastSkipReason = 'FILE_MISSING';
+        continue;
+      }
+      const ext = String(item.fileExt || path.extname(item.fileName || '')).toLowerCase();
+      const buf = await fsp.readFile(abs);
+      const ex = await extractComparableText(buf, ext);
+      if (item.sha256) hashes.push(item.sha256);
+      if (item.fileName) origNames.push(item.fileName);
+      if (item.blindFileName) blindNames.push(item.blindFileName);
+      if (ex.supported && ex.text.trim()) {
+        textParts.push(ex.text);
+      } else if (!ex.supported) {
+        lastSkipReason = ex.reason || 'UNSUPPORTED_TYPE';
+      }
+    }
+
+    if (textParts.length === 0) {
+      if (textual) return { kind: 'TEXT', text: textual, sha256: null, fileName: null, ext: '' };
+      return { skipped: lastSkipReason || 'EMPTY' };
+    }
+    const combinedSha =
+      hashes.length === fileItems.length && hashes.length > 0
+        ? crypto.createHash('sha256').update(hashes.slice().sort().join(':')).digest('hex')
+        : null;
+    return {
+      kind: 'FILE',
+      text: `${textParts.join('\n')}\n${textual}`,
+      sha256: combinedSha,
+      fileName: origNames.join(', ') || null,
+      blindFileName: blindNames.join(', ') || null,
+      ext: '.multi',
+    };
+  }
+
   if (answer.storageName) {
     const abs = resolveSafeSubmissionPath(answer.storageName);
     if (!abs || !fs.existsSync(abs)) return { skipped: 'FILE_MISSING' };

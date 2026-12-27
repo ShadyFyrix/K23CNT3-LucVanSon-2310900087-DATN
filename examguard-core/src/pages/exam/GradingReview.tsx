@@ -42,6 +42,7 @@ interface StudentRow {
     fileName?: string;
     blindFileName?: string;
     isFilenameMasked?: boolean;
+    files?: Array<{ fileId?: string; fileUrl?: string; fileName?: string; blindFileName?: string }>;
   } | null;
   fileSubmissionCount?: number;
   submittedAt: string;
@@ -620,37 +621,52 @@ export default function GradingReview() {
                     </td>
                     <td className="py-3 px-4 text-center">
                       <div className="flex items-center justify-center gap-1.5">
-                        {st.wholeExamFile?.fileUrl && (
-                          <button
-                            type="button"
-                            title={`Tải tệp chung: ${st.wholeExamFile.fileName || st.wholeExamFile.blindFileName || 'bai-lam-chung'}`}
-                            onClick={async () => {
-                              try {
-                                const res = await apiClient.get(st.wholeExamFile!.fileUrl!, { responseType: 'blob' });
-                                const disp = String(res.headers?.['content-disposition'] || '');
-                                const utfMatch = disp.match(/filename\*=UTF-8''([^;]+)/i);
-                                const asciiMatch = disp.match(/filename="([^"]+)"/i);
-                                const dlName = utfMatch
-                                  ? decodeURIComponent(utfMatch[1])
-                                  : asciiMatch
-                                  ? asciiMatch[1]
-                                  : (st.wholeExamFile?.fileName || 'bai-lam-chung');
-                                const url = window.URL.createObjectURL(new Blob([res.data]));
-                                const a = document.createElement('a');
-                                a.href = url;
-                                a.download = dlName;
-                                a.click();
-                                window.URL.revokeObjectURL(url);
-                              } catch {
-                                toast.error('Không thể tải tệp bài làm chung!');
-                              }
-                            }}
-                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>Tải tệp</span>
-                          </button>
-                        )}
+                        {st.wholeExamFile?.fileUrl && (() => {
+                          const fCount = Array.isArray(st.wholeExamFile?.files) && st.wholeExamFile!.files!.length > 0
+                            ? st.wholeExamFile!.files!.length
+                            : 1;
+                          return fCount > 1 ? (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/exam-result/${st.id}?view=student&asLecturer=true&sessionId=${session.id}`)}
+                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              title={`Xem & tải ${fCount} tệp bài làm`}
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>{fCount} tệp</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              title={`Tải tệp chung: ${st.wholeExamFile.fileName || st.wholeExamFile.blindFileName || 'bai-lam-chung'}`}
+                              onClick={async () => {
+                                try {
+                                  const res = await apiClient.get(st.wholeExamFile!.fileUrl!, { responseType: 'blob' });
+                                  const disp = String(res.headers?.['content-disposition'] || '');
+                                  const utfMatch = disp.match(/filename\*=UTF-8''([^;]+)/i);
+                                  const asciiMatch = disp.match(/filename="([^"]+)"/i);
+                                  const dlName = utfMatch
+                                    ? decodeURIComponent(utfMatch[1])
+                                    : asciiMatch
+                                    ? asciiMatch[1]
+                                    : (st.wholeExamFile?.fileName || 'bai-lam-chung');
+                                  const url = window.URL.createObjectURL(new Blob([res.data]));
+                                  const a = document.createElement('a');
+                                  a.href = url;
+                                  a.download = dlName;
+                                  a.click();
+                                  window.URL.revokeObjectURL(url);
+                                } catch {
+                                  toast.error('Không thể tải tệp bài làm chung!');
+                                }
+                              }}
+                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Tải tệp</span>
+                            </button>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => navigate(`/exam-result/${st.id}?view=student&asLecturer=true&sessionId=${session.id}`)}

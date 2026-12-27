@@ -313,6 +313,7 @@ router.post(
   examSubmissionController.uploadSubmissionFile
 );
 router.get('/submission-files/:examStudentId/:questionId', authMiddleware, examSubmissionController.downloadSubmissionFile);
+router.delete('/submission-files/:examStudentId/:questionId/:fileId', authMiddleware, examSubmissionController.deleteSubmissionFile);
 router.post('/log-audio-play', authMiddleware, examSubmissionController.logAudioPlay);
 router.post('/submit', authMiddleware, examSubmissionController.submitExam);
 router.post('/unlock-late-student', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, proctorController.unlockLateStudent);

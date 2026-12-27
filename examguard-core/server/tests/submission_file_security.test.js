@@ -8,6 +8,8 @@ const JSZip = require('jszip');
 
 const {
   WHOLE_EXAM_FILE_KEY,
+  MAX_WHOLE_EXAM_FILES,
+  normalizeWholeExamFiles,
   isAllowedExtension,
   validateMagicBytes,
   inspectUploadedSubmissionFile,
@@ -199,6 +201,33 @@ test('RULE-SEC-02 maskSubmissionAnswerForRole hides student PII filename during 
   assert.equal(wholeMasked.fileName, 'PHACH_9A2F81_BaiLamChung.zip');
   assert.equal(wholeMasked.isFilenameMasked, true);
   assert.equal(JSON.stringify(wholeMasked).includes('LucVanSon'), false);
+
+  // Multi-file WHOLE_EXAM (kiểu Google Classroom: đính kèm nhiều tệp rời tối đa 5 tệp)
+  assert.equal(MAX_WHOLE_EXAM_FILES, 5);
+  assert.equal(
+    buildBlindFileName({ blindCode: 'PHACH_9A2F81', questionStt: 0, ext: '.sql', isWholeExam: true, fileIndex: 1 }),
+    'PHACH_9A2F81_Tep1.sql'
+  );
+  const multiRaw = {
+    isWholeExam: true,
+    files: [
+      { fileId: 'f_1', storageName: '2026-12/CA01/a.sql', fileUrl: '/api/exam/submission-files/es1/__WHOLE_EXAM__?fileId=f_1', fileName: '2310900087_LucVanSon_Cau1.sql', fileExt: '.sql', sha256: 'aaa' },
+      { fileId: 'f_2', storageName: '2026-12/CA01/b.docx', fileUrl: '/api/exam/submission-files/es1/__WHOLE_EXAM__?fileId=f_2', fileName: '2310900087_LucVanSon_BaoCao.docx', fileExt: '.docx', sha256: 'bbb' },
+    ],
+  };
+  assert.equal(normalizeWholeExamFiles(multiRaw).length, 2);
+  const multiMasked = maskSubmissionAnswerForRole(multiRaw, {
+    isIdentityRevealed: false,
+    blindCode: 'PHACH_9A2F81',
+    questionStt: 0,
+    isOwnerStudent: false,
+    isWholeExam: true,
+  });
+  assert.equal(multiMasked.files.length, 2);
+  assert.equal(multiMasked.files[0].fileName, 'PHACH_9A2F81_Tep1.sql');
+  assert.equal(multiMasked.files[1].fileName, 'PHACH_9A2F81_Tep2.docx');
+  assert.equal(JSON.stringify(multiMasked).includes('LucVanSon'), false);
+  assert.equal(JSON.stringify(multiMasked).includes('2310900087'), false);
 
   const { mergeSessionWithGlobalConfig, DEFAULT_PROCTOR_SETTINGS } = require('../utils/proctorConfig.helper');
   const mergedExternal = mergeSessionWithGlobalConfig(

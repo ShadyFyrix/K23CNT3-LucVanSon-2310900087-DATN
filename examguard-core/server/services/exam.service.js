@@ -10,7 +10,7 @@ const User = require('../models/user.model');
 const Teacher = require('../models/teacher.model');
 const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
 const { escapeRegex } = require('../configs/envValidator');
-const { WHOLE_EXAM_FILE_KEY } = require('../utils/submissionFile.helper');
+const { WHOLE_EXAM_FILE_KEY, normalizeWholeExamFiles } = require('../utils/submissionFile.helper');
 
 const DISCIPLINE_MULTIPLIERS = {
   NONE: 1.0,
@@ -414,12 +414,16 @@ class ExamService {
     }
     submittedAnswers = submittedAnswers && typeof submittedAnswers === 'object' ? { ...submittedAnswers } : {};
 
-    // Bảo toàn tuyệt đối metadata tệp đã niêm phong trên server (storageName, sha256, blindFileName, archiveSummary...)
+    // Bảo toàn tuyệt đối metadata tệp đã niêm phong trên server (storageName, sha256, blindFileName, files[]...)
     // tránh việc client gửi lại answers lúc submit ghi đè mất storageName dẫn tới lỗi 404 khi tải tệp chấm bài!
     for (const [k, prev] of Object.entries(existingServerAnswers)) {
-      if (!prev || typeof prev !== 'object' || !prev.storageName) continue;
+      if (!prev || typeof prev !== 'object') continue;
+      if (k === WHOLE_EXAM_FILE_KEY && normalizeWholeExamFiles(prev).length > 0) {
+        submittedAnswers[k] = prev;
+        continue;
+      }
+      if (!prev.storageName) continue;
       if (!(k in submittedAnswers)) {
-        // Nếu client bỏ sót key (VD: tệp chung __WHOLE_EXAM__ vừa tải lên) nhưng server đang giữ tệp chưa bị gỡ
         submittedAnswers[k] = prev;
         continue;
       }
@@ -448,9 +452,7 @@ class ExamService {
     const wholeExamEntry = submittedAnswers[WHOLE_EXAM_FILE_KEY];
     const hasWholeExamFile = Boolean(
       sessionUploadScope === 'WHOLE_EXAM' &&
-      wholeExamEntry &&
-      typeof wholeExamEntry === 'object' &&
-      (wholeExamEntry.fileUrl || wholeExamEntry.storageName)
+      normalizeWholeExamFiles(wholeExamEntry).length > 0
     );
 
     let autoGradeTotal = 0;

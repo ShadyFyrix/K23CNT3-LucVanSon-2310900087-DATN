@@ -30,6 +30,8 @@ const {
 const {
   SUBMISSION_UPLOAD_DIR,
   WHOLE_EXAM_FILE_KEY,
+  MAX_WHOLE_EXAM_FILES,
+  normalizeWholeExamFiles,
   SYSTEM_MAX_FILE_MB,
   getSessionSubmissionSubdir,
   resolveSafeSubmissionPath,
@@ -1050,16 +1052,12 @@ exports.saveProgress = async (req, res) => {
           merged[k] = v;
         }
       }
-      // Bảo toàn tệp chung toàn bài (__WHOLE_EXAM__) nếu bản lưu tự động đến trước khi client cập nhật state
+      // Bảo toàn tệp chung toàn bài (__WHOLE_EXAM__) đã niêm phong trên server (cả 1 tệp lẫn mảng files[])
+      // Việc thêm/gỡ tệp chung đi qua endpoint upload/delete riêng để tránh auto-save ghi đè mất storageName.
       const prevWhole = submission.answers?.get
         ? submission.answers.get(WHOLE_EXAM_FILE_KEY)
         : submission.answers?.[WHOLE_EXAM_FILE_KEY];
-      if (
-        !(WHOLE_EXAM_FILE_KEY in incomingAnswers) &&
-        prevWhole &&
-        typeof prevWhole === 'object' &&
-        prevWhole.storageName
-      ) {
+      if (normalizeWholeExamFiles(prevWhole).length > 0) {
         merged[WHOLE_EXAM_FILE_KEY] = prevWhole;
       }
       submission.answers = merged;
@@ -1295,7 +1293,7 @@ exports.getStudentExamResult = async (req, res) => {
       : (submission?.answers || {});
     const rawWholeExam = subAnswersObj[WHOLE_EXAM_FILE_KEY];
     const wholeExamFile =
-      rawWholeExam && typeof rawWholeExam === 'object' && (rawWholeExam.fileUrl || rawWholeExam.storageName)
+      normalizeWholeExamFiles(rawWholeExam).length > 0
         ? maskSubmissionAnswerForRole(rawWholeExam, {
             isIdentityRevealed,
             blindCode: examStudent.blindCode,
@@ -1745,14 +1743,6 @@ exports.uploadSubmissionFile = async (req, res) => {
     movedFinalPath = path.join(absDir, finalFileName);
     await fsp.rename(incomingTmpPath, movedFinalPath);
     const storageRelPath = `${relDir}/${finalFileName}`;
-
-    const blindFileName = buildBlindFileName({
-      blindCode: examStudent.blindCode,
-      questionStt,
-      ext,
-      isWholeExam: isWholeExamUpload,
-    });
-    const downloadUrl = `/api/exam/submission-files/${examStudent._id}/${questionId}`;
     const uploadedAt = new Date().toISOString();
 
     let submission = await ExamSubmission.findOne({ examStudent: examStudent._id });
@@ -1766,50 +1756,170 @@ exports.uploadSubmissionFile = async (req, res) => {
     }
 
     const prevAnswer = submission.answers.get(String(questionId));
-    const prevStoragePath = prevAnswer && typeof prevAnswer === 'object' ? prevAnswer.storageName : null;
-    const prevHistory =
-      prevAnswer && typeof prevAnswer === 'object' && Array.isArray(prevAnswer.uploadHistory)
-        ? prevAnswer.uploadHistory.slice(-4)
-        : [];
-    if (prevAnswer && typeof prevAnswer === 'object' && prevAnswer.sha256) {
-      prevHistory.push({
-        fileName: prevAnswer.fileName || '',
-        sha256: prevAnswer.sha256,
-        replacedAt: uploadedAt,
+    let prevStoragePathToUnlink = null;
+    let responseData = null;
+
+    if (isWholeExamUpload) {
+      // Hỗ trợ đính kèm nhiều tệp rời (tối đa MAX_WHOLE_EXAM_FILES = 5 tệp kiểu Google Classroom)
+      const existingFiles = normalizeWholeExamFiles(prevAnswer);
+      const replaceIdx = existingFiles.findIndex(
+        (f) => String(f.fileName || '').toLowerCase() === originalName.toLowerCase()
+      );
+      if (replaceIdx < 0 && existingFiles.length >= MAX_WHOLE_EXAM_FILES) {
+        return res.status(400).json({
+          success: false,
+          code: 'MAX_FILES_EXCEEDED',
+          maxFiles: MAX_WHOLE_EXAM_FILES,
+          message: `Chỉ được đính kèm tối đa ${MAX_WHOLE_EXAM_FILES} tệp cho mỗi bài thi! Hãy gỡ bớt tệp cũ trước khi thêm tệp mới.`,
+        });
+      }
+
+      const fileId = `f_${crypto.randomBytes(6).toString('hex')}`;
+      const downloadUrl = `/api/exam/submission-files/${examStudent._id}/${WHOLE_EXAM_FILE_KEY}?fileId=${fileId}`;
+      const newFileEntry = {
+        fileId,
+        storageName: storageRelPath,
+        fileUrl: downloadUrl,
+        fileName: originalName,
+        blindFileName: '',
+        fileExt: ext,
+        fileSize: req.file.size,
+        mimeType: req.file.mimetype || 'application/octet-stream',
+        sha256,
+        filenameRuleMatched: fnRuleCheck.matched,
+        filenameRuleHint: fnRuleCheck.expectedHint,
+        archiveSummary: inspection.archiveSummary || null,
+        uploadedAt,
+        scannedAt: uploadedAt,
+      };
+
+      const nextFiles = [...existingFiles];
+      if (replaceIdx >= 0) {
+        prevStoragePathToUnlink = existingFiles[replaceIdx].storageName || null;
+        nextFiles[replaceIdx] = newFileEntry;
+      } else {
+        nextFiles.push(newFileEntry);
+      }
+
+      // Đánh số mã phách nhất quán: 1 tệp -> PHACH_xxx_BaiLamChung.ext; nhiều tệp -> PHACH_xxx_Tep1.ext, Tep2.ext...
+      const reindexedFiles = nextFiles.map((f, idx) => ({
+        ...f,
+        blindFileName: buildBlindFileName({
+          blindCode: examStudent.blindCode,
+          questionStt: 0,
+          ext: f.fileExt || path.extname(String(f.fileName || '')).toLowerCase(),
+          isWholeExam: true,
+          fileIndex: nextFiles.length > 1 ? idx + 1 : 0,
+        }),
+      }));
+
+      const savedNewFile = reindexedFiles.find((f) => f.fileId === fileId) || reindexedFiles[reindexedFiles.length - 1];
+      const firstFile = reindexedFiles[0];
+      const nextWholeAnswer = {
+        isWholeExam: true,
+        files: reindexedFiles,
+        storageName: firstFile.storageName,
+        fileUrl: firstFile.fileUrl,
+        fileName: firstFile.fileName,
+        blindFileName: firstFile.blindFileName,
+        fileExt: firstFile.fileExt,
+        fileSize: firstFile.fileSize,
+        mimeType: firstFile.mimeType,
+        sha256: firstFile.sha256,
+        filenameRuleMatched: reindexedFiles.every((f) => f.filenameRuleMatched !== false),
+        archiveSummary: firstFile.archiveSummary || null,
+        uploadedAt,
+        scannedAt: uploadedAt,
+      };
+
+      submission.answers.set(WHOLE_EXAM_FILE_KEY, nextWholeAnswer);
+      submission.markModified('answers');
+      await submission.save();
+      committed = true;
+
+      const publicFiles = reindexedFiles.map(({ storageName: _s, ...rest }) => rest);
+      responseData = {
+        questionId: WHOLE_EXAM_FILE_KEY,
+        isWholeExam: true,
+        fileId: savedNewFile.fileId,
+        fileUrl: savedNewFile.fileUrl,
+        fileName: savedNewFile.fileName,
+        blindFileName: savedNewFile.blindFileName,
+        fileExt: savedNewFile.fileExt,
+        fileSize: savedNewFile.fileSize,
+        sha256: savedNewFile.sha256,
+        filenameRuleMatched: savedNewFile.filenameRuleMatched,
+        archiveSummary: savedNewFile.archiveSummary || null,
+        uploadedAt,
+        files: publicFiles,
+      };
+    } else {
+      const blindFileName = buildBlindFileName({
+        blindCode: examStudent.blindCode,
+        questionStt,
+        ext,
+        isWholeExam: false,
       });
+      const downloadUrl = `/api/exam/submission-files/${examStudent._id}/${questionId}`;
+      prevStoragePathToUnlink = prevAnswer && typeof prevAnswer === 'object' ? prevAnswer.storageName : null;
+      const prevHistory =
+        prevAnswer && typeof prevAnswer === 'object' && Array.isArray(prevAnswer.uploadHistory)
+          ? prevAnswer.uploadHistory.slice(-4)
+          : [];
+      if (prevAnswer && typeof prevAnswer === 'object' && prevAnswer.sha256) {
+        prevHistory.push({
+          fileName: prevAnswer.fileName || '',
+          sha256: prevAnswer.sha256,
+          replacedAt: uploadedAt,
+        });
+      }
+
+      const nextAnswer = {
+        ...(prevAnswer && typeof prevAnswer === 'object' ? prevAnswer : {}),
+        text:
+          typeof prevAnswer === 'string'
+            ? prevAnswer
+            : (prevAnswer && typeof prevAnswer === 'object' ? (prevAnswer.text || '') : ''),
+        storageName: storageRelPath,
+        fileUrl: downloadUrl,
+        fileName: originalName,
+        blindFileName,
+        fileExt: ext,
+        fileSize: req.file.size,
+        mimeType: req.file.mimetype || 'application/octet-stream',
+        sha256,
+        filenameRuleMatched: fnRuleCheck.matched,
+        filenameRuleHint: fnRuleCheck.expectedHint,
+        archiveSummary: inspection.archiveSummary || null,
+        uploadedAt,
+        scannedAt: uploadedAt,
+        isWholeExam: false,
+        uploadHistory: prevHistory,
+      };
+
+      submission.answers.set(String(questionId), nextAnswer);
+      submission.markModified('answers');
+      await submission.save();
+      committed = true;
+
+      responseData = {
+        questionId: String(questionId),
+        isWholeExam: false,
+        fileUrl: downloadUrl,
+        fileName: originalName,
+        blindFileName,
+        fileExt: ext,
+        fileSize: req.file.size,
+        sha256,
+        filenameRuleMatched: fnRuleCheck.matched,
+        archiveSummary: inspection.archiveSummary || null,
+        uploadedAt,
+      };
     }
 
-    const nextAnswer = {
-      ...(prevAnswer && typeof prevAnswer === 'object' ? prevAnswer : {}),
-      text:
-        typeof prevAnswer === 'string'
-          ? prevAnswer
-          : (prevAnswer && typeof prevAnswer === 'object' ? (prevAnswer.text || '') : ''),
-      storageName: storageRelPath,
-      fileUrl: downloadUrl,
-      fileName: originalName,
-      blindFileName,
-      fileExt: ext,
-      fileSize: req.file.size,
-      mimeType: req.file.mimetype || 'application/octet-stream',
-      sha256,
-      filenameRuleMatched: fnRuleCheck.matched,
-      filenameRuleHint: fnRuleCheck.expectedHint,
-      archiveSummary: inspection.archiveSummary || null,
-      uploadedAt,
-      scannedAt: uploadedAt,
-      isWholeExam: isWholeExamUpload,
-      uploadHistory: prevHistory,
-    };
-
-    submission.answers.set(String(questionId), nextAnswer);
-    submission.markModified('answers');
-    await submission.save();
-    committed = true;
-
     // Xóa tệp cũ trên đĩa CHỈ SAU KHI bản mới đã lưu DB thành công (tránh mất bài khi lỗi giữa chừng)
-    if (prevStoragePath && prevStoragePath !== storageRelPath) {
-      const oldAbs = resolveSafeSubmissionPath(prevStoragePath);
+    if (prevStoragePathToUnlink && prevStoragePathToUnlink !== storageRelPath) {
+      const oldAbs = resolveSafeSubmissionPath(prevStoragePathToUnlink);
       if (oldAbs) safeUnlinkFile(oldAbs);
     }
 
@@ -1820,19 +1930,9 @@ exports.uploadSubmissionFile = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Đã tải lên và niêm phong tệp bài làm thành công!',
+      message: 'Đã tải lên tệp bài làm thành công!',
       data: {
-        questionId: String(questionId),
-        isWholeExam: isWholeExamUpload,
-        fileUrl: downloadUrl,
-        fileName: originalName,
-        blindFileName,
-        fileExt: ext,
-        fileSize: req.file.size,
-        sha256,
-        filenameRuleMatched: fnRuleCheck.matched,
-        archiveSummary: inspection.archiveSummary || null,
-        uploadedAt,
+        ...responseData,
         warnings,
       },
     });
@@ -1892,29 +1992,46 @@ exports.downloadSubmissionFile = async (req, res) => {
       fileEntry = qr?.studentAnswer;
     }
 
-    if (!fileEntry || typeof fileEntry !== 'object' || !fileEntry.storageName) {
-      return res.status(404).json({ success: false, message: 'Câu hỏi này không có tệp đính kèm trên máy chủ!' });
+    const isWholeExamDownload = String(questionId) === WHOLE_EXAM_FILE_KEY;
+    let resolvedFile = fileEntry;
+    let matchedIdx = 0;
+    let totalFilesInGroup = 1;
+    if (fileEntry && typeof fileEntry === 'object' && Array.isArray(fileEntry.files) && fileEntry.files.length > 0) {
+      const reqFileId = req.query.fileId ? String(req.query.fileId) : '';
+      const foundIdx = reqFileId
+        ? fileEntry.files.findIndex((f) => String(f.fileId) === reqFileId)
+        : 0;
+      if (reqFileId && foundIdx < 0) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy tệp tương ứng trong danh sách bài nộp!' });
+      }
+      matchedIdx = foundIdx >= 0 ? foundIdx : 0;
+      resolvedFile = fileEntry.files[matchedIdx];
+      totalFilesInGroup = fileEntry.files.length;
     }
 
-    const fullPath = resolveSafeSubmissionPath(fileEntry.storageName);
+    if (!resolvedFile || typeof resolvedFile !== 'object' || !resolvedFile.storageName) {
+      return res.status(404).json({ success: false, message: 'Không có tệp đính kèm trên máy chủ!' });
+    }
+
+    const fullPath = resolveSafeSubmissionPath(resolvedFile.storageName);
     if (!fullPath || !fs.existsSync(fullPath)) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tệp vật lý trên máy chủ lưu trữ!' });
     }
 
     const currentSha256 = await computeFileSha256(fullPath);
-    const integrityVerified = fileEntry.sha256 ? currentSha256 === fileEntry.sha256 : true;
+    const integrityVerified = resolvedFile.sha256 ? currentSha256 === resolvedFile.sha256 : true;
 
     const isIdentityRevealed = ['APPROVED', 'PUBLISHED'].includes(examStudent.session.gradingStatus);
-    const isWholeExamDownload = String(questionId) === WHOLE_EXAM_FILE_KEY;
-    const ext = fileEntry.fileExt || path.extname(String(fileEntry.fileName || '')) || '';
-    const blindName = fileEntry.blindFileName || buildBlindFileName({
+    const ext = resolvedFile.fileExt || path.extname(String(resolvedFile.fileName || '')) || '';
+    const blindName = resolvedFile.blindFileName || buildBlindFileName({
       blindCode: examStudent.blindCode,
       questionStt: 1,
       ext,
       isWholeExam: isWholeExamDownload,
+      fileIndex: isWholeExamDownload && totalFilesInGroup > 1 ? matchedIdx + 1 : 0,
     });
     const downloadName = isOwner || isIdentityRevealed
-      ? (fileEntry.fileName || blindName)
+      ? (resolvedFile.fileName || blindName)
       : blindName;
 
     const safeAsciiName = downloadName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
@@ -1935,6 +2052,129 @@ exports.downloadSubmissionFile = async (req, res) => {
   } catch (error) {
     console.error('Lỗi downloadSubmissionFile:', error);
     return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * [DELETE] /api/exam/submission-files/:examStudentId/:questionId/:fileId
+ * Gỡ 1 tệp đã đính kèm (hỗ trợ gỡ từng tệp rời trong chế độ WHOLE_EXAM kiểu Google Classroom)
+ * và xóa tệp vật lý cũ trên đĩa ngay khi DB cập nhật xong.
+ */
+exports.deleteSubmissionFile = async (req, res) => {
+  try {
+    const { examStudentId, questionId, fileId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(String(examStudentId)) || !questionId || !fileId) {
+      return res.status(400).json({ success: false, message: 'Tham số xóa tệp không hợp lệ!' });
+    }
+
+    const examStudent = await ExamStudent.findById(examStudentId).populate('session');
+    if (!examStudent || !examStudent.session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy bài thi của thí sinh!' });
+    }
+
+    if (!verifyCandidateOwnership(req.user, examStudent, { allowStaff: false })) {
+      return res.status(403).json({ success: false, message: 'Bạn không có quyền gỡ tệp của thí sinh khác!' });
+    }
+
+    if (!['IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status)) {
+      return res.status(403).json({ success: false, message: 'Bài thi đã nộp hoặc đã bị khóa, không thể gỡ tệp!' });
+    }
+
+    const session = examStudent.session;
+    const startTime = session.startTime ? new Date(session.startTime) : new Date();
+    const candidateEnd = computeCandidateEndTime(session, examStudent, startTime);
+    if (Date.now() > candidateEnd.getTime() + 60_000) {
+      return res.status(403).json({ success: false, message: 'Đã hết thời gian làm bài!' });
+    }
+
+    const submission = await ExamSubmission.findOne({ examStudent: examStudent._id });
+    if (!submission) {
+      return res.json({ success: true, data: { files: [] } });
+    }
+
+    const key = String(questionId);
+    const prevAnswer = submission.answers?.get ? submission.answers.get(key) : submission.answers?.[key];
+    if (!prevAnswer || typeof prevAnswer !== 'object') {
+      return res.json({ success: true, data: { files: [] } });
+    }
+
+    let removedStoragePath = null;
+    if (key === WHOLE_EXAM_FILE_KEY) {
+      const existingFiles = normalizeWholeExamFiles(prevAnswer);
+      const target = existingFiles.find((f) => String(f.fileId) === String(fileId));
+      if (!target) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy tệp cần gỡ!' });
+      }
+      removedStoragePath = target.storageName || null;
+      const remaining = existingFiles
+        .filter((f) => String(f.fileId) !== String(fileId))
+        .map((f, idx, arr) => ({
+          ...f,
+          blindFileName: buildBlindFileName({
+            blindCode: examStudent.blindCode,
+            questionStt: 0,
+            ext: f.fileExt || path.extname(String(f.fileName || '')).toLowerCase(),
+            isWholeExam: true,
+            fileIndex: arr.length > 1 ? idx + 1 : 0,
+          }),
+        }));
+
+      if (remaining.length === 0) {
+        submission.answers.delete(WHOLE_EXAM_FILE_KEY);
+      } else {
+        const first = remaining[0];
+        submission.answers.set(WHOLE_EXAM_FILE_KEY, {
+          isWholeExam: true,
+          files: remaining,
+          storageName: first.storageName,
+          fileUrl: first.fileUrl,
+          fileName: first.fileName,
+          blindFileName: first.blindFileName,
+          fileExt: first.fileExt,
+          fileSize: first.fileSize,
+          mimeType: first.mimeType,
+          sha256: first.sha256,
+          filenameRuleMatched: remaining.every((f) => f.filenameRuleMatched !== false),
+          archiveSummary: first.archiveSummary || null,
+          uploadedAt: first.uploadedAt,
+          scannedAt: first.scannedAt || first.uploadedAt,
+        });
+      }
+      submission.markModified('answers');
+      await submission.save();
+
+      if (removedStoragePath) {
+        const abs = resolveSafeSubmissionPath(removedStoragePath);
+        if (abs) safeUnlinkFile(abs);
+      }
+
+      const publicFiles = remaining.map(({ storageName: _s, ...rest }) => rest);
+      return res.json({
+        success: true,
+        message: 'Đã gỡ tệp khỏi bài làm!',
+        data: { files: publicFiles },
+      });
+    }
+
+    // Câu hỏi đơn lẻ
+    removedStoragePath = prevAnswer.storageName || null;
+    if (prevAnswer.text) {
+      submission.answers.set(key, { text: prevAnswer.text });
+    } else {
+      submission.answers.delete(key);
+    }
+    submission.markModified('answers');
+    await submission.save();
+
+    if (removedStoragePath) {
+      const abs = resolveSafeSubmissionPath(removedStoragePath);
+      if (abs) safeUnlinkFile(abs);
+    }
+
+    return res.json({ success: true, message: 'Đã gỡ tệp đính kèm!', data: { files: [] } });
+  } catch (error) {
+    console.error('Lỗi deleteSubmissionFile:', error);
+    return res.status(500).json({ success: false, message: error.message || 'Lỗi khi gỡ tệp bài làm!' });
   }
 };
 

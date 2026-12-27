@@ -480,17 +480,55 @@ function validateFilenameRule({ originalName, studentCode = '', filenameRule = '
 }
 
 const WHOLE_EXAM_FILE_KEY = '__WHOLE_EXAM__';
+const MAX_WHOLE_EXAM_FILES = 5;
+
+/**
+ * Chuẩn hóa bản ghi tệp chung (__WHOLE_EXAM__) về danh sách tệp thống nhất
+ * (tương thích ngược cả bản ghi cũ 1 tệp lẫn bản ghi mới nhiều tệp rời kiểu Google Classroom).
+ */
+function normalizeWholeExamFiles(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+  if (Array.isArray(entry.files)) {
+    return entry.files.filter(
+      (f) => f && typeof f === 'object' && (f.storageName || f.fileUrl || f.fileName)
+    );
+  }
+  if (entry.storageName || entry.fileUrl || entry.fileName) {
+    return [
+      {
+        fileId: entry.fileId || 'f_legacy_1',
+        storageName: entry.storageName,
+        fileUrl: entry.fileUrl,
+        fileName: entry.fileName,
+        blindFileName: entry.blindFileName,
+        fileExt: entry.fileExt || path.extname(String(entry.fileName || '')).toLowerCase(),
+        fileSize: entry.fileSize,
+        mimeType: entry.mimeType,
+        sha256: entry.sha256,
+        filenameRuleMatched: entry.filenameRuleMatched,
+        filenameRuleHint: entry.filenameRuleHint,
+        archiveSummary: entry.archiveSummary || null,
+        uploadedAt: entry.uploadedAt || entry.scannedAt,
+        scannedAt: entry.scannedAt || entry.uploadedAt,
+      },
+    ];
+  }
+  return [];
+}
 
 /**
  * Tạo tên tệp ẩn danh theo Mã phách (RULE-SEC-02).
  * VD: blindCode = "PHACH_9A2F81", questionStt = 1, ext = ".zip" -> "PHACH_9A2F81_Cau1.zip"
- * Hoặc nếu isWholeExam = true -> "PHACH_9A2F81_BaiLamChung.zip"
+ * Hoặc nếu isWholeExam = true -> "PHACH_9A2F81_BaiLamChung.zip" (hoặc "_Tep1.sql" khi nộp nhiều tệp)
  */
-function buildBlindFileName({ blindCode = 'PHACH', questionStt = 1, ext = '', isWholeExam = false }) {
+function buildBlindFileName({ blindCode = 'PHACH', questionStt = 1, ext = '', isWholeExam = false, fileIndex = 0 }) {
   const cleanBlind = sanitizePathSegment(blindCode, 'PHACH');
   const prefix = cleanBlind.toUpperCase().startsWith('PHACH') ? cleanBlind : `PHACH_${cleanBlind}`;
   const cleanExt = String(ext || '').trim().toLowerCase();
   if (isWholeExam) {
+    if (Number(fileIndex) > 0) {
+      return `${prefix}_Tep${Number(fileIndex)}${cleanExt}`;
+    }
     return `${prefix}_BaiLamChung${cleanExt}`;
   }
   return `${prefix}_Cau${Number(questionStt) || 1}${cleanExt}`;
@@ -504,6 +542,51 @@ function maskSubmissionAnswerForRole(answerVal, { isIdentityRevealed = false, bl
   if (!answerVal || typeof answerVal !== 'object' || Array.isArray(answerVal)) {
     return answerVal;
   }
+
+  // Trường hợp nộp nhiều tệp chung (WHOLE_EXAM files[])
+  if (isWholeExam || Array.isArray(answerVal.files)) {
+    const rawFiles = normalizeWholeExamFiles(answerVal);
+    if (rawFiles.length === 0) return answerVal;
+    const maskedFiles = rawFiles.map((f, idx) => {
+      const fExt = f.fileExt || path.extname(String(f.fileName || '')) || '';
+      const fBlind =
+        f.blindFileName ||
+        buildBlindFileName({
+          blindCode,
+          questionStt: 0,
+          ext: fExt,
+          isWholeExam: true,
+          fileIndex: rawFiles.length > 1 ? idx + 1 : 0,
+        });
+      if (isOwnerStudent || isIdentityRevealed) {
+        return { ...f, blindFileName: fBlind, isFilenameMasked: false };
+      }
+      return {
+        ...f,
+        fileName: fBlind,
+        blindFileName: fBlind,
+        originalFileName: undefined,
+        isFilenameMasked: true,
+      };
+    });
+    const first = maskedFiles[0];
+    return {
+      ...answerVal,
+      isWholeExam: true,
+      files: maskedFiles,
+      fileUrl: first.fileUrl,
+      fileName: first.fileName,
+      blindFileName: first.blindFileName,
+      fileExt: first.fileExt,
+      fileSize: first.fileSize,
+      sha256: first.sha256,
+      archiveSummary: first.archiveSummary || null,
+      filenameRuleMatched: maskedFiles.every((f) => f.filenameRuleMatched !== false),
+      originalFileName: undefined,
+      isFilenameMasked: !(isOwnerStudent || isIdentityRevealed),
+    };
+  }
+
   const hasFile = Boolean(answerVal.storageName || answerVal.fileUrl || answerVal.fileName);
   if (!hasFile) return answerVal;
 
@@ -760,6 +843,8 @@ ${prohibitedProcessesXml}
 module.exports = {
   SUBMISSION_UPLOAD_DIR,
   WHOLE_EXAM_FILE_KEY,
+  MAX_WHOLE_EXAM_FILES,
+  normalizeWholeExamFiles,
   SYSTEM_MAX_FILE_MB,
   SYSTEM_MAX_FILE_BYTES,
   MIN_FREE_DISK_MB,

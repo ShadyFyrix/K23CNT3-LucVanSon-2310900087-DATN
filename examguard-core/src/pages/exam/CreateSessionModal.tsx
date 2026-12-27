@@ -1299,11 +1299,11 @@ export function CreateSessionModal({
                         }
                         className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs font-medium text-[var(--color-ink)]"
                       >
-                        <option value="WHOLE_EXAM">Nộp 1 tệp chung cho cả bài thi (khuyên dùng cho thi thực hành nhiều câu)</option>
+                        <option value="WHOLE_EXAM">Nộp tệp chung cho cả bài thi (tối đa 5 tệp kiểu Google Classroom)</option>
                         <option value="PER_QUESTION">Nộp tệp riêng cho từng câu hỏi</option>
                       </select>
                       <p className="text-[10.5px] text-[var(--color-muted)]">
-                        Chọn <b>Nộp 1 tệp chung</b> giúp thí sinh nén toàn bộ bài làm của các câu vào 1 tệp duy nhất, đồng thời Giảng viên vẫn chấm điểm từng câu độc lập.
+                        Chọn <b>Nộp tệp chung</b> giúp thí sinh đính kèm tối đa 5 tệp rời (hoặc 1 tệp .zip) tại thẻ Bài làm của bạn, Giảng viên vẫn chấm điểm từng câu độc lập.
                       </p>
                     </div>
 

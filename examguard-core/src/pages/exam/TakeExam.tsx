@@ -53,7 +53,9 @@ import {
   PanelLeftOpen,
   ListChecks,
   Strikethrough,
-  Type
+  Type,
+  Plus,
+  Paperclip
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { io, Socket } from 'socket.io-client';
@@ -81,6 +83,7 @@ export type { StudentSessionItem } from './types';
 
 const officialLogo = '/logo.png';
 const WHOLE_EXAM_FILE_KEY = '__WHOLE_EXAM__';
+const MAX_WHOLE_EXAM_FILES = 5;
 
 const VIRTUAL_CAMERA_KEYWORDS = [
   'obs virtual',
@@ -1774,38 +1777,73 @@ export default function TakeExam() {
 
       if (res.data?.success && res.data?.data) {
         const d = res.data.data;
-        const prevVal = answers[qId];
-        const prevText = typeof prevVal === 'object' ? (prevVal?.text || '') : (typeof prevVal === 'string' ? prevVal : '');
-        const newVal = {
-          text: prevText,
-          fileUrl: d.fileUrl,
-          fileName: d.fileName,
-          blindFileName: d.blindFileName,
-          fileExt: d.fileExt,
-          fileSize: d.fileSize,
-          sha256: d.sha256,
-          filenameRuleMatched: d.filenameRuleMatched,
-          archiveSummary: d.archiveSummary,
-          uploadedAt: d.uploadedAt,
-          scannedAt: d.uploadedAt,
-          verified: true,
-        };
-        setAnswers(prev => (
-          qId === WHOLE_EXAM_FILE_KEY
-            ? { ...prev, [WHOLE_EXAM_FILE_KEY]: newVal }
-            : { ...prev, [qId]: newVal, [currentIdx]: newVal }
-        ));
-        setAiLogs(prev => [
-          {
-            time: new Date().toLocaleTimeString('vi-VN'),
-            text: qId === WHOLE_EXAM_FILE_KEY
-              ? `Đã nộp tệp bài làm chung cả bài: ${d.fileName} (SHA-256: ${String(d.sha256 || '').slice(0, 12)}…)`
-              : `Đã nộp tệp câu ${currentIdx + 1}: ${d.fileName} (SHA-256: ${String(d.sha256 || '').slice(0, 12)}…)`,
-            type: 'success',
-          },
-          ...prev,
-        ]);
-        toast.success(`Đã tải lên & niêm phong SHA-256 tệp "${d.fileName}"!`);
+        if (qId === WHOLE_EXAM_FILE_KEY) {
+          const updatedFiles = Array.isArray(d.files) ? d.files : [{
+            fileId: d.fileId || 'f_1',
+            fileUrl: d.fileUrl,
+            fileName: d.fileName,
+            blindFileName: d.blindFileName,
+            fileExt: d.fileExt,
+            fileSize: d.fileSize,
+            sha256: d.sha256,
+            filenameRuleMatched: d.filenameRuleMatched,
+            archiveSummary: d.archiveSummary,
+            uploadedAt: d.uploadedAt,
+          }];
+          const first = updatedFiles[0] || d;
+          setAnswers(prev => ({
+            ...prev,
+            [WHOLE_EXAM_FILE_KEY]: {
+              isWholeExam: true,
+              files: updatedFiles,
+              fileUrl: first.fileUrl,
+              fileName: first.fileName,
+              blindFileName: first.blindFileName,
+              fileExt: first.fileExt,
+              fileSize: first.fileSize,
+              sha256: first.sha256,
+              uploadedAt: d.uploadedAt,
+              scannedAt: d.uploadedAt,
+              verified: true,
+            },
+          }));
+          setAiLogs(prev => [
+            {
+              time: new Date().toLocaleTimeString('vi-VN'),
+              text: `Đã đính kèm tệp: ${d.fileName} (${updatedFiles.length}/${MAX_WHOLE_EXAM_FILES} tệp)`,
+              type: 'success',
+            },
+            ...prev,
+          ]);
+          toast.success(`Đã đính kèm "${d.fileName}"`);
+        } else {
+          const prevVal = answers[qId];
+          const prevText = typeof prevVal === 'object' ? (prevVal?.text || '') : (typeof prevVal === 'string' ? prevVal : '');
+          const newVal = {
+            text: prevText,
+            fileUrl: d.fileUrl,
+            fileName: d.fileName,
+            blindFileName: d.blindFileName,
+            fileExt: d.fileExt,
+            fileSize: d.fileSize,
+            sha256: d.sha256,
+            filenameRuleMatched: d.filenameRuleMatched,
+            archiveSummary: d.archiveSummary,
+            uploadedAt: d.uploadedAt,
+            scannedAt: d.uploadedAt,
+            verified: true,
+          };
+          setAnswers(prev => ({ ...prev, [qId]: newVal, [currentIdx]: newVal }));
+          setAiLogs(prev => [
+            {
+              time: new Date().toLocaleTimeString('vi-VN'),
+              text: `Đã nộp tệp câu ${currentIdx + 1}: ${d.fileName}`,
+              type: 'success',
+            },
+            ...prev,
+          ]);
+          toast.success(`Đã tải lên "${d.fileName}"`);
+        }
         if (Array.isArray(d.warnings) && d.warnings.length > 0) {
           d.warnings.forEach((w: string) => toast(w, { icon: '⚠️', duration: 6000 }));
         }
@@ -1814,6 +1852,56 @@ export default function TakeExam() {
       toast.error(err?.response?.data?.message || 'Tải tệp bài làm thất bại!', { duration: 6000 });
     } finally {
       setUploadingSubmissionQId(null);
+    }
+  };
+
+  const handleWholeExamMultiUpload = async (fileList: FileList | File[]) => {
+    const filesArr = Array.from(fileList || []);
+    if (filesArr.length === 0) return;
+    for (const f of filesArr) {
+      await handleBinarySubmissionUpload(WHOLE_EXAM_FILE_KEY, f);
+    }
+  };
+
+  const [deletingWholeFileId, setDeletingWholeFileId] = useState<string | null>(null);
+
+  const handleDeleteWholeExamFile = async (fileId: string) => {
+    if (!examData?.examStudent?.id) return;
+    setDeletingWholeFileId(fileId);
+    try {
+      const res = await apiClient.delete(
+        `/api/exam/submission-files/${examData.examStudent.id}/${WHOLE_EXAM_FILE_KEY}/${encodeURIComponent(fileId)}`
+      );
+      const remaining = Array.isArray(res.data?.data?.files) ? res.data.data.files : [];
+      setAnswers(prev => {
+        if (remaining.length === 0) {
+          const next = { ...prev };
+          delete next[WHOLE_EXAM_FILE_KEY];
+          return next;
+        }
+        const first = remaining[0];
+        return {
+          ...prev,
+          [WHOLE_EXAM_FILE_KEY]: {
+            isWholeExam: true,
+            files: remaining,
+            fileUrl: first.fileUrl,
+            fileName: first.fileName,
+            blindFileName: first.blindFileName,
+            fileExt: first.fileExt,
+            fileSize: first.fileSize,
+            sha256: first.sha256,
+            uploadedAt: first.uploadedAt,
+            scannedAt: first.uploadedAt,
+            verified: true,
+          },
+        };
+      });
+      toast('Đã gỡ tệp.');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Không thể gỡ tệp!');
+    } finally {
+      setDeletingWholeFileId(null);
     }
   };
 
@@ -1990,7 +2078,52 @@ export default function TakeExam() {
     effectiveUploadScope === 'WHOLE_EXAM' &&
     (hasFileUploadQuestion || Boolean(examData?.proctorConfig?.externalAppMode));
   const wholeExamVal = answers[WHOLE_EXAM_FILE_KEY];
-  const hasWholeExamFile = Boolean(wholeExamVal && typeof wholeExamVal === 'object' && wholeExamVal.fileUrl);
+  const wholeExamFiles = useMemo(() => {
+    if (!wholeExamVal || typeof wholeExamVal !== 'object') return [] as Array<{
+      fileId: string;
+      fileUrl: string;
+      fileName: string;
+      blindFileName?: string;
+      fileExt?: string;
+      fileSize?: number;
+      sha256?: string;
+      uploadedAt?: string;
+    }>;
+    if (Array.isArray(wholeExamVal.files)) {
+      return wholeExamVal.files
+        .filter((f: any) => f && f.fileUrl)
+        .map((f: any, idx: number) => ({
+          fileId: f.fileId || `f_${idx + 1}`,
+          fileUrl: f.fileUrl,
+          fileName: f.fileName || `tep-${idx + 1}`,
+          blindFileName: f.blindFileName,
+          fileExt: f.fileExt,
+          fileSize: f.fileSize,
+          sha256: f.sha256,
+          uploadedAt: f.uploadedAt || f.scannedAt,
+        }));
+    }
+    if (wholeExamVal.fileUrl) {
+      return [{
+        fileId: wholeExamVal.fileId || 'f_legacy_1',
+        fileUrl: wholeExamVal.fileUrl,
+        fileName: wholeExamVal.fileName || 'bai-lam',
+        blindFileName: wholeExamVal.blindFileName,
+        fileExt: wholeExamVal.fileExt,
+        fileSize: wholeExamVal.fileSize,
+        sha256: wholeExamVal.sha256,
+        uploadedAt: wholeExamVal.uploadedAt || wholeExamVal.scannedAt,
+      }];
+    }
+    return [];
+  }, [wholeExamVal]);
+  const hasWholeExamFile = wholeExamFiles.length > 0;
+  const isClassroomLayout = useMemo(() => {
+    if (!showWholeExamUploader || !examData?.questions?.length) return false;
+    return examData.questions.every(
+      (q) => q.type === 'ESSAY' && q.submissionMethod === 'FILE_UPLOAD'
+    );
+  }, [showWholeExamUploader, examData]);
 
   const isQuestionDone = (q: Question, idx: number) => {
     const val = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
@@ -2879,6 +3012,7 @@ export default function TakeExam() {
 
           {/* CENTER: Workspace Mode Switcher & Authoritative Digital Timer */}
           <div className="flex items-center space-x-2.5 shrink-0">
+            {(!isClassroomLayout || Boolean(examData.examPaper?.fileUrl)) && (
             <div className="hidden lg:inline-flex items-center p-0.5 rounded-lg bg-[var(--color-paper-3)] border border-[var(--color-rule)]">
               <button
                 type="button"
@@ -2904,9 +3038,10 @@ export default function TakeExam() {
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Từng câu</span>
+                <span>{isClassroomLayout ? 'Đề bài' : 'Từng câu'}</span>
               </button>
             </div>
+            )}
 
             <div
               aria-label={`Thời gian còn lại ${formatTime(timeLeft)}`}
@@ -3672,6 +3807,307 @@ export default function TakeExam() {
               </div>
             </div>
           </div>
+        ) : isClassroomLayout ? (
+          /* ============================================================================ */
+          /* CHẾ ĐỘ GOOGLE CLASSROOM (2 CỘT: TRÁI ĐỀ BÀI TRỌN BỘ — PHẢI "BÀI LÀM CỦA BẠN") */
+          /* ============================================================================ */
+          (() => {
+            const subPolicy = examData?.proctorConfig?.submissionPolicy || {};
+            const maxFileMB = Number(subPolicy.maxFileSizeMB || 50);
+            const acceptExtStr =
+              Array.isArray(subPolicy.allowedExtensions) && subPolicy.allowedExtensions.length > 0
+                ? subPolicy.allowedExtensions.join(',')
+                : '.zip,.rar,.7z,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.sql,.vpp,.py,.cpp,.c,.h,.java,.cs,.txt,.csv,.json,.png,.jpg,.jpeg,.webp';
+            const allowedApps = examData?.proctorConfig?.allowedExternalApps || [];
+            const prohibitedApps = examData?.proctorConfig?.prohibitedExternalApps || [];
+            const allowedDomains = examData?.proctorConfig?.allowedWebDomains || [];
+            const hasPolicyDetails =
+              Boolean(examData?.proctorConfig?.externalAppMode) &&
+              (allowedApps.length > 0 || prohibitedApps.length > 0 || allowedDomains.length > 0);
+            const isUploadingWhole = uploadingSubmissionQId === WHOLE_EXAM_FILE_KEY;
+            const totalExamScore = examData.questions.reduce((acc, q) => acc + (Number(q.score) || 0), 0);
+            const canAddMore = wholeExamFiles.length < MAX_WHOLE_EXAM_FILES;
+
+            const formatExtBadge = (name: string, ext?: string) => {
+              const raw = (ext || (name.includes('.') ? `.${name.split('.').pop()}` : '') || '').replace('.', '').toUpperCase();
+              return raw.slice(0, 4) || 'FILE';
+            };
+
+            return (
+              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-[var(--color-paper)]">
+                <div className="max-w-[1140px] mx-auto w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+                  <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 lg:gap-8 items-start">
+                    {/* CỘT TRÁI: TOÀN BỘ ĐỀ BÀI TRÊN 1 TRANG SẠCH */}
+                    <div className="min-w-0 space-y-6">
+                      {/* Header đề bài kiểu Google Classroom */}
+                      <div className="pb-5 border-b border-[var(--color-rule)] space-y-2.5">
+                        <div className="flex items-start gap-3.5">
+                          <div className="w-11 h-11 rounded-2xl bg-blue-600/12 border border-blue-600/25 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0 mt-0.5">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <h1 className="text-xl sm:text-2xl font-bold text-[var(--color-ink)] leading-snug">
+                              {examData.examPaper?.title || examData.session.title}
+                            </h1>
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--color-muted)] mt-1.5">
+                              <span className="font-semibold text-[var(--color-ink-2)]">
+                                {examData.session.subjectName || examData.session.code}
+                              </span>
+                              <span>·</span>
+                              <span className="font-mono font-semibold text-[var(--color-ink)]">
+                                {totalExamScore} điểm
+                              </span>
+                              <span>·</span>
+                              <span>{totalCount} câu hỏi</span>
+                              <span>·</span>
+                              <span className="font-mono">
+                                {examData.student.name} ({examData.student.studentCode})
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Danh sách toàn bộ câu hỏi trên 1 trang đọc liền mạch */}
+                      <div className="space-y-4">
+                        {examData.questions.map((q, idx) => (
+                          <section
+                            key={q._id || idx}
+                            className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-5 sm:p-6 space-y-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold uppercase tracking-wide text-blue-700 dark:text-blue-400">
+                                Câu {idx + 1}
+                              </span>
+                              <span className="text-xs font-mono font-semibold text-[var(--color-muted)]">
+                                {q.score} điểm
+                              </span>
+                            </div>
+
+                            <div
+                              className={`${
+                                examFontSize === 'sm'
+                                  ? 'text-sm'
+                                  : examFontSize === 'lg'
+                                  ? 'text-lg'
+                                  : 'text-[15px]'
+                              } text-[var(--color-ink)] leading-relaxed whitespace-pre-line`}
+                            >
+                              {q.content}
+                            </div>
+
+                            {q.image && (
+                              <div className="pt-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setZoomedImageUrl(q.image!)}
+                                  className="rounded-xl overflow-hidden border border-[var(--color-rule)] bg-[var(--color-paper)] p-2 cursor-zoom-in max-w-lg"
+                                >
+                                  <img
+                                    src={q.image}
+                                    alt={`Minh họa câu ${idx + 1}`}
+                                    className="max-h-72 w-full object-contain"
+                                  />
+                                </button>
+                                {q.imageCaption && (
+                                  <p className="text-xs text-[var(--color-muted)] italic mt-1.5">{q.imageCaption}</p>
+                                )}
+                              </div>
+                            )}
+                          </section>
+                        ))}
+                      </div>
+
+                      {/* Tệp đề thi đính kèm (nếu đề có file PDF/Word gốc) */}
+                      {examData.examPaper?.fileUrl && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setShowPdfPreviewModal(true)}
+                            className="inline-flex items-center gap-3 px-4 py-3 rounded-xl bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] border border-[var(--color-rule)] transition cursor-pointer text-left"
+                          >
+                            <div className="w-9 h-9 rounded-lg bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                              <Paperclip className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[var(--color-ink)] truncate max-w-xs">
+                                {examData.examPaper.fileName || 'Tệp đề thi đính kèm'}
+                              </div>
+                              <div className="text-[11px] text-[var(--color-muted)]">Nhấn để mở xem tệp đề gốc</div>
+                            </div>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* CỘT PHẢI: THẺ CỐ ĐỊNH "BÀI LÀM CỦA BẠN" (CHUẨN GOOGLE CLASSROOM) */}
+                    <aside className="lg:sticky lg:top-6 space-y-3">
+                      <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-5 shadow-sm space-y-4">
+                        {/* Header thẻ Bài làm của bạn */}
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="text-base font-bold text-[var(--color-ink)]">Bài làm của bạn</h2>
+                          <span
+                            className={`text-xs font-semibold ${
+                              hasWholeExamFile
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-[var(--color-muted)]'
+                            }`}
+                          >
+                            {hasWholeExamFile ? `Đã gắn ${wholeExamFiles.length}/${MAX_WHOLE_EXAM_FILES} tệp` : 'Chưa nộp'}
+                          </span>
+                        </div>
+
+                        {/* Danh sách tệp đính kèm kiểu Google Classroom */}
+                        {wholeExamFiles.length > 0 && (
+                          <div className="space-y-2">
+                            {wholeExamFiles.map((f) => {
+                              const isDeleting = deletingWholeFileId === f.fileId;
+                              return (
+                                <div
+                                  key={f.fileId}
+                                  className="group flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] hover:border-[var(--color-rule-strong)] transition"
+                                >
+                                  <span className="w-9 h-9 rounded-lg bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 font-mono text-[10px] font-extrabold flex items-center justify-center shrink-0">
+                                    {formatExtBadge(f.fileName, f.fileExt)}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div
+                                      className="text-xs font-semibold text-[var(--color-ink)] truncate"
+                                      title={f.sha256 ? `${f.fileName}\nSHA-256: ${f.sha256}` : f.fileName}
+                                    >
+                                      {f.fileName}
+                                    </div>
+                                    <div className="text-[11px] font-mono text-[var(--color-muted)]">
+                                      {f.fileSize
+                                        ? f.fileSize >= 1024 * 1024
+                                          ? `${(f.fileSize / (1024 * 1024)).toFixed(2)} MB`
+                                          : `${Math.max(1, Math.round(f.fileSize / 1024))} KB`
+                                        : 'Đã tải lên'}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    {String(f.fileUrl).startsWith('/api/') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDownloadOwnSubmissionFile(f.fileUrl, f.fileName)}
+                                        className="p-1.5 rounded-lg text-[var(--color-muted)] hover:text-blue-600 hover:bg-blue-500/10 transition cursor-pointer"
+                                        title="Tải về kiểm tra"
+                                        aria-label={`Tải về ${f.fileName}`}
+                                      >
+                                        <Download className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={isDeleting}
+                                      onClick={() => handleDeleteWholeExamFile(f.fileId)}
+                                      className="p-1.5 rounded-lg text-[var(--color-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer disabled:opacity-40"
+                                      title="Gỡ tệp này"
+                                      aria-label={`Gỡ ${f.fileName}`}
+                                    >
+                                      {isDeleting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <X className="w-3.5 h-3.5" />}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* 2 nút chính kiểu Google Classroom: "+ Thêm tệp" và "Nộp bài" */}
+                        <div className="space-y-2.5 pt-0.5">
+                          <label
+                            htmlFor="whole-exam-file-upload"
+                            className={`w-full py-2.5 px-4 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition ${
+                              canAddMore && !isUploadingWhole
+                                ? 'border-[var(--color-rule)] bg-[var(--color-paper)] hover:bg-[var(--color-paper-3)] hover:border-blue-500/50 text-blue-700 dark:text-blue-400 cursor-pointer'
+                                : 'border-[var(--color-rule)] bg-[var(--color-paper-3)] text-[var(--color-muted)] cursor-not-allowed opacity-70'
+                            }`}
+                          >
+                            {isUploadingWhole ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Plus className="w-4 h-4" />
+                            )}
+                            <span>
+                              {isUploadingWhole
+                                ? 'Đang tải tệp...'
+                                : canAddMore
+                                ? 'Thêm tệp'
+                                : `Đã đủ tối đa ${MAX_WHOLE_EXAM_FILES} tệp`}
+                            </span>
+                            <input
+                              id="whole-exam-file-upload"
+                              type="file"
+                              multiple
+                              accept={acceptExtStr}
+                              disabled={!canAddMore || isUploadingWhole}
+                              className="hidden"
+                              onChange={(e) => {
+                                if (e.target.files?.length) {
+                                  handleWholeExamMultiUpload(e.target.files);
+                                }
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => setShowSubmitModal(true)}
+                            disabled={isSubmitting}
+                            className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition disabled:opacity-50 cursor-pointer"
+                          >
+                            {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                            <span>Nộp bài</span>
+                          </button>
+                        </div>
+
+                        {/* Thông số gọn 1 dòng */}
+                        <div className="pt-2 border-t border-[var(--color-rule)] text-[11px] text-[var(--color-muted)] space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span>Tối đa {MAX_WHOLE_EXAM_FILES} tệp · {maxFileMB} MB/tệp</span>
+                            <span className="font-mono">{autoSaveTime}</span>
+                          </div>
+                          {subPolicy.filenameRule && subPolicy.filenameRule !== 'NONE' && (
+                            <div className="text-amber-700 dark:text-amber-300 font-medium">
+                              Tên tệp:{' '}
+                              {subPolicy.filenameRule === 'STARTS_WITH_MSSV'
+                                ? `${examData?.student?.studentCode || 'MSSV'}_...`
+                                : subPolicy.filenameRule === 'MSSV_UNDERSCORE'
+                                ? `${examData?.student?.studentCode || 'MSSV'}_HoTen`
+                                : subPolicy.customFilenameRegex || 'Theo mẫu'}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Quy chế phần mềm (thu gọn mặc định, chỉ mở khi cần) */}
+                      {hasPolicyDetails && (
+                        <details className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl px-4 py-3 text-xs">
+                          <summary className="font-semibold text-[var(--color-ink-2)] cursor-pointer select-none">
+                            Quy chế phần mềm &amp; web
+                          </summary>
+                          <div className="mt-2.5 pt-2.5 border-t border-[var(--color-rule)] space-y-1.5 text-[11px] text-[var(--color-ink)]">
+                            {allowedApps.length > 0 && (
+                              <div><span className="font-semibold text-emerald-700 dark:text-emerald-400">Được phép:</span> {allowedApps.join(', ')}</div>
+                            )}
+                            {prohibitedApps.length > 0 && (
+                              <div><span className="font-semibold text-rose-700 dark:text-rose-400">Bị cấm:</span> {prohibitedApps.join(', ')}</div>
+                            )}
+                            <div>
+                              <span className="font-semibold">Web tra cứu:</span>{' '}
+                              {allowedDomains.length > 0 ? allowedDomains.join(', ') : 'Không cho phép'}
+                            </div>
+                          </div>
+                        </details>
+                      )}
+                    </aside>
+                  </div>
+                </div>
+              </div>
+            );
+          })()
         ) : (
           /* ======================================================== */
           /* CHẾ ĐỘ 2: FOCUS WORKSPACE — CỘT TRÁI ĐIỀU HƯỚNG + VÙNG LÀM BÀI CĂN GIỮA */
@@ -4897,14 +5333,25 @@ export default function TakeExam() {
               <span className="font-bold text-amber-700 dark:text-amber-300 tabular-nums">{Object.values(flagged).filter(Boolean).length} câu</span>
             </div>
             {showWholeExamUploader && (
-              <div className="flex justify-between items-center border-t border-[var(--color-rule)] pt-2 gap-2">
-                <span className="text-[var(--color-ink-2)] shrink-0">Tệp bài làm chung cả bài:</span>
-                {hasWholeExamFile ? (
-                  <span className="font-bold text-emerald-700 dark:text-emerald-400 truncate max-w-[200px]" title={wholeExamVal.fileName}>
-                    ✓ {wholeExamVal.fileName}
-                  </span>
-                ) : (
-                  <span className="font-bold text-rose-600 dark:text-rose-400">Chưa tải tệp lên!</span>
+              <div className="border-t border-[var(--color-rule)] pt-2 space-y-1">
+                <div className="flex justify-between items-center gap-2">
+                  <span className="text-[var(--color-ink-2)] shrink-0">Tệp đính kèm:</span>
+                  {hasWholeExamFile ? (
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                      ✓ {wholeExamFiles.length} tệp
+                    </span>
+                  ) : (
+                    <span className="font-bold text-rose-600 dark:text-rose-400">Chưa đính kèm tệp!</span>
+                  )}
+                </div>
+                {wholeExamFiles.length > 0 && (
+                  <div className="space-y-0.5 pl-1">
+                    {wholeExamFiles.map((f) => (
+                      <div key={f.fileId} className="text-[11px] font-mono text-[var(--color-ink)] truncate">
+                        • {f.fileName}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             )}

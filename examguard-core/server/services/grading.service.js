@@ -10,7 +10,7 @@ const Teacher = require('../models/teacher.model');
 const User = require('../models/user.model');
 const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
 const { mysqlPool } = require('../configs/mysql');
-const { WHOLE_EXAM_FILE_KEY, maskSubmissionAnswerForRole } = require('../utils/submissionFile.helper');
+const { WHOLE_EXAM_FILE_KEY, normalizeWholeExamFiles, maskSubmissionAnswerForRole } = require('../utils/submissionFile.helper');
 
 /**
  * =========================================================================
@@ -100,9 +100,7 @@ class GradingService {
         : sub.answers?.[WHOLE_EXAM_FILE_KEY];
       const hasWholeExamFile = Boolean(
         sessionUploadScope === 'WHOLE_EXAM' &&
-        wholeEntry &&
-        typeof wholeEntry === 'object' &&
-        (wholeEntry.fileUrl || wholeEntry.storageName)
+        normalizeWholeExamFiles(wholeEntry).length > 0
       );
 
       for (let i = 0; i < examPaper.questions.length; i++) {
@@ -317,7 +315,7 @@ class GradingService {
         : (sub?.answers || {});
       const rawWhole = ansObj[WHOLE_EXAM_FILE_KEY];
       const wholeExamFile =
-        rawWhole && typeof rawWhole === 'object' && (rawWhole.fileUrl || rawWhole.storageName)
+        normalizeWholeExamFiles(rawWhole).length > 0
           ? maskSubmissionAnswerForRole(rawWhole, {
               isIdentityRevealed,
               blindCode: st.blindCode,
