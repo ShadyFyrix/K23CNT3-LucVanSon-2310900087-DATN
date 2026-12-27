@@ -168,6 +168,7 @@ export default function ExamResult() {
     const qView = searchParams.get('view');
     if (qView === 'student') return 'student';
     if (qView === 'lecturer') return 'lecturer';
+    if (sessionStudentId && sessionStudentId !== 'latest') return 'student';
     return 'lecturer';
   });
 

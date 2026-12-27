@@ -1350,7 +1350,7 @@ exports.getStudentExamResult = async (req, res) => {
           questionStt: qStt,
           isOwnerStudent,
         });
-        let isCorrect = false;
+        let isCorrect = (q.type === 'ESSAY' || q.type === 'CODING_PROBLEM') ? null : false;
         let scoreEarned = 0;
         if (q.type === 'MULTIPLE_CHOICE') {
           if (Array.isArray(q.correctAnswer)) {
