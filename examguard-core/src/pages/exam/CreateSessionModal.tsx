@@ -155,6 +155,27 @@ export function CreateSessionModal({
     enableAntiCheatBrowser: true,
     allowInternalCopyPaste: true,
     enableWindowBlurCheck: true,
+    kioskFullscreenLock: true,
+    tabLeaveLimit: 3,
+    externalAppMode: false,
+    requireSebLockdown: false,
+    sebConfigKeys: [] as string[],
+    sebBrowserExamKeys: [] as string[],
+    requireScreenShare: false,
+    screenSnapshotIntervalSec: 20,
+    requireProcessAgent: false,
+    allowedExternalApps: [] as string[],
+    prohibitedExternalApps: [] as string[],
+    allowedWebDomains: [] as string[],
+    submissionPolicy: {
+      uploadScope: 'PER_QUESTION' as 'PER_QUESTION' | 'WHOLE_EXAM',
+      maxFileSizeMB: 50,
+      allowedExtensions: [] as string[],
+      filenameRule: 'NONE' as 'NONE' | 'STARTS_WITH_MSSV' | 'MSSV_UNDERSCORE' | 'CUSTOM_REGEX',
+      customFilenameRegex: '',
+      strictFilenameRule: false,
+      rejectBuildJunkInZip: false,
+    },
     enableEarlyEntryLimit: true,
     earlyCheckInMinutes: 30,
     enableLateLock15m: true,
@@ -163,6 +184,12 @@ export function CreateSessionModal({
     proctorLiveFeedFps: 2,
     cctvAiTargetFps: 3,
   });
+  const [allowedAppsInput, setAllowedAppsInput] = useState('');
+  const [prohibitedAppsInput, setProhibitedAppsInput] = useState('');
+  const [allowedDomainsInput, setAllowedDomainsInput] = useState('');
+  const [allowedExtInput, setAllowedExtInput] = useState('');
+  const [sebConfigKeysInput, setSebConfigKeysInput] = useState('');
+  const [sebBekInput, setSebBekInput] = useState('');
 
   // Kiểm tra xung đột lịch thi real-time
   const [conflicts, setConflicts] = useState<any[]>([]);
@@ -189,6 +216,27 @@ export function CreateSessionModal({
       webcamCaptureFps: 15,
       proctorLiveFeedFps: 2,
       cctvAiTargetFps: 3,
+      kioskFullscreenLock: newType !== 'ONLINE_QUIZ',
+      tabLeaveLimit: newType === 'ONLINE_QUIZ' ? 0 : 3,
+      externalAppMode: false,
+      requireSebLockdown: false,
+      sebConfigKeys: [] as string[],
+      sebBrowserExamKeys: [] as string[],
+      requireScreenShare: false,
+      screenSnapshotIntervalSec: 20,
+      requireProcessAgent: false,
+      allowedExternalApps: [] as string[],
+      prohibitedExternalApps: [] as string[],
+      allowedWebDomains: [] as string[],
+      submissionPolicy: {
+        uploadScope: 'PER_QUESTION' as 'PER_QUESTION' | 'WHOLE_EXAM',
+        maxFileSizeMB: 50,
+        allowedExtensions: [] as string[],
+        filenameRule: 'NONE' as 'NONE' | 'STARTS_WITH_MSSV' | 'MSSV_UNDERSCORE' | 'CUSTOM_REGEX',
+        customFilenameRegex: '',
+        strictFilenameRule: false,
+        rejectBuildJunkInZip: false,
+      },
     };
     if (newType === 'ONLINE_EXAM') {
       return {
@@ -250,6 +298,76 @@ export function CreateSessionModal({
     };
   };
 
+  const DEFAULT_PROHIBITED_APPS = ['Zalo', 'Discord', 'Telegram', 'Messenger', 'ChatGPT', 'AnyDesk', 'UltraViewer', 'TeamViewer', 'OBS'];
+
+  const handleApplyExternalAppPreset = () => {
+    const defaultApps = allowedAppsInput.trim()
+      ? allowedAppsInput.split(',').map((s) => s.trim()).filter(Boolean)
+      : ['VS Code', 'Visual Paradigm', 'Microsoft Word', 'MySQL Workbench'];
+    const defaultProhibited = prohibitedAppsInput.trim()
+      ? prohibitedAppsInput.split(',').map((s) => s.trim()).filter(Boolean)
+      : DEFAULT_PROHIBITED_APPS;
+    setAllowedAppsInput(defaultApps.join(', '));
+    setProhibitedAppsInput(defaultProhibited.join(', '));
+    setShowProctorConfig(true);
+    setProctorConfig((prev) => ({
+      ...prev,
+      externalAppMode: true,
+      kioskFullscreenLock: false,
+      enableAntiCheatBrowser: false,
+      enableWindowBlurCheck: false,
+      tabLeaveLimit: 0,
+      allowInternalCopyPaste: true,
+      enableFaceCheckIn: true,
+      enableContinuousFaceVerify: true,
+      enableHeadPoseTracking: true,
+      enableMultipleFacesFilter: true,
+      allowedExternalApps: defaultApps,
+      prohibitedExternalApps: defaultProhibited,
+      submissionPolicy: {
+        ...prev.submissionPolicy,
+        uploadScope: 'WHOLE_EXAM',
+      },
+    }));
+    toast.success('Đã áp dụng Preset Thi Thực hành (App ngoài): Mặc định nộp 1 tệp chung cả bài & có sẵn danh sách App được phép/cấm.');
+  };
+
+  const handleDownloadSebConfig = async () => {
+    if (!editSession?._id) return;
+    try {
+      const res = await apiClient.get(`/api/exam/sessions/${editSession._id}/seb-config`, {
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ExamGuard_${editSession.code || 'SESSION'}.seb`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+      toast.success('Đã tải tệp cấu hình Safe Exam Browser (.seb)');
+    } catch {
+      toast.error('Không thể xuất tệp cấu hình .seb');
+    }
+  };
+
+  const handleDownloadLockdownKit = async () => {
+    if (!editSession?._id) return;
+    try {
+      const res = await apiClient.get(`/api/exam/sessions/${editSession._id}/lockdown-kit`, {
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ExamGuard_Lockdown_${editSession.code || 'SESSION'}.zip`;
+      a.click();
+      window.URL.revokeObjectURL(url);
+      toast.success('Đã tải bộ khóa phòng máy (AppLocker + PAC). Hãy đọc README.txt và chạy AuditOnly trước.');
+    } catch {
+      toast.error('Không thể xuất bộ khóa phòng máy');
+    }
+  };
+
   const handleSelectExamType = (newType: 'LAB_PC' | 'BYOD_LAPTOP' | 'ONLINE_EXAM' | 'ONLINE_QUIZ') => {
     setExamType(newType);
     if (!isEditMode && (newType === 'ONLINE_EXAM' || newType === 'ONLINE_QUIZ')) {
@@ -289,9 +407,31 @@ export function CreateSessionModal({
       setInspector(inspId);
       setDurationMinutes(Number(source.durationMinutes) || 60);
       if (source.proctorConfig) {
-        setProctorConfig((prev) => ({ ...prev, ...source.proctorConfig }));
+        const sc = source.proctorConfig as any;
+        setProctorConfig((prev) => ({
+          ...prev,
+          ...sc,
+          submissionPolicy: {
+            ...prev.submissionPolicy,
+            ...(sc.submissionPolicy || {}),
+          },
+        }));
+        setAllowedAppsInput(Array.isArray(sc.allowedExternalApps) ? sc.allowedExternalApps.join(', ') : '');
+        setProhibitedAppsInput(Array.isArray(sc.prohibitedExternalApps) ? sc.prohibitedExternalApps.join(', ') : '');
+        setAllowedDomainsInput(Array.isArray(sc.allowedWebDomains) ? sc.allowedWebDomains.join(', ') : '');
+        setSebConfigKeysInput(Array.isArray(sc.sebConfigKeys) ? sc.sebConfigKeys.join('\n') : '');
+        setSebBekInput(Array.isArray(sc.sebBrowserExamKeys) ? sc.sebBrowserExamKeys.join('\n') : '');
+        setAllowedExtInput(
+          Array.isArray(sc.submissionPolicy?.allowedExtensions) ? sc.submissionPolicy.allowedExtensions.join(', ') : ''
+        );
       } else {
         setProctorConfig(applyDefaultProctorConfig(sType));
+        setAllowedAppsInput('');
+        setProhibitedAppsInput('');
+        setAllowedDomainsInput('');
+        setAllowedExtInput('');
+        setSebConfigKeysInput('');
+        setSebBekInput('');
       }
 
       if (editSession) {
@@ -363,6 +503,7 @@ export function CreateSessionModal({
           earlyCheckInMinutes: pub.earlyCheckInMinutes ?? prev.earlyCheckInMinutes,
           enableLateLock15m: pub.enableLateLock15m ?? prev.enableLateLock15m,
           lateLockMinutes: pub.lateLockMinutes ?? prev.lateLockMinutes,
+          screenSnapshotIntervalSec: pub.screenSnapshotIntervalSec ?? prev.screenSnapshotIntervalSec,
           webcamCaptureFps: pub.webcamCaptureFps ?? prev.webcamCaptureFps,
           proctorLiveFeedFps: pub.proctorLiveFeedFps ?? prev.proctorLiveFeedFps,
           cctvAiTargetFps: pub.cctvAiTargetFps ?? prev.cctvAiTargetFps,
@@ -968,14 +1109,49 @@ export function CreateSessionModal({
             </div>
 
             <div className="mt-2 pt-2 border-t border-[var(--color-rule)]">
-              <button
-                type="button"
-                aria-expanded={showProctorConfig}
-                onClick={() => setShowProctorConfig((v) => !v)}
-                className="text-[11px] font-bold text-cyan-700 dark:text-cyan-400 hover:underline flex items-center space-x-1 cursor-pointer"
-              >
-                <span>{showProctorConfig ? 'Ẩn cấu hình giám sát AI' : 'Mở cấu hình giám sát AI & chống gian lận'}</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  aria-expanded={showProctorConfig}
+                  onClick={() => setShowProctorConfig((v) => !v)}
+                  className="text-[11px] font-bold text-cyan-700 dark:text-cyan-400 hover:underline flex items-center space-x-1 cursor-pointer"
+                >
+                  <span>{showProctorConfig ? 'Ẩn cấu hình giám sát AI' : 'Mở cấu hình giám sát AI & chống gian lận'}</span>
+                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleApplyExternalAppPreset}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                      proctorConfig.externalAppMode
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+                    }`}
+                  >
+                    {proctorConfig.externalAppMode ? '✓ Đang bật: Thi Thực hành (App ngoài)' : 'Preset: Thi Thực hành (App ngoài)'}
+                  </button>
+                  {isEditMode && editSession?._id && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadSebConfig}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-[var(--color-rule)] bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-[var(--color-ink)] cursor-pointer"
+                      title="Xuất tệp cấu hình Safe Exam Browser (.seb) từ danh sách App & Web cho phép"
+                    >
+                      Xuất tệp .seb
+                    </button>
+                  )}
+                  {isEditMode && editSession?._id && (
+                    <button
+                      type="button"
+                      onClick={handleDownloadLockdownKit}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-[var(--color-rule)] bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-[var(--color-ink)] cursor-pointer"
+                      title="Xuất bộ khóa phòng máy: AppLocker + PAC lọc tên miền + script"
+                    >
+                      Xuất bộ khóa phòng máy
+                    </button>
+                  )}
+                </div>
+              </div>
               {showProctorConfig && (
                 <div className="mt-2 p-3 rounded-xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] space-y-3">
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -990,16 +1166,21 @@ export function CreateSessionModal({
                       { k: 'enableStaffWhitelist', label: 'Miễn trừ giám thị kiểm tra' },
                       { k: 'enableCctvSurveillance', label: 'Giám sát CCTV phòng thi' },
                       { k: 'enableYoloForWebcam', label: 'Nhận diện vật thể webcam' },
+                      { k: 'kioskFullscreenLock', label: 'Ép chế độ toàn màn hình' },
                       { k: 'enableAntiCheatBrowser', label: 'Chống chuyển thẻ trình duyệt' },
                       { k: 'allowInternalCopyPaste', label: 'Cho phép Copy/Paste nội bộ' },
                       { k: 'enableWindowBlurCheck', label: 'Bắt rời tiêu điểm cửa sổ' },
+                      { k: 'externalAppMode', label: 'Cho phép thi trên App ngoài' },
+                      { k: 'requireSebLockdown', label: 'Bắt buộc Safe Exam Browser' },
+                      { k: 'requireScreenShare', label: 'Bắt buộc chia sẻ toàn màn hình' },
+                      { k: 'requireProcessAgent', label: 'Bắt buộc ExamGuard Agent' },
                       { k: 'enableEarlyEntryLimit', label: 'Giới hạn giờ mở phòng sớm' },
                       { k: 'enableLateLock15m', label: 'Khóa thí sinh vào muộn' },
                     ].map((opt) => (
                       <label key={opt.k} className="flex items-center space-x-1.5 text-[11px] text-[var(--color-ink)] cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={(proctorConfig as any)[opt.k]}
+                          checked={Boolean((proctorConfig as any)[opt.k])}
                           onChange={(e) => setProctorConfig((prev) => ({ ...prev, [opt.k]: e.target.checked }))}
                           className="rounded border-[var(--color-rule)] text-cyan-700 focus:ring-cyan-500"
                         />
@@ -1007,6 +1188,356 @@ export function CreateSessionModal({
                       </label>
                     ))}
                   </div>
+
+                  {/* Cấu hình Quy chế App ngoài, Web được phép & Nộp tệp bài làm */}
+                  <div className="pt-2.5 border-t border-[var(--color-rule)] space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                        Quy chế Ứng dụng ngoài, Web tra cứu &amp; Nộp tệp bài làm
+                      </span>
+                      <span className="text-[10px] text-[var(--color-muted)]">
+                        Áp dụng trực tiếp cho phòng thi &amp; tệp xuất Safe Exam Browser (.seb)
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label htmlFor="session-allowed-apps" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                          Phần mềm ngoài được phép (ngăn cách dấu phẩy)
+                        </label>
+                        <input
+                          id="session-allowed-apps"
+                          type="text"
+                          value={allowedAppsInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setAllowedAppsInput(val);
+                            setProctorConfig((prev) => ({
+                              ...prev,
+                              allowedExternalApps: val.split(',').map((s) => s.trim()).filter(Boolean),
+                            }));
+                          }}
+                          placeholder="VD: VS Code, Visual Paradigm, Word, MySQL Workbench"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs text-[var(--color-ink)]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label htmlFor="session-prohibited-apps" className="block text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                            Phần mềm bị CẤM (ngăn cách dấu phẩy)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = DEFAULT_PROHIBITED_APPS;
+                              setProhibitedAppsInput(next.join(', '));
+                              setProctorConfig((prev) => ({ ...prev, prohibitedExternalApps: next }));
+                            }}
+                            className="text-[10px] font-semibold text-rose-700 dark:text-rose-300 hover:underline cursor-pointer"
+                          >
+                            Điền nhanh nhóm cấm phổ biến
+                          </button>
+                        </div>
+                        <input
+                          id="session-prohibited-apps"
+                          type="text"
+                          value={prohibitedAppsInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setProhibitedAppsInput(val);
+                            setProctorConfig((prev) => ({
+                              ...prev,
+                              prohibitedExternalApps: val.split(',').map((s) => s.trim()).filter(Boolean),
+                            }));
+                          }}
+                          placeholder="VD: Zalo, Discord, Telegram, ChatGPT, AnyDesk, UltraViewer, OBS"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-rose-500/40 text-xs text-[var(--color-ink)]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="session-allowed-domains" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                        Tên miền Web được phép tra cứu (để trống = cấm toàn bộ web ngoài)
+                      </label>
+                      <input
+                        id="session-allowed-domains"
+                        type="text"
+                        value={allowedDomainsInput}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAllowedDomainsInput(val);
+                          setProctorConfig((prev) => ({
+                            ...prev,
+                            allowedWebDomains: val.split(',').map((s) => s.trim()).filter(Boolean),
+                          }));
+                        }}
+                        placeholder="VD: docs.python.org, developer.mozilla.org"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs text-[var(--color-ink)]"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="session-upload-scope" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                        Phạm vi nộp tệp bài làm (khi đề có nhiều câu thực hành / tự luận nộp tệp)
+                      </label>
+                      <select
+                        id="session-upload-scope"
+                        value={
+                          proctorConfig.submissionPolicy?.uploadScope ||
+                          (proctorConfig.externalAppMode ? 'WHOLE_EXAM' : 'PER_QUESTION')
+                        }
+                        onChange={(e) =>
+                          setProctorConfig((prev) => ({
+                            ...prev,
+                            submissionPolicy: {
+                              ...prev.submissionPolicy,
+                              uploadScope: e.target.value as 'PER_QUESTION' | 'WHOLE_EXAM',
+                            },
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs font-medium text-[var(--color-ink)]"
+                      >
+                        <option value="WHOLE_EXAM">Nộp 1 tệp chung cho cả bài thi (khuyên dùng cho thi thực hành nhiều câu)</option>
+                        <option value="PER_QUESTION">Nộp tệp riêng cho từng câu hỏi</option>
+                      </select>
+                      <p className="text-[10.5px] text-[var(--color-muted)]">
+                        Chọn <b>Nộp 1 tệp chung</b> giúp thí sinh nén toàn bộ bài làm của các câu vào 1 tệp duy nhất, đồng thời Giảng viên vẫn chấm điểm từng câu độc lập.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="space-y-1">
+                        <label htmlFor="session-max-file-mb" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                          Dung lượng tệp tối đa (MB)
+                        </label>
+                        <input
+                          id="session-max-file-mb"
+                          type="number"
+                          min={1}
+                          max={200}
+                          value={proctorConfig.submissionPolicy?.maxFileSizeMB ?? 50}
+                          onChange={(e) =>
+                            setProctorConfig((prev) => ({
+                              ...prev,
+                              submissionPolicy: {
+                                ...prev.submissionPolicy,
+                                maxFileSizeMB: Math.max(1, Math.min(200, Number(e.target.value) || 50)),
+                              },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs font-mono font-bold text-[var(--color-ink)]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label htmlFor="session-allowed-ext" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                          Đuôi tệp cho phép (để trống = mặc định an toàn)
+                        </label>
+                        <input
+                          id="session-allowed-ext"
+                          type="text"
+                          value={allowedExtInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setAllowedExtInput(val);
+                            setProctorConfig((prev) => ({
+                              ...prev,
+                              submissionPolicy: {
+                                ...prev.submissionPolicy,
+                                allowedExtensions: val.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+                              },
+                            }));
+                          }}
+                          placeholder="VD: .zip, .sql, .docx, .vpp"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs font-mono text-[var(--color-ink)]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label htmlFor="session-filename-rule" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                          Quy tắc đặt tên tệp nộp
+                        </label>
+                        <select
+                          id="session-filename-rule"
+                          value={proctorConfig.submissionPolicy?.filenameRule || 'NONE'}
+                          onChange={(e) =>
+                            setProctorConfig((prev) => ({
+                              ...prev,
+                              submissionPolicy: {
+                                ...prev.submissionPolicy,
+                                filenameRule: e.target.value as any,
+                              },
+                            }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs text-[var(--color-ink)]"
+                        >
+                          <option value="NONE">Không ràng buộc</option>
+                          <option value="STARTS_WITH_MSSV">Bắt đầu bằng MSSV (VD: 2310900087_...)</option>
+                          <option value="MSSV_UNDERSCORE">MSSV_TenKhongDau (không dấu/khoảng trắng)</option>
+                          <option value="CUSTOM_REGEX">Mẫu Regex tùy chỉnh</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {proctorConfig.submissionPolicy?.filenameRule === 'CUSTOM_REGEX' && (
+                      <div className="space-y-1">
+                        <label htmlFor="session-custom-regex" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                          Biểu thức Regex kiểm tra tên tệp (hỗ trợ placeholder {'{MSSV}'})
+                        </label>
+                        <input
+                          id="session-custom-regex"
+                          type="text"
+                          value={proctorConfig.submissionPolicy?.customFilenameRegex || ''}
+                          onChange={(e) =>
+                            setProctorConfig((prev) => ({
+                              ...prev,
+                              submissionPolicy: {
+                                ...prev.submissionPolicy,
+                                customFilenameRegex: e.target.value,
+                              },
+                            }))
+                          }
+                          placeholder="VD: ^{MSSV}_[A-Za-z0-9_-]+$"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs font-mono text-[var(--color-ink)]"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-4">
+                      <label className="flex items-center space-x-1.5 text-[11px] text-[var(--color-ink)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(proctorConfig.submissionPolicy?.strictFilenameRule)}
+                          onChange={(e) =>
+                            setProctorConfig((prev) => ({
+                              ...prev,
+                              submissionPolicy: {
+                                ...prev.submissionPolicy,
+                                strictFilenameRule: e.target.checked,
+                              },
+                            }))
+                          }
+                          className="rounded border-[var(--color-rule)] text-emerald-700"
+                        />
+                        <span>Chặn nộp nếu sai quy tắc tên tệp</span>
+                      </label>
+                      <label className="flex items-center space-x-1.5 text-[11px] text-[var(--color-ink)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(proctorConfig.submissionPolicy?.rejectBuildJunkInZip)}
+                          onChange={(e) =>
+                            setProctorConfig((prev) => ({
+                              ...prev,
+                              submissionPolicy: {
+                                ...prev.submissionPolicy,
+                                rejectBuildJunkInZip: e.target.checked,
+                              },
+                            }))
+                          }
+                          className="rounded border-[var(--color-rule)] text-emerald-700"
+                        />
+                        <span>Chặn tệp .zip chứa thư mục rác (node_modules, .git, venv)</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Khóa môi trường thi: Safe Exam Browser / chia sẻ màn hình / ExamGuard Agent */}
+                  {(proctorConfig.requireSebLockdown || proctorConfig.requireScreenShare || proctorConfig.requireProcessAgent) && (
+                    <div className="pt-2.5 border-t border-[var(--color-rule)] space-y-2.5">
+                      <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                        Khóa môi trường thi (máy chủ kiểm tra, không tin trình duyệt)
+                      </span>
+
+                      {proctorConfig.requireSebLockdown && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div className="space-y-1">
+                            <label htmlFor="session-seb-config-keys" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                              SEB Config Key (mỗi dòng 1 khóa, 64 ký tự hex)
+                            </label>
+                            <textarea
+                              id="session-seb-config-keys"
+                              rows={2}
+                              value={sebConfigKeysInput}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSebConfigKeysInput(val);
+                                setProctorConfig((prev) => ({
+                                  ...prev,
+                                  sebConfigKeys: val.split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean),
+                                }));
+                              }}
+                              placeholder="Copy từ SEB Config Tool → Config Key"
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-[11px] font-mono text-[var(--color-ink)]"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label htmlFor="session-seb-bek" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                              Browser Exam Key (tuỳ chọn)
+                            </label>
+                            <textarea
+                              id="session-seb-bek"
+                              rows={2}
+                              value={sebBekInput}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSebBekInput(val);
+                                setProctorConfig((prev) => ({
+                                  ...prev,
+                                  sebBrowserExamKeys: val.split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean),
+                                }));
+                              }}
+                              placeholder="Browser Exam Key hiển thị trong SEB"
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-[11px] font-mono text-[var(--color-ink)]"
+                            />
+                          </div>
+                          {(proctorConfig.sebConfigKeys.some((k) => !/^[a-f0-9]{64}$/.test(k)) ||
+                            proctorConfig.sebBrowserExamKeys.some((k) => !/^[a-f0-9]{64}$/.test(k))) && (
+                            <p className="sm:col-span-2 text-[11px] text-rose-600 dark:text-rose-400">
+                              Có khóa không đúng định dạng 64 ký tự hex — khóa sai sẽ bị server bỏ qua.
+                            </p>
+                          )}
+                          <p className="sm:col-span-2 text-[11px] text-[var(--color-muted)]">
+                            Để trống cả hai ô: server chỉ kiểm tra User-Agent (mức yếu, có thể bị giả mạo). Muốn ép thật, hãy mở tệp .seb trong SEB Config Tool,
+                            lưu lại rồi copy Config Key dán vào đây.
+                          </p>
+                        </div>
+                      )}
+
+                      {proctorConfig.requireScreenShare && (
+                        <div className="space-y-1 max-w-xs">
+                          <label htmlFor="session-screen-interval" className="block text-[11px] font-semibold text-[var(--color-ink-2)]">
+                            Chu kỳ chụp màn hình (10–60 giây, mặc định 20)
+                          </label>
+                          <input
+                            id="session-screen-interval"
+                            type="number"
+                            min={10}
+                            max={60}
+                            value={proctorConfig.screenSnapshotIntervalSec}
+                            onChange={(e) =>
+                              setProctorConfig((prev) => ({
+                                ...prev,
+                                screenSnapshotIntervalSec: Math.max(10, Math.min(60, Number(e.target.value) || 20)),
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs font-mono font-bold text-[var(--color-ink)]"
+                          />
+                          <p className="text-[11px] text-[var(--color-muted)]">
+                            Ảnh nén ~45 KB mỗi lần; 200 thí sinh ≈ 4 Mbps và ~10 MB RAM máy chủ.
+                          </p>
+                        </div>
+                      )}
+
+                      {proctorConfig.requireProcessAgent && (
+                        <p className="text-[11px] text-[var(--color-muted)]">
+                          Thí sinh chạy ExamGuardAgent.ps1 (chỉ Windows) để báo cáo ứng dụng đang mở. Đối chiếu với danh sách “Phần mềm ngoài được phép” phía trên.
+                          Agent giúp phát hiện, không chống được người cố ý sửa script.
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2.5 border-t border-[var(--color-rule)]">
                     <div className="space-y-1">

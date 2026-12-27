@@ -103,8 +103,122 @@ const ANTI_CHEAT_RULES = {
     penalty: 50,
     title: 'Nghi vấn tráo người thi hộ',
     message: 'Khuôn mặt trước camera không khớp với Vector Căn cước Gốc'
+  },
+  'VIRTUAL_CAMERA_DETECTED': {
+    severity: 'CRITICAL',
+    penalty: 30,
+    title: 'Phát hiện thiết bị camera ảo (OBS / ManyCam / DroidCam)',
+    message: 'Hệ thống phát hiện nguồn video đến từ phần mềm giả lập camera thay vì webcam vật lý'
+  },
+  'SCREEN_SHARE_STOPPED': {
+    severity: 'HIGH',
+    penalty: 15,
+    title: 'Dừng chia sẻ màn hình giám sát',
+    message: 'Thí sinh đã tắt chia sẻ toàn màn hình trong khi đang làm bài'
+  },
+  'SCREEN_SHARE_NOT_FULL': {
+    severity: 'MEDIUM',
+    penalty: 10,
+    title: 'Chỉ chia sẻ một cửa sổ thay vì toàn màn hình',
+    message: 'Ca thi yêu cầu chia sẻ TOÀN BỘ màn hình, thí sinh chỉ chọn một cửa sổ/tab'
+  },
+  'UNAUTHORIZED_APP': {
+    severity: 'HIGH',
+    penalty: 10,
+    title: 'Mở ứng dụng ngoài danh sách cho phép',
+    message: 'ExamGuard Agent phát hiện ứng dụng không nằm trong danh sách được phép của ca thi'
+  },
+  'REMOTE_CONTROL_APP_DETECTED': {
+    severity: 'CRITICAL',
+    penalty: 30,
+    title: 'Phát hiện công cụ điều khiển từ xa / quay màn hình',
+    message: 'ExamGuard Agent phát hiện phần mềm điều khiển từ xa hoặc quay màn hình đang chạy'
   }
 };
+
+// Các sự kiện toàn vẹn thiết bị luôn được ghi nhận kể cả khi tắt "Chống chuyển thẻ trình duyệt"
+// (ca thi App ngoài tắt anti-cheat trình duyệt nhưng vẫn phải bắt camera ảo / màn hình / tiến trình)
+const ALWAYS_ON_EVENT_TYPES = new Set([
+  'VIRTUAL_CAMERA_DETECTED',
+  'SCREEN_SHARE_STOPPED',
+  'SCREEN_SHARE_NOT_FULL',
+  'UNAUTHORIZED_APP',
+  'REMOTE_CONTROL_APP_DETECTED',
+]);
+
+/**
+ * Cập nhật nguyên tử (Atomic) điểm uy tín trustScore & trạng thái status bằng Aggregation Pipeline
+ * trong MongoDB findOneAndUpdate — triệt tiêu hoàn toàn Race Condition / Lost Update khi nhiều
+ * nguồn vi phạm (Webcam AI, CCTV, Browser Anti-Cheat, Dismiss) ghi đồng thời.
+ */
+async function applyAtomicTrustDelta(
+  examStudentId,
+  {
+    delta = 0,
+    suspThresh = 50,
+    autoSuspendOnZero = true,
+    forceSuspend = false,
+    allowReopenFromSuspended = false,
+    extraSet = null,
+  } = {}
+) {
+  const numDelta = Number(delta) || 0;
+  const numSuspThresh = Number(suspThresh) || 50;
+
+  const stage1Set = {
+    ...(extraSet && typeof extraSet === 'object' ? extraSet : {}),
+    trustScore: {
+      $min: [100, { $max: [0, { $add: [{ $ifNull: ['$trustScore', 100] }, numDelta] }] }],
+    },
+  };
+
+  let statusExpr = '$status';
+  if (forceSuspend) {
+    statusExpr = 'SUSPENDED';
+  } else if (numDelta < 0) {
+    statusExpr = {
+      $cond: [
+        { $and: [{ $lte: ['$trustScore', 0] }, { $literal: Boolean(autoSuspendOnZero) }] },
+        'SUSPENDED',
+        {
+          $cond: [
+            {
+              $and: [
+                { $lt: ['$trustScore', numSuspThresh] },
+                { $in: ['$status', ['IN_EXAM', 'CHECKED_IN']] },
+              ],
+            },
+            'SUSPICIOUS',
+            '$status',
+          ],
+        },
+      ],
+    };
+  } else if (numDelta > 0 && allowReopenFromSuspended) {
+    statusExpr = {
+      $cond: [
+        {
+          $and: [
+            { $ne: ['$disciplinePenalty', 'SUSPENSION_0'] },
+            { $gt: ['$trustScore', 0] },
+            { $in: ['$status', ['SUSPENDED', 'SUSPICIOUS']] },
+          ],
+        },
+        {
+          $cond: [{ $gte: ['$trustScore', numSuspThresh] }, 'IN_EXAM', 'SUSPICIOUS'],
+        },
+        '$status',
+      ],
+    };
+  }
+
+  return ExamStudent.findOneAndUpdate(
+    { _id: examStudentId },
+    [{ $set: stage1Set }, { $set: { status: statusExpr } }],
+    // updatePipeline: B\u1eaft bu\u1ed9c \u0111\u1ec3 Mongoose ch\u1ea5p nh\u1eadn c\u1eadp nh\u1eadt b\u1eb1ng aggregation pipeline (thi\u1ebfu s\u1ebd n\u00e9m l\u1ed7i)
+    { returnDocument: 'after', updatePipeline: true }
+  );
+}
 
 class ProctorService {
   /**
@@ -608,7 +722,15 @@ class ProctorService {
   /**
    * 3. Ghi nhận vi phạm chống gian lận trình duyệt (Anti-Cheat Event)
    */
-  async logAntiCheatEvent({ sessionStudentId, eventType, details, requestUser = null }) {
+  async logAntiCheatEvent({
+    sessionStudentId,
+    eventType,
+    details,
+    requestUser = null,
+    penaltyOverride = null,
+    sourceOverride = null,
+    skipCooldown = false,
+  }) {
     const examStudent = await ExamStudent.findById(sessionStudentId)
       .populate('session')
       .populate('student');
@@ -635,7 +757,8 @@ class ProctorService {
     }
 
     const effectiveConfig = await resolveEffectiveSessionConfig(examStudent.session);
-    if (effectiveConfig.enableAntiCheatBrowser === false) {
+    const earlyNormalizedType = String(eventType || '').trim().toUpperCase();
+    if (effectiveConfig.enableAntiCheatBrowser === false && !ALWAYS_ON_EVENT_TYPES.has(earlyNormalizedType)) {
       return {
         success: true,
         skipped: true,
@@ -666,11 +789,13 @@ class ProctorService {
     // Debounce chống trừ điểm lặp theo cấu hình Admin (mặc định 6s)
     const cooldownSec = Math.max(2, Number(effectiveConfig.browserViolationCooldownSec || 6));
     const cooldownAgo = new Date(Date.now() - cooldownSec * 1000);
-    const recentEvent = await ExamViolation.findOne({
-      examStudent: examStudent._id,
-      type: normalizedType,
-      createdAt: { $gte: cooldownAgo }
-    });
+    const recentEvent = skipCooldown
+      ? null
+      : await ExamViolation.findOne({
+          examStudent: examStudent._id,
+          type: normalizedType,
+          createdAt: { $gte: cooldownAgo }
+        });
 
     if (recentEvent) {
       return {
@@ -684,17 +809,17 @@ class ProctorService {
     }
 
     const severity = rule.severity;
-    const penalty = getPenaltyForEvent(effectiveConfig, normalizedType, rule.penalty);
+    const penalty =
+      penaltyOverride !== null && penaltyOverride !== undefined
+        ? Math.max(0, Number(penaltyOverride) || 0)
+        : getPenaltyForEvent(effectiveConfig, normalizedType, rule.penalty);
     let message = rule.message;
-
-    const currentScore = examStudent.trustScore !== undefined ? examStudent.trustScore : 100;
-    const newScore = Math.max(0, currentScore - penalty);
-    examStudent.trustScore = newScore;
 
     // Kiểm tra giới hạn số lần rời tab thi (tabLeaveLimit: 0 = chỉ tính theo điểm uy tín)
     const tabLeaveLimit = Math.max(0, Number(effectiveConfig.tabLeaveLimit ?? 3));
     let tabSwitchCount = null;
     let suspendReason = '';
+    let forceSuspend = false;
 
     if (normalizedType === 'TAB_SWITCH' && tabLeaveLimit > 0) {
       const prevTabSwitches = await ExamViolation.countDocuments({
@@ -704,7 +829,7 @@ class ProctorService {
       });
       tabSwitchCount = prevTabSwitches + 1;
       if (tabSwitchCount >= tabLeaveLimit) {
-        examStudent.status = 'SUSPENDED';
+        forceSuspend = true;
         suspendReason = `Vượt giới hạn rời tab thi (${tabSwitchCount}/${tabLeaveLimit} lần)`;
         message = `Bạn đã rời tab thi ${tabSwitchCount}/${tabLeaveLimit} lần — hệ thống đã tự động đình chỉ bài thi theo quy chế!`;
       } else {
@@ -713,15 +838,18 @@ class ProctorService {
     }
 
     const suspThresh = Number(effectiveConfig.suspiciousScoreThreshold || 50);
-    if (newScore === 0 && effectiveConfig.autoSuspendOnZeroScore !== false) {
-      examStudent.status = 'SUSPENDED';
-      if (!suspendReason) {
-        suspendReason = `Điểm uy tín giảm về 0 (${normalizedType})`;
-      }
-    } else if (newScore < suspThresh && examStudent.status !== 'SUSPENDED') {
-      examStudent.status = 'SUSPICIOUS';
+    const updatedStudent = await applyAtomicTrustDelta(examStudent._id, {
+      delta: -penalty,
+      suspThresh,
+      autoSuspendOnZero: effectiveConfig.autoSuspendOnZeroScore !== false,
+      forceSuspend,
+    });
+    const newScore = updatedStudent ? updatedStudent.trustScore : Math.max(0, (examStudent.trustScore ?? 100) - penalty);
+    examStudent.trustScore = newScore;
+    examStudent.status = updatedStudent ? updatedStudent.status : examStudent.status;
+    if (examStudent.status === 'SUSPENDED' && !suspendReason) {
+      suspendReason = `Điểm uy tín giảm về 0 (${normalizedType})`;
     }
-    await examStudent.save();
 
     const violation = await ExamViolation.create({
       session: examStudent.session._id,
@@ -730,7 +858,7 @@ class ProctorService {
       type: normalizedType,
       severity,
       penalty,
-      source: 'BROWSER_ANTICHEAT',
+      source: sourceOverride || 'BROWSER_ANTICHEAT',
       metadata: {
         ...(details || {}),
         ...(tabSwitchCount !== null ? { tabSwitchCount, tabLeaveLimit } : {}),
@@ -850,4 +978,6 @@ class ProctorService {
   }
 }
 
-module.exports = new ProctorService();
+const proctorServiceInstance = new ProctorService();
+proctorServiceInstance.applyAtomicTrustDelta = applyAtomicTrustDelta;
+module.exports = proctorServiceInstance;

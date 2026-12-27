@@ -374,46 +374,282 @@ def get_stats():
 # ------------------------------------------------------------------------------
 @app.route("/api/flask/sync-from-mongo", methods=["POST"])
 def sync_from_mongo():
-    synced_items = {"users": 0, "students": 0, "teachers": 0, "classes": 0}
+    synced_items = {
+        "departments": 0,
+        "classes": 0,
+        "users": 0,
+        "teachers": 0,
+        "students": 0,
+        "exam_sessions": 0,
+        "session_students": 0,
+    }
     try:
         db = get_mongo_db()
         conn = get_mysql_connection()
 
-        # Đồng bộ Sinh viên từ MongoDB
-        mongo_students = list(db.students.find({}))
         with conn.cursor() as cursor:
-            for s in mongo_students:
-                msv = s.get("studentCode") or s.get("msv")
-                name = s.get("fullName") or s.get("ho_ten") or "Sinh viên"
-                email = s.get("email") or f"{msv}@sinhvien.edu.vn"
-                if msv:
-                    # Kiểm tra hoặc tạo user trước
-                    cursor.execute("SELECT id FROM users WHERE username = %s;", (email,))
-                    u = cursor.fetchone()
-                    if not u:
-                        # Non-login placeholder hash (passwords must be set via Core Auth Service)
-                        unusable_hash = f"!disabled_{secrets.token_hex(24)}"
-                        cursor.execute("""
-                            INSERT INTO users (username, password_hash, role, ho_ten, email)
-                            VALUES (%s, %s, 'student', %s, %s);
-                        """, (email, unusable_hash, name, email))
-                        user_id = cursor.lastrowid
-                        synced_items["users"] += 1
-                    else:
-                        user_id = u["id"]
+            # Đảm bảo cột mở rộng hậu kiểm tồn tại (tương thích MySQL 8.0)
+            for col_name, col_def in (
+                ("ma_phach", "VARCHAR(30) DEFAULT NULL AFTER so_bao_danh"),
+                ("muc_ky_luat", "ENUM('NONE','REPRIMAND_25','WARNING_50','SUSPENSION_0') DEFAULT 'NONE' AFTER diem_uy_tin"),
+            ):
+                cursor.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = 'sinh_vien_ca_thi'
+                      AND COLUMN_NAME = %s;
+                    """,
+                    (col_name,),
+                )
+                if (cursor.fetchone() or {}).get("cnt", 0) == 0:
+                    cursor.execute(f"ALTER TABLE sinh_vien_ca_thi ADD COLUMN {col_name} {col_def};")
 
-                    # Cập nhật hoặc thêm vào bảng sinh_vien (giữ trạng thái PENDING thay vì tự duyệt APPROVED)
-                    cursor.execute("""
-                        INSERT INTO sinh_vien (user_id, ma_sv, ho_ten, email, lop_id, face_status)
-                        VALUES (%s, %s, %s, %s, 1, 'PENDING')
-                        ON DUPLICATE KEY UPDATE ho_ten = VALUES(ho_ten), email = VALUES(email);
-                    """, (user_id, msv, name, email))
-                    synced_items["students"] += 1
+            # 1. Đồng bộ Khoa (departments -> khoa)
+            dept_map = {}
+            cursor.execute("SELECT id, ma_khoa FROM khoa;")
+            for row in cursor.fetchall():
+                dept_map[str(row["ma_khoa"]).upper()] = row["id"]
+            default_khoa_id = next(iter(dept_map.values()), 1)
+
+            for d in db.departments.find({}):
+                code = str(d.get("code") or d.get("ma_khoa") or "").strip().upper()
+                name = str(d.get("name") or d.get("ten_khoa") or code).strip()
+                if not code:
+                    continue
+                cursor.execute(
+                    """
+                    INSERT INTO khoa (ma_khoa, ten_khoa, mo_ta)
+                    VALUES (%s, %s, %s)
+                    ON DUPLICATE KEY UPDATE ten_khoa = VALUES(ten_khoa);
+                    """,
+                    (code[:20], name[:100], str(d.get("description") or "")),
+                )
+                cursor.execute("SELECT id FROM khoa WHERE ma_khoa = %s;", (code[:20],))
+                krow = cursor.fetchone()
+                if krow:
+                    dept_map[str(d["_id"])] = krow["id"]
+                    dept_map[code] = krow["id"]
+                    synced_items["departments"] += 1
+
+            # 2. Đồng bộ Lớp học (classes -> lop)
+            class_map = {}
+            cursor.execute("SELECT id, ma_lop FROM lop;")
+            for row in cursor.fetchall():
+                class_map[str(row["ma_lop"]).upper()] = row["id"]
+            default_lop_id = next(iter(class_map.values()), 1)
+
+            for c in db.classes.find({}):
+                code = str(c.get("classCode") or c.get("code") or c.get("name") or "").strip()
+                name = str(c.get("name") or code).strip()
+                if not code:
+                    continue
+                khoa_id = dept_map.get(str(c.get("department") or ""), default_khoa_id)
+                cursor.execute(
+                    """
+                    INSERT INTO lop (ma_lop, ten_lop, khoa_hoc, khoa_id)
+                    VALUES (%s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE ten_lop = VALUES(ten_lop), khoa_id = VALUES(khoa_id);
+                    """,
+                    (code[:20], name[:100], str(c.get("academicYear") or "2023-2027")[:20], khoa_id),
+                )
+                cursor.execute("SELECT id FROM lop WHERE ma_lop = %s;", (code[:20],))
+                lrow = cursor.fetchone()
+                if lrow:
+                    class_map[str(c["_id"])] = lrow["id"]
+                    class_map[code.upper()] = lrow["id"]
+                    synced_items["classes"] += 1
+
+            # 3. Đồng bộ Giảng viên (teachers -> giang_vien)
+            for t in db.teachers.find({}):
+                mgv = str(t.get("teacherCode") or t.get("ma_gv") or "").strip()
+                name = str(t.get("fullName") or t.get("ho_ten") or "Giảng viên").strip()
+                email = str(t.get("email") or (f"{mgv}@examguard.edu.vn" if mgv else "")).strip()
+                if not mgv or not email:
+                    continue
+                cursor.execute("SELECT id FROM users WHERE username = %s;", (email,))
+                u = cursor.fetchone()
+                if not u:
+                    unusable_hash = f"!disabled_{secrets.token_hex(24)}"
+                    cursor.execute(
+                        "INSERT INTO users (username, password_hash, role, ho_ten, email) VALUES (%s, %s, 'teacher', %s, %s);",
+                        (email[:50], unusable_hash, name[:100], email[:100]),
+                    )
+                    user_id = cursor.lastrowid
+                    synced_items["users"] += 1
+                else:
+                    user_id = u["id"]
+                khoa_id = dept_map.get(str(t.get("department") or ""), default_khoa_id)
+                f_status = "APPROVED" if (t.get("isFaceRegistered") or t.get("faceRegistered")) else "PENDING"
+                cursor.execute(
+                    """
+                    INSERT INTO giang_vien (user_id, ma_gv, ho_ten, email, khoa_id, face_status)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE ho_ten = VALUES(ho_ten), email = VALUES(email), face_status = VALUES(face_status);
+                    """,
+                    (user_id, mgv[:20], name[:100], email[:100], khoa_id, f_status),
+                )
+                synced_items["teachers"] += 1
+
+            # 4. Đồng bộ Sinh viên (students -> sinh_vien) với lop_id thực tế
+            student_id_map = {}
+            for s in db.students.find({}):
+                msv = str(s.get("studentCode") or s.get("msv") or "").strip()
+                name = str(s.get("fullName") or s.get("ho_ten") or "Sinh viên").strip()
+                email = str(s.get("email") or (f"{msv}@sinhvien.edu.vn" if msv else "")).strip()
+                if not msv:
+                    continue
+                cursor.execute("SELECT id FROM users WHERE username = %s;", (email,))
+                u = cursor.fetchone()
+                if not u:
+                    unusable_hash = f"!disabled_{secrets.token_hex(24)}"
+                    cursor.execute(
+                        "INSERT INTO users (username, password_hash, role, ho_ten, email) VALUES (%s, %s, 'student', %s, %s);",
+                        (email[:50], unusable_hash, name[:100], email[:100]),
+                    )
+                    user_id = cursor.lastrowid
+                    synced_items["users"] += 1
+                else:
+                    user_id = u["id"]
+
+                raw_class = s.get("class") or s.get("classId") or s.get("className") or ""
+                resolved_lop_id = (
+                    class_map.get(str(raw_class))
+                    or class_map.get(str(raw_class).upper())
+                    or default_lop_id
+                )
+                f_status = "APPROVED" if (s.get("isFaceRegistered") or s.get("faceRegistered") or s.get("isFaceKyc")) else "PENDING"
+                cursor.execute(
+                    """
+                    INSERT INTO sinh_vien (user_id, ma_sv, ho_ten, email, lop_id, face_status)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                      ho_ten = VALUES(ho_ten),
+                      email = VALUES(email),
+                      lop_id = VALUES(lop_id),
+                      face_status = VALUES(face_status);
+                    """,
+                    (user_id, msv[:20], name[:100], email[:100], resolved_lop_id, f_status),
+                )
+                cursor.execute("SELECT id FROM sinh_vien WHERE ma_sv = %s;", (msv[:20],))
+                srow = cursor.fetchone()
+                if srow:
+                    student_id_map[str(s["_id"])] = srow["id"]
+                synced_items["students"] += 1
+
+            # 5. Đồng bộ Ca thi & Điểm chính thức + Mã phách + Kỷ luật (examsessions + examstudents)
+            cursor.execute("SELECT id FROM mon_hoc ORDER BY id ASC LIMIT 1;")
+            default_mon_id = (cursor.fetchone() or {}).get("id", 1)
+            cursor.execute("SELECT id FROM phong_thi ORDER BY id ASC LIMIT 1;")
+            default_phong_id = (cursor.fetchone() or {}).get("id", 1)
+            cursor.execute("SELECT id FROM hoc_ky ORDER BY id ASC LIMIT 1;")
+            default_hk_id = (cursor.fetchone() or {}).get("id", 1)
+
+            status_map = {
+                "ASSIGNED": "not_checkin",
+                "ABSENT": "not_checkin",
+                "CHECKED_IN": "checkin",
+                "IN_EXAM": "checkin",
+                "SUSPICIOUS": "suspicious",
+                "SUSPENDED": "suspended",
+                "SUBMITTED": "checkout",
+                "COMPLETED": "checkout",
+            }
+            session_id_map = {}
+            for sess in db.examsessions.find({}):
+                code = str(sess.get("code") or "").strip()[:30]
+                if not code:
+                    continue
+                st_dt = sess.get("startTime") if isinstance(sess.get("startTime"), datetime.datetime) else datetime.datetime.now()
+                en_dt = sess.get("endTime") if isinstance(sess.get("endTime"), datetime.datetime) else st_dt + datetime.timedelta(minutes=60)
+                ex_type = str(sess.get("examType") or "LAB_PC")
+                if ex_type not in ("LAB_PC", "BYOD_LAPTOP", "ONLINE_EXAM"):
+                    ex_type = "ONLINE_EXAM"
+                st_ca = str(sess.get("status") or "SCHEDULED").lower()
+                if st_ca == "in_progress":
+                    st_ca = "ongoing"
+                elif st_ca not in ("scheduled", "ongoing", "completed", "cancelled"):
+                    st_ca = "scheduled"
+                cursor.execute(
+                    """
+                    INSERT INTO ca_thi (ma_ca_thi, ten_ca_thi, hinh_thuc_thi, de_thi_mongo_id, mon_hoc_id, hoc_ky_id, phong_thi_id, ngay_thi, gio_bat_dau, gio_ket_thuc, trang_thai_ca)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                      ten_ca_thi = VALUES(ten_ca_thi),
+                      trang_thai_ca = VALUES(trang_thai_ca);
+                    """,
+                    (
+                        code,
+                        str(sess.get("title") or code)[:150],
+                        ex_type,
+                        str(sess.get("examPaper") or "")[:50],
+                        default_mon_id,
+                        default_hk_id,
+                        default_phong_id,
+                        st_dt.date(),
+                        st_dt.time(),
+                        en_dt.time(),
+                        st_ca,
+                    ),
+                )
+                cursor.execute("SELECT id FROM ca_thi WHERE ma_ca_thi = %s;", (code,))
+                crow = cursor.fetchone()
+                if crow:
+                    session_id_map[str(sess["_id"])] = crow["id"]
+                    synced_items["exam_sessions"] += 1
+
+            for es in db.examstudents.find({}):
+                ca_id = session_id_map.get(str(es.get("session") or ""))
+                sv_id = student_id_map.get(str(es.get("student") or ""))
+                if not ca_id or not sv_id:
+                    continue
+                sbd = str(es.get("candidateCode") or f"SBD-{sv_id}")[:20]
+                ma_phach = str(es.get("blindCode") or "")[:30] or None
+                seat_label = f"R{es.get('seatRow', 1)}-C{es.get('seatCol', 1)}"
+                mysql_status = status_map.get(str(es.get("status") or "ASSIGNED"), "not_checkin")
+                trust = int(es.get("trustScore") if es.get("trustScore") is not None else 100)
+                disc = str(es.get("disciplinePenalty") or "NONE")
+                if disc not in ("NONE", "REPRIMAND_25", "WARNING_50", "SUSPENSION_0"):
+                    disc = "NONE"
+                score_val = es.get("officialScore")
+                if score_val is None:
+                    score_val = es.get("adjustedScore")
+                if score_val is None:
+                    score_val = es.get("autoGradeScore")
+                cursor.execute(
+                    """
+                    INSERT INTO sinh_vien_ca_thi
+                      (ca_thi_id, sinh_vien_id, so_bao_danh, ma_phach, vi_tri_ngoi, seat_pin_code,
+                       thoi_gian_checkin, similarity_score, trang_thai, diem_uy_tin, muc_ky_luat, diem_thi)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                      ma_phach = VALUES(ma_phach),
+                      trang_thai = VALUES(trang_thai),
+                      diem_uy_tin = VALUES(diem_uy_tin),
+                      muc_ky_luat = VALUES(muc_ky_luat),
+                      diem_thi = VALUES(diem_thi);
+                    """,
+                    (
+                        ca_id,
+                        sv_id,
+                        sbd,
+                        ma_phach,
+                        seat_label,
+                        str(es.get("seatPin") or "")[:10] or None,
+                        es.get("checkinAt") if isinstance(es.get("checkinAt"), datetime.datetime) else None,
+                        es.get("checkinFaceSimilarity"),
+                        mysql_status,
+                        trust,
+                        disc,
+                        float(score_val) if score_val is not None else None,
+                    ),
+                )
+                synced_items["session_students"] += 1
 
         conn.close()
         return jsonify({
             "success": True,
-            "message": "Đồng bộ dữ liệu từ MongoDB sang MySQL thành công!",
+            "message": "Đồng bộ đầy đủ dữ liệu học vụ & bảng điểm từ MongoDB sang MySQL thành công!",
             "synced": synced_items
         })
     except Exception as e:

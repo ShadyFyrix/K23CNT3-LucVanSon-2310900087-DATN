@@ -25,12 +25,10 @@ if load_dotenv:
     elif local_env_file.exists():
         load_dotenv(dotenv_path=local_env_file, override=True)
 
-# Cấu hình thư mục lưu trữ dữ liệu điểm danh / khuôn mặt ra ngoài mã nguồn (/var/www/crm.deepcode.vn.face.api)
+# Cấu hình thư mục lưu trữ dữ liệu khuôn mặt (ưu tiên biến môi trường FACE_DATA_DIR, mặc định trong thư mục data/ của dịch vụ)
 face_data_env = os.getenv("FACE_DATA_DIR")
 if face_data_env and (os.name != "nt" or not face_data_env.startswith("/var/")):
     DATA_DIR = Path(face_data_env)
-elif os.name != "nt":
-    DATA_DIR = Path("/var/www/crm.deepcode.vn.face.api")
 else:
     DATA_DIR = BASE_DIR / "data"
 
@@ -136,8 +134,9 @@ class Settings(BaseModel):
     MONGODB_URI: str = os.getenv("MONGODB_URI") or os.getenv("MONGO_URI") or "mongodb://localhost:27017/examguard_ai_db"
     MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "examguard_ai_db")
     USE_MONGODB: bool = True
-    QDRANT_URL: str = "http://localhost:6333"
-    QDRANT_COLLECTION: str = "employee_faces"
+    QDRANT_URL: str = os.getenv("QDRANT_URL", "http://localhost:6333")
+    QDRANT_COLLECTION: str = os.getenv("QDRANT_COLLECTION", "examguard_faces")
+    FACE_DB_ENCRYPTION_KEY: str = os.getenv("FACE_DB_ENCRYPTION_KEY", "")
 
     # Microservice Security (Node.js <-> Python HMAC Authentication)
     INTERNAL_AI_SECRET: str = os.getenv("INTERNAL_AI_SECRET", "ExamGuard_AI_Internal_Microservice_Secret_Key_999")

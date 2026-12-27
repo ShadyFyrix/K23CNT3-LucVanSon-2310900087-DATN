@@ -1,0 +1,785 @@
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const crypto = require('crypto');
+const JSZip = require('jszip');
+
+/**
+ * =========================================================================
+ * SUBMISSION FILE SECURITY & INTEGRITY HELPER
+ * Quản lý tệp bài làm thực hành (External App):
+ * - Whitelist định dạng an toàn & chặn tuyệt đối tệp thực thi / web script
+ * - Kiểm tra Magic Bytes, tệp 0 byte, văn bản rỗng, .zip rỗng, Zip Bomb, rác build (node_modules...)
+ * - Disk Guard (fs.promises.statfs) chống tràn ổ cứng server (HTTP 507)
+ * - Niêm phong toàn vẹn bằng SHA-256 theo luồng Stream (không ngốn RAM)
+ * - Ẩn tên tệp gốc theo mã phách (RULE-SEC-02) & kiểm tra quy tắc tên tệp
+ * - Xuất tệp cấu hình Safe Exam Browser (.seb XML) từ danh sách App / Web cho phép
+ * =========================================================================
+ */
+
+const DEFAULT_SUBMISSION_DIR = path.join(__dirname, '..', '..', 'uploads', 'student-submissions');
+const SUBMISSION_UPLOAD_DIR = process.env.SUBMISSION_UPLOAD_DIR
+  ? path.resolve(process.env.SUBMISSION_UPLOAD_DIR)
+  : DEFAULT_SUBMISSION_DIR;
+
+const SYSTEM_MAX_FILE_MB = Math.max(1, Math.min(200, Number(process.env.MAX_SUBMISSION_FILE_MB || 50)));
+const SYSTEM_MAX_FILE_BYTES = SYSTEM_MAX_FILE_MB * 1024 * 1024;
+const MIN_FREE_DISK_MB = Math.max(128, Number(process.env.MIN_FREE_DISK_MB || 1024));
+
+const ALLOWED_SUBMISSION_EXTENSIONS = new Set([
+  '.zip', '.rar', '.7z',
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.sql', '.vpp',
+  '.py', '.cpp', '.c', '.h', '.java', '.cs', '.txt', '.csv', '.json',
+  '.png', '.jpg', '.jpeg', '.webp',
+]);
+
+const BLOCKED_SUBMISSION_EXTENSIONS = new Set([
+  '.exe', '.msi', '.bat', '.cmd', '.sh', '.ps1', '.vbs', '.com', '.scr',
+  '.js', '.mjs', '.cjs', '.php', '.phtml', '.asp', '.aspx', '.jsp',
+  '.html', '.htm', '.xhtml', '.svg', '.dll', '.so', '.dylib', '.jar',
+]);
+
+const TEXT_CONTENT_EXTENSIONS = new Set([
+  '.txt', '.sql', '.py', '.cpp', '.c', '.h', '.java', '.cs', '.csv', '.json',
+]);
+
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
+const ZIP_OFFICE_EXTENSIONS = new Set(['.zip', '.docx', '.xlsx', '.pptx']);
+
+const ZIP_IGNORED_PATTERNS = [
+  /^__macosx\//i,
+  /(^|\/)\.ds_store$/i,
+  /(^|\/)thumbs\.db$/i,
+  /(^|\/)desktop\.ini$/i,
+];
+
+const ZIP_BUILD_JUNK_PATTERNS = [
+  { name: 'node_modules/', regex: /(^|\/)node_modules\//i },
+  { name: '.git/', regex: /(^|\/)\.git\//i },
+  { name: 'venv/.venv/', regex: /(^|\/)\.?venv\//i },
+  { name: '__pycache__/', regex: /(^|\/)__pycache__\//i },
+  { name: 'bin/obj/', regex: /(^|\/)(bin|obj)\//i },
+  { name: 'target/', regex: /(^|\/)target\//i },
+];
+
+const MAX_ZIP_ENTRIES = 5000;
+const MAX_ZIP_UNCOMPRESSED_BYTES = 300 * 1024 * 1024; // 300 MB Zip Bomb guard
+const MAX_CONCURRENT_FILE_INSPECTIONS = 8;
+
+let activeInspections = 0;
+const inspectionQueue = [];
+
+function acquireInspectionSlot() {
+  if (activeInspections < MAX_CONCURRENT_FILE_INSPECTIONS) {
+    activeInspections += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    inspectionQueue.push(resolve);
+  });
+}
+
+function releaseInspectionSlot() {
+  activeInspections = Math.max(0, activeInspections - 1);
+  if (inspectionQueue.length > 0 && activeInspections < MAX_CONCURRENT_FILE_INSPECTIONS) {
+    activeInspections += 1;
+    const next = inspectionQueue.shift();
+    next();
+  }
+}
+
+async function withInspectionConcurrencyGuard(fn) {
+  await acquireInspectionSlot();
+  try {
+    return await fn();
+  } finally {
+    releaseInspectionSlot();
+  }
+}
+
+function ensureSubmissionDir(subDirPath = SUBMISSION_UPLOAD_DIR) {
+  if (!fs.existsSync(subDirPath)) {
+    fs.mkdirSync(subDirPath, { recursive: true });
+  }
+  return subDirPath;
+}
+
+function sanitizePathSegment(value, fallback = 'GENERAL') {
+  const cleaned = String(value || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 40);
+  return cleaned || fallback;
+}
+
+function getSessionSubmissionSubdir(sessionCode, dateObj = new Date()) {
+  const year = dateObj.getFullYear();
+  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const monthSeg = `${year}-${month}`;
+  const sessionSeg = sanitizePathSegment(sessionCode, 'SESSION');
+  const relDir = `${monthSeg}/${sessionSeg}`;
+  const absDir = path.join(SUBMISSION_UPLOAD_DIR, monthSeg, sessionSeg);
+  ensureSubmissionDir(absDir);
+  return { relDir, absDir };
+}
+
+function resolveSafeSubmissionPath(storageRelPath) {
+  if (!storageRelPath || typeof storageRelPath !== 'string') return null;
+  if (/^[/\\]|^[a-zA-Z]:/.test(storageRelPath) || storageRelPath.includes('..')) {
+    return null;
+  }
+  const normalized = storageRelPath.replace(/\\/g, '/');
+  if (!normalized || path.isAbsolute(normalized)) {
+    return null;
+  }
+  const baseResolved = path.resolve(SUBMISSION_UPLOAD_DIR);
+  const fullPath = path.resolve(baseResolved, normalized);
+  if (fullPath !== baseResolved && !fullPath.startsWith(baseResolved + path.sep)) {
+    return null;
+  }
+  return fullPath;
+}
+
+function safeUnlinkFile(filePath) {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch (err) {
+    console.warn('[SubmissionFile] Không thể xóa tệp tạm:', err.message);
+  }
+}
+
+function isAllowedExtension(ext, customAllowedList = null) {
+  const cleanExt = String(ext || '').trim().toLowerCase();
+  if (!cleanExt || !cleanExt.startsWith('.')) return false;
+  if (BLOCKED_SUBMISSION_EXTENSIONS.has(cleanExt)) return false;
+  if (!ALLOWED_SUBMISSION_EXTENSIONS.has(cleanExt)) return false;
+  if (Array.isArray(customAllowedList) && customAllowedList.length > 0) {
+    const normSet = new Set(
+      customAllowedList
+        .map((x) => {
+          const s = String(x || '').trim().toLowerCase();
+          return s ? (s.startsWith('.') ? s : `.${s}`) : '';
+        })
+        .filter(Boolean)
+    );
+    if (normSet.size > 0 && !normSet.has(cleanExt)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
+
+async function readHeadBytes(filePath, length = 16) {
+  const fh = await fsp.open(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(length);
+    const { bytesRead } = await fh.read(buf, 0, length, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
+function validateMagicBytes(ext, headBuf) {
+  const e = String(ext || '').toLowerCase();
+  if (!headBuf || headBuf.length === 0) {
+    return { valid: false, code: 'EMPTY_FILE', message: 'Tệp rỗng (0 byte), không có dữ liệu bên trong!' };
+  }
+  // Chặn tệp thực thi PE (Windows .exe/.dll = 'MZ') hoặc ELF Linux ('\x7fELF') bị đổi đuôi giả mạo
+  if (headBuf.length >= 2 && headBuf[0] === 0x4d && headBuf[1] === 0x5a) {
+    return {
+      valid: false,
+      code: 'EXECUTABLE_SIGNATURE_BLOCKED',
+      message: 'Phát hiện chữ ký tệp thực thi (.exe/.dll) bị đổi đuôi — hệ thống từ chối để bảo đảm an toàn!',
+    };
+  }
+  if (headBuf.length >= 4 && headBuf[0] === 0x7f && headBuf[1] === 0x45 && headBuf[2] === 0x4c && headBuf[3] === 0x46) {
+    return {
+      valid: false,
+      code: 'EXECUTABLE_SIGNATURE_BLOCKED',
+      message: 'Phát hiện chữ ký tệp nhị phân thực thi ELF bị đổi đuôi — hệ thống từ chối!',
+    };
+  }
+
+  if (e === '.pdf') {
+    if (headBuf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .pdf không đúng cấu trúc PDF hợp lệ!' };
+    }
+  } else if (ZIP_OFFICE_EXTENSIONS.has(e)) {
+    const isPkZip = headBuf.length >= 4 && headBuf[0] === 0x50 && headBuf[1] === 0x4b && (
+      (headBuf[2] === 0x03 && headBuf[3] === 0x04) ||
+      (headBuf[2] === 0x05 && headBuf[3] === 0x06) ||
+      (headBuf[2] === 0x07 && headBuf[3] === 0x08)
+    );
+    if (!isPkZip) {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: `Tệp ${e} không đúng chữ ký định dạng nén ZIP/OOXML!` };
+    }
+  } else if (e === '.png') {
+    const isPng = headBuf.length >= 8 &&
+      headBuf[0] === 0x89 && headBuf[1] === 0x50 && headBuf[2] === 0x4e && headBuf[3] === 0x47;
+    if (!isPng) {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .png không đúng chữ ký hình ảnh PNG!' };
+    }
+  } else if (e === '.jpg' || e === '.jpeg') {
+    const isJpg = headBuf.length >= 3 && headBuf[0] === 0xff && headBuf[1] === 0xd8 && headBuf[2] === 0xff;
+    if (!isJpg) {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .jpg/.jpeg không đúng chữ ký hình ảnh JPEG!' };
+    }
+  } else if (e === '.webp') {
+    const isWebp = headBuf.length >= 12 &&
+      headBuf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      headBuf.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isWebp) {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .webp không đúng chữ ký hình ảnh WEBP!' };
+    }
+  } else if (e === '.rar') {
+    const isRar = headBuf.length >= 6 && headBuf.subarray(0, 4).toString('ascii') === 'Rar!';
+    if (!isRar) {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .rar không đúng chữ ký nén RAR!' };
+    }
+  } else if (e === '.7z') {
+    const is7z = headBuf.length >= 6 &&
+      headBuf[0] === 0x37 && headBuf[1] === 0x7a && headBuf[2] === 0xbc && headBuf[3] === 0xaf && headBuf[4] === 0x27 && headBuf[5] === 0x1c;
+    if (!is7z) {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .7z không đúng chữ ký nén 7-Zip!' };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Kiểm tra toàn diện nội dung tệp tải lên:
+ * 1. Tệp 0 byte
+ * 2. Magic Bytes (chặn .exe đổi đuôi, tệp giả định dạng)
+ * 3. Tệp mã nguồn/văn bản rỗng toàn khoảng trắng
+ * 4. Tệp .zip: kiểm tra cấu trúc hỏng, rỗng (chỉ chứa thư mục hoặc rác __MACOSX),
+ *    Zip Bomb (> 300MB giải nén hoặc > 5000 file), và phát hiện thư mục rác build (node_modules...)
+ */
+async function inspectUploadedSubmissionFile(filePath, ext, { rejectBuildJunkInZip = false } = {}) {
+  const stat = await fsp.stat(filePath);
+  if (!stat.size || stat.size <= 0) {
+    return {
+      ok: false,
+      code: 'EMPTY_FILE',
+      message: 'Tệp rỗng (0 byte), không có dữ liệu bài làm bên trong!',
+    };
+  }
+
+  const headBuf = await readHeadBytes(filePath, 16);
+  const sigCheck = validateMagicBytes(ext, headBuf);
+  if (!sigCheck.valid) {
+    return { ok: false, code: sigCheck.code, message: sigCheck.message };
+  }
+
+  const lowerExt = String(ext || '').toLowerCase();
+
+  if (TEXT_CONTENT_EXTENSIONS.has(lowerExt)) {
+    const sampleSize = Math.min(stat.size, 65536);
+    const fh = await fsp.open(filePath, 'r');
+    let textSample = '';
+    try {
+      const buf = Buffer.alloc(sampleSize);
+      const { bytesRead } = await fh.read(buf, 0, sampleSize, 0);
+      textSample = buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await fh.close();
+    }
+    if (!textSample.replace(/^\uFEFF/, '').trim()) {
+      return {
+        ok: false,
+        code: 'EMPTY_TEXT_CONTENT',
+        message: 'Tệp mã nguồn / văn bản không chứa nội dung (toàn khoảng trắng hoặc rỗng)!',
+      };
+    }
+  }
+
+  let archiveSummary = null;
+  const warnings = [];
+
+  if (lowerExt === '.zip') {
+    let zip;
+    try {
+      const rawBuf = await fsp.readFile(filePath);
+      zip = await JSZip.loadAsync(rawBuf);
+    } catch {
+      return {
+        ok: false,
+        code: 'CORRUPT_ARCHIVE',
+        message: 'Tệp .zip bị hỏng hoặc không đúng cấu trúc nén hợp lệ!',
+      };
+    }
+
+    let validFileCount = 0;
+    let totalEntries = 0;
+    let totalUncompressedBytes = 0;
+    const sampleFiles = [];
+    const junkFoundSet = new Set();
+
+    for (const [entryName, entry] of Object.entries(zip.files)) {
+      totalEntries += 1;
+      if (totalEntries > MAX_ZIP_ENTRIES) {
+        return {
+          ok: false,
+          code: 'ARCHIVE_LIMIT_EXCEEDED',
+          message: `Tệp .zip chứa quá nhiều mục (> ${MAX_ZIP_ENTRIES} tệp). Vui lòng loại bỏ thư mục thư viện (như node_modules, venv, .git) trước khi nén!`,
+        };
+      }
+
+      const normEntry = String(entryName || '').replace(/\\/g, '/');
+      for (const jp of ZIP_BUILD_JUNK_PATTERNS) {
+        if (jp.regex.test(normEntry)) {
+          junkFoundSet.add(jp.name);
+        }
+      }
+
+      if (entry.dir) continue;
+      if (ZIP_IGNORED_PATTERNS.some((p) => p.test(normEntry))) continue;
+
+      const uncompressed = Number(entry._data?.uncompressedSize || 0);
+      totalUncompressedBytes += uncompressed;
+      if (totalUncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        return {
+          ok: false,
+          code: 'ARCHIVE_LIMIT_EXCEEDED',
+          message: 'Tổng dung lượng sau giải nén của tệp .zip vượt quá giới hạn an toàn (300 MB). Vui lòng loại bỏ thư mục build/thư viện nặng!',
+        };
+      }
+
+      validFileCount += 1;
+      if (sampleFiles.length < 5) {
+        sampleFiles.push(normEntry);
+      }
+    }
+
+    if (validFileCount === 0) {
+      return {
+        ok: false,
+        code: 'EMPTY_ARCHIVE',
+        message: 'Tệp nén .zip đang rỗng (không có tệp bài làm hợp lệ nào bên trong)!',
+      };
+    }
+
+    // Kiểm tra trường hợp mọi file bên trong đều 0 byte (nếu metadata nén có trường uncompressedSize)
+    const hasUncompressedMeta = Object.values(zip.files).some(
+      (entry) => !entry.dir && entry._data && typeof entry._data.uncompressedSize === 'number'
+    );
+    if (hasUncompressedMeta && totalUncompressedBytes <= 0) {
+      return {
+        ok: false,
+        code: 'EMPTY_ARCHIVE',
+        message: 'Tất cả tệp bên trong tệp nén .zip đều rỗng (0 byte)!',
+      };
+    }
+
+    const junkDirs = Array.from(junkFoundSet);
+    if (junkDirs.length > 0) {
+      if (rejectBuildJunkInZip) {
+        return {
+          ok: false,
+          code: 'ZIP_CONTAINS_BUILD_JUNK',
+          message: `Tệp .zip chứa thư mục thư viện/build không cần thiết (${junkDirs.join(', ')}). Vui lòng xóa trước khi nén nộp bài!`,
+        };
+      }
+      warnings.push(
+        `Lưu ý: Tệp .zip có chứa thư mục nặng (${junkDirs.join(', ')}). Khuyến nghị xóa trước khi nén để tải nhanh hơn.`
+      );
+    }
+
+    archiveSummary = {
+      fileCount: validFileCount,
+      totalUncompressedBytes,
+      sampleFiles,
+      junkDirsDetected: junkDirs,
+    };
+  }
+
+  return {
+    ok: true,
+    size: stat.size,
+    archiveSummary,
+    warnings,
+  };
+}
+
+/**
+ * Kiểm tra quy tắc đặt tên tệp (nếu đề/ca thi có quy định).
+ * Hỗ trợ:
+ * - NONE: Không ràng buộc
+ * - STARTS_WITH_MSSV: Bắt buộc bắt đầu bằng đúng MSSV của thí sinh đang thi (chặn nộp nhầm file của bạn khác)
+ * - MSSV_UNDERSCORE: <MSSV>_<noi_dung>.<ext> (không dấu, không khoảng trắng)
+ * - CUSTOM_REGEX: Biểu thức chính quy do giảng viên nhập (hỗ trợ placeholder {MSSV})
+ */
+function validateFilenameRule({ originalName, studentCode = '', filenameRule = 'NONE', customFilenameRegex = '' }) {
+  const rule = String(filenameRule || 'NONE').trim().toUpperCase();
+  const baseName = path.basename(String(originalName || ''), path.extname(String(originalName || '')));
+  const cleanMssv = String(studentCode || '').trim();
+
+  if (!rule || rule === 'NONE') {
+    return { matched: true, rule: 'NONE', expectedHint: '' };
+  }
+
+  if (rule === 'STARTS_WITH_MSSV') {
+    if (!cleanMssv) {
+      return { matched: true, rule, expectedHint: 'Bắt đầu bằng MSSV của bạn' };
+    }
+    const matched = baseName.toLowerCase().startsWith(cleanMssv.toLowerCase());
+    return {
+      matched,
+      rule,
+      expectedHint: `Tên tệp phải bắt đầu bằng MSSV "${cleanMssv}" (VD: ${cleanMssv}_BaiThi.zip)`,
+    };
+  }
+
+  if (rule === 'MSSV_UNDERSCORE') {
+    const escapedMssv = cleanMssv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = cleanMssv
+      ? new RegExp(`^${escapedMssv}_[A-Za-z0-9_-]{2,}$`, 'i')
+      : /^[A-Za-z0-9]+_[A-Za-z0-9_-]{2,}$/;
+    const matched = pattern.test(baseName);
+    return {
+      matched,
+      rule,
+      expectedHint: `Định dạng quy định: ${cleanMssv || 'MSSV'}_HoTenKhongDau_BaiThi (không dấu, không khoảng trắng)`,
+    };
+  }
+
+  if (rule === 'CUSTOM_REGEX' && customFilenameRegex) {
+    try {
+      const escapedMssv = cleanMssv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const compiledStr = String(customFilenameRegex).replace(/\{MSSV\}/gi, escapedMssv);
+      const regex = new RegExp(compiledStr);
+      const matched = regex.test(baseName) || regex.test(String(originalName || ''));
+      return {
+        matched,
+        rule,
+        expectedHint: `Tên tệp phải khớp mẫu quy định: ${customFilenameRegex}`,
+      };
+    } catch {
+      return { matched: true, rule, expectedHint: '' };
+    }
+  }
+
+  return { matched: true, rule, expectedHint: '' };
+}
+
+const WHOLE_EXAM_FILE_KEY = '__WHOLE_EXAM__';
+
+/**
+ * Tạo tên tệp ẩn danh theo Mã phách (RULE-SEC-02).
+ * VD: blindCode = "PHACH_9A2F81", questionStt = 1, ext = ".zip" -> "PHACH_9A2F81_Cau1.zip"
+ * Hoặc nếu isWholeExam = true -> "PHACH_9A2F81_BaiLamChung.zip"
+ */
+function buildBlindFileName({ blindCode = 'PHACH', questionStt = 1, ext = '', isWholeExam = false }) {
+  const cleanBlind = sanitizePathSegment(blindCode, 'PHACH');
+  const prefix = cleanBlind.toUpperCase().startsWith('PHACH') ? cleanBlind : `PHACH_${cleanBlind}`;
+  const cleanExt = String(ext || '').trim().toLowerCase();
+  if (isWholeExam) {
+    return `${prefix}_BaiLamChung${cleanExt}`;
+  }
+  return `${prefix}_Cau${Number(questionStt) || 1}${cleanExt}`;
+}
+
+/**
+ * Che danh tính tên tệp khi Giảng viên đang chấm rọc phách (RULE-SEC-02).
+ * Chỉ để lộ fileName gốc cho chính thí sinh sở hữu hoặc sau khi ca thi APPROVED/PUBLISHED.
+ */
+function maskSubmissionAnswerForRole(answerVal, { isIdentityRevealed = false, blindCode = 'PHACH', questionStt = 1, isOwnerStudent = false, isWholeExam = false } = {}) {
+  if (!answerVal || typeof answerVal !== 'object' || Array.isArray(answerVal)) {
+    return answerVal;
+  }
+  const hasFile = Boolean(answerVal.storageName || answerVal.fileUrl || answerVal.fileName);
+  if (!hasFile) return answerVal;
+
+  const ext = answerVal.fileExt || path.extname(String(answerVal.fileName || '')) || '';
+  const blindFileName = answerVal.blindFileName || buildBlindFileName({ blindCode, questionStt, ext, isWholeExam });
+
+  if (isOwnerStudent || isIdentityRevealed) {
+    return {
+      ...answerVal,
+      blindFileName,
+      isFilenameMasked: false,
+    };
+  }
+
+  // Đang chấm rọc phách: ẩn hoàn toàn fileName gốc của thí sinh (tránh lộ MSSV/Họ tên)
+  return {
+    ...answerVal,
+    fileName: blindFileName,
+    blindFileName,
+    originalFileName: undefined,
+    isFilenameMasked: true,
+  };
+}
+
+/**
+ * Pre-Upload Disk Guard: kiểm tra dung lượng trống thực tế của ổ đĩa chứa thư mục bài nộp
+ * bằng fs.promises.statfs (Node 18+/24) để chặn sớm HTTP 507 trước khi ghi tràn đĩa.
+ */
+async function checkDiskCapacity(incomingBytes = 0, { minFreeDiskMB = MIN_FREE_DISK_MB } = {}) {
+  ensureSubmissionDir();
+  try {
+    if (typeof fsp.statfs !== 'function') {
+      return { ok: true, supported: false };
+    }
+    const stats = await fsp.statfs(SUBMISSION_UPLOAD_DIR);
+    const blockSize = Number(stats.bsize || 4096);
+    const totalBytes = Number(stats.blocks || 0) * blockSize;
+    const freeBytes = Number(stats.bavail ?? stats.bfree ?? 0) * blockSize;
+    const minReserveBytes = Math.max(64, Number(minFreeDiskMB || MIN_FREE_DISK_MB)) * 1024 * 1024;
+    const projectedFreeBytes = freeBytes - Math.max(0, Number(incomingBytes) || 0);
+    const ok = projectedFreeBytes >= minReserveBytes;
+
+    return {
+      ok,
+      supported: true,
+      totalBytes,
+      freeBytes,
+      freeMB: Math.round(freeBytes / (1024 * 1024)),
+      totalMB: Math.round(totalBytes / (1024 * 1024)),
+      minFreeDiskMB: Math.round(minReserveBytes / (1024 * 1024)),
+      usagePercent: totalBytes > 0 ? Math.round(((totalBytes - freeBytes) / totalBytes) * 1000) / 10 : 0,
+    };
+  } catch (err) {
+    console.warn('[DiskGuard] Không thể đọc statfs:', err.message);
+    return { ok: true, supported: false, error: err.message };
+  }
+}
+
+async function computeDirectoryStats(dirPath) {
+  let fileCount = 0;
+  let totalBytes = 0;
+  if (!fs.existsSync(dirPath)) return { fileCount, totalBytes };
+
+  const walk = async (cur) => {
+    const entries = await fsp.readdir(cur, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      if (ent.isDirectory()) {
+        await walk(full);
+      } else if (ent.isFile()) {
+        const st = await fsp.stat(full);
+        fileCount += 1;
+        totalBytes += st.size;
+      }
+    }
+  };
+  await walk(dirPath);
+  return { fileCount, totalBytes };
+}
+
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
+ * Ánh xạ tên phần mềm thực hành phổ biến sang executable chuẩn Windows cho Safe Exam Browser (.seb)
+ */
+const COMMON_APP_EXECUTABLES = {
+  'vs code': { executable: 'Code.exe', title: 'Visual Studio Code' },
+  'visual studio code': { executable: 'Code.exe', title: 'Visual Studio Code' },
+  'visual studio': { executable: 'devenv.exe', title: 'Microsoft Visual Studio' },
+  'visual paradigm': { executable: 'Visual Paradigm.exe', title: 'Visual Paradigm' },
+  'microsoft word': { executable: 'WINWORD.EXE', title: 'Microsoft Word' },
+  'word': { executable: 'WINWORD.EXE', title: 'Microsoft Word' },
+  'microsoft excel': { executable: 'EXCEL.EXE', title: 'Microsoft Excel' },
+  'excel': { executable: 'EXCEL.EXE', title: 'Microsoft Excel' },
+  'mysql workbench': { executable: 'MySQLWorkbench.exe', title: 'MySQL Workbench' },
+  'ssms': { executable: 'Ssms.exe', title: 'SQL Server Management Studio' },
+  'postman': { executable: 'Postman.exe', title: 'Postman' },
+  'pycharm': { executable: 'pycharm64.exe', title: 'PyCharm' },
+  'intellij': { executable: 'idea64.exe', title: 'IntelliJ IDEA' },
+  'dev-c++': { executable: 'devcpp.exe', title: 'Dev-C++' },
+  'code::blocks': { executable: 'codeblocks.exe', title: 'Code::Blocks' },
+  // Ứng dụng chat / AI / điều khiển từ xa / quay màn hình / trình duyệt thường bị cấm
+  'zalo': { executable: 'Zalo.exe', title: 'Zalo' },
+  'discord': { executable: 'Discord.exe', title: 'Discord' },
+  'telegram': { executable: 'Telegram.exe', title: 'Telegram' },
+  'messenger': { executable: 'Messenger.exe', title: 'Messenger' },
+  'microsoft teams': { executable: 'ms-teams.exe', title: 'Microsoft Teams' },
+  'teams': { executable: 'ms-teams.exe', title: 'Microsoft Teams' },
+  'skype': { executable: 'Skype.exe', title: 'Skype' },
+  'chatgpt': { executable: 'ChatGPT.exe', title: 'ChatGPT Desktop' },
+  'anydesk': { executable: 'AnyDesk.exe', title: 'AnyDesk' },
+  'teamviewer': { executable: 'TeamViewer.exe', title: 'TeamViewer' },
+  'ultraviewer': { executable: 'UltraViewer_Desktop.exe', title: 'UltraViewer' },
+  'rustdesk': { executable: 'rustdesk.exe', title: 'RustDesk' },
+  'obs': { executable: 'obs64.exe', title: 'OBS Studio' },
+  'obs studio': { executable: 'obs64.exe', title: 'OBS Studio' },
+  'chrome': { executable: 'chrome.exe', title: 'Google Chrome' },
+  'google chrome': { executable: 'chrome.exe', title: 'Google Chrome' },
+  'edge': { executable: 'msedge.exe', title: 'Microsoft Edge' },
+  'microsoft edge': { executable: 'msedge.exe', title: 'Microsoft Edge' },
+  'firefox': { executable: 'firefox.exe', title: 'Mozilla Firefox' },
+  'coc coc': { executable: 'browser.exe', title: 'Cốc Cốc' },
+  'cốc cốc': { executable: 'browser.exe', title: 'Cốc Cốc' },
+  'snipping tool': { executable: 'SnippingTool.exe', title: 'Snipping Tool' },
+};
+
+/**
+ * Sinh tệp cấu hình Safe Exam Browser (.seb / plist XML) từ chính cấu hình
+ * allowedExternalApps, prohibitedExternalApps và allowedWebDomains của ca thi.
+ */
+function buildSebConfigXml({
+  examUrl,
+  sessionCode,
+  allowedExternalApps = [],
+  prohibitedExternalApps = [],
+  allowedWebDomains = [],
+}) {
+  const safeApps = Array.isArray(allowedExternalApps) ? allowedExternalApps.filter(Boolean) : [];
+  const safeProhibited = Array.isArray(prohibitedExternalApps) ? prohibitedExternalApps.filter(Boolean) : [];
+  const safeDomains = Array.isArray(allowedWebDomains) ? allowedWebDomains.filter(Boolean) : [];
+
+  const permittedProcessesXml = safeApps
+    .map((rawApp) => {
+      const label = String(rawApp).trim();
+      const mapped = COMMON_APP_EXECUTABLES[label.toLowerCase()];
+      const exe = mapped ? mapped.executable : (label.toLowerCase().endsWith('.exe') ? label : `${label}.exe`);
+      const title = mapped ? mapped.title : label;
+      return `      <dict>
+        <key>active</key><true/>
+        <key>allowUserToChooseApp</key><false/>
+        <key>autostart</key><false/>
+        <key>executable</key><string>${escapeXml(exe)}</string>
+        <key>iconInTaskbar</key><true/>
+        <key>os</key><integer>1</integer>
+        <key>strongKill</key><false/>
+        <key>title</key><string>${escapeXml(title)}</string>
+      </dict>`;
+    })
+    .join('\n');
+
+  const prohibitedProcessesXml = safeProhibited
+    .map((rawApp) => {
+      const label = String(rawApp).trim();
+      const mapped = COMMON_APP_EXECUTABLES[label.toLowerCase()];
+      const exe = mapped ? mapped.executable : (label.toLowerCase().endsWith('.exe') ? label : `${label}.exe`);
+      const title = mapped ? mapped.title : label;
+      return `      <dict>
+        <key>active</key><true/>
+        <key>currentUser</key><true/>
+        <key>executable</key><string>${escapeXml(exe)}</string>
+        <key>os</key><integer>1</integer>
+        <key>strongKill</key><true/>
+        <key>title</key><string>${escapeXml(title)}</string>
+        <key>windowHandlingProcess</key><string></string>
+      </dict>`;
+    })
+    .join('\n');
+
+  const urlFilterRulesXml = [
+    // Luôn cho phép origin của hệ thống thi ExamGuard
+    `      <dict>
+        <key>action</key><integer>1</integer>
+        <key>active</key><true/>
+        <key>expression</key><string>${escapeXml(examUrl)}*</string>
+        <key>regex</key><false/>
+      </dict>`,
+    ...safeDomains.map((dom) => {
+      const cleanDom = String(dom).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+      return `      <dict>
+        <key>action</key><integer>1</integer>
+        <key>active</key><true/>
+        <key>expression</key><string>*://${escapeXml(cleanDom)}/*</string>
+        <key>regex</key><false/>
+      </dict>`;
+    }),
+  ].join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>startURL</key>
+    <string>${escapeXml(examUrl)}</string>
+    <key>sebConfigPurpose</key>
+    <integer>0</integer>
+    <key>examSessionClearCookiesOnEnd</key>
+    <true/>
+    <key>allowQuit</key>
+    <false/>
+    <key>enableRightMouse</key>
+    <false/>
+    <key>allowVirtualMachine</key>
+    <false/>
+    <key>browserWindowAllowReload</key>
+    <true/>
+    <key>allowUpload</key>
+    <true/>
+    <key>allowDownUploads</key>
+    <true/>
+    <key>URLFilterEnable</key>
+    <true/>
+    <key>URLFilterEnableContentFilter</key>
+    <false/>
+    <key>URLFilterRules</key>
+    <array>
+${urlFilterRulesXml}
+    </array>
+    <key>showTaskBar</key>
+    <true/>
+    <key>allowSwitchToApplications</key>
+    <${safeApps.length > 0 ? 'true' : 'false'}/>
+    <key>permittedProcesses</key>
+    <array>
+${permittedProcessesXml}
+    </array>
+    <key>prohibitedProcesses</key>
+    <array>
+${prohibitedProcessesXml}
+    </array>
+    <key>examGuardSessionCode</key>
+    <string>${escapeXml(sessionCode || 'EXAM')}</string>
+  </dict>
+</plist>
+`;
+}
+
+module.exports = {
+  SUBMISSION_UPLOAD_DIR,
+  WHOLE_EXAM_FILE_KEY,
+  SYSTEM_MAX_FILE_MB,
+  SYSTEM_MAX_FILE_BYTES,
+  MIN_FREE_DISK_MB,
+  ALLOWED_SUBMISSION_EXTENSIONS,
+  BLOCKED_SUBMISSION_EXTENSIONS,
+  IMAGE_EXTENSIONS,
+  ensureSubmissionDir,
+  getSessionSubmissionSubdir,
+  resolveSafeSubmissionPath,
+  safeUnlinkFile,
+  isAllowedExtension,
+  computeFileSha256,
+  validateMagicBytes,
+  inspectUploadedSubmissionFile,
+  validateFilenameRule,
+  buildBlindFileName,
+  maskSubmissionAnswerForRole,
+  checkDiskCapacity,
+  computeDirectoryStats,
+  withInspectionConcurrencyGuard,
+  buildSebConfigXml,
+  COMMON_APP_EXECUTABLES,
+};

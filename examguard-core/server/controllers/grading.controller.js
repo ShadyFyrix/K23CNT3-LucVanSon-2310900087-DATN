@@ -4,6 +4,24 @@ const ExamStudent = require('../models/examStudent.model');
 const ExamSubmission = require('../models/examSubmission.model');
 const mongoose = require('mongoose');
 const { emitMasterEventAsync } = require('../services/masterWebhook.service');
+const similarityService = require('../services/submissionSimilarity.service');
+
+// [GET] /api/grading/similarity/:sessionId?threshold=0.6
+// L\u1edbp 5: So s\u00e1nh \u0111\u1ed9 gi\u1ed1ng b\u00e0i n\u1ed9p (m\u00e3 ngu\u1ed3n/vi\u1ebft/t\u1ec7p n\u00e9n) \u2014 \u1ea9n danh theo m\u00e3 ph\u00e1ch tr\u01b0\u1edbc khi c\u00f4ng b\u1ed1 \u0111i\u1ec3m
+exports.getSimilarityReport = async (req, res) => {
+  try {
+    const { sessionId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(String(sessionId))) {
+      return res.status(400).json({ success: false, message: 'sessionId kh\u00f4ng h\u1ee3p l\u1ec7!' });
+    }
+    const rawThreshold = Number(req.query.threshold);
+    const threshold = Number.isFinite(rawThreshold) ? Math.min(1, Math.max(0.3, rawThreshold)) : 0.6;
+    const data = await similarityService.analyzeSessionSimilarity(sessionId, { threshold });
+    return res.json({ success: true, data });
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message });
+  }
+};
 
 /**
  * =========================================================================

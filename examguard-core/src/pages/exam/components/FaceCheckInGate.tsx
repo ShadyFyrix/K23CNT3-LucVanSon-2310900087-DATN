@@ -55,6 +55,7 @@ interface FaceCheckInGateProps {
   studentHasKyc?: boolean;
   deviceChanged?: boolean;
   faceSimilarity: number | null;
+  faceTrackingIntervalMs?: number;
   onFaceCheckIn: () => void;
   onBackToLobby?: () => void;
   onRetryCamera?: () => void;
@@ -76,6 +77,7 @@ export const FaceCheckInGate: React.FC<FaceCheckInGateProps> = ({
   studentHasKyc = true,
   deviceChanged = false,
   faceSimilarity,
+  faceTrackingIntervalMs = 380,
   onFaceCheckIn,
   onBackToLobby,
   onRetryCamera
@@ -202,6 +204,7 @@ export const FaceCheckInGate: React.FC<FaceCheckInGateProps> = ({
               videoRef={localVideoRef}
               cameraActive={cameraActive}
               scanStatus={scanStatus}
+              pollIntervalMs={faceTrackingIntervalMs}
               similarity={faceSimilarity}
               mirrored={mirrored}
               onStatusChange={setTrackingStatus}

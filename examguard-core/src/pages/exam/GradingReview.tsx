@@ -12,12 +12,15 @@ import {
   ShieldCheck,
   ChevronRight,
   Loader2,
-  Layers
+  Layers,
+  Download,
+  ExternalLink
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../../api/apiClient';
 import { Modal } from '../../components/Modal';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { SimilarityReportModal } from './components/SimilarityReportModal';
 
 interface StudentRow {
   id: string;
@@ -34,6 +37,13 @@ interface StudentRow {
   disciplinePenalty?: 'NONE' | 'REPRIMAND_25' | 'WARNING_50' | 'SUSPENSION_0';
   disciplineReason?: string;
   totalCorrect: string;
+  wholeExamFile?: {
+    fileUrl?: string;
+    fileName?: string;
+    blindFileName?: string;
+    isFilenameMasked?: boolean;
+  } | null;
+  fileSubmissionCount?: number;
   submittedAt: string;
 }
 
@@ -58,6 +68,7 @@ interface WorkspaceData {
     totalStudents: number;
     gradingStatus: 'NOT_GRADED' | 'AUTO_GRADED' | 'REVIEWING' | 'APPROVED' | 'PUBLISHED';
     isIdentityRevealed?: boolean;
+    uploadScope?: 'PER_QUESTION' | 'WHOLE_EXAM';
     appealDeadline?: string;
     reviewNotes?: string;
   };
@@ -83,6 +94,7 @@ export default function GradingReview() {
   const [isRecalculating, setIsRecalculating] = useState(false);
   const [isApproving, setIsApproving] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [showSimilarity, setShowSimilarity] = useState(false);
 
   // Danh mục toàn bộ ca thi để chuyển đổi linh hoạt
   const [sessionList, setSessionList] = useState<any[]>([]);
@@ -269,6 +281,11 @@ export default function GradingReview() {
 
   return (
     <div className="space-y-6 font-sans">
+      <SimilarityReportModal
+        isOpen={showSimilarity}
+        onClose={() => setShowSimilarity(false)}
+        sessionId={session.id}
+      />
       <div className="space-y-5">
         {/* ── 1. HEADER MONOGRAPH ── */}
         <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-[var(--color-rule)]">
@@ -318,6 +335,16 @@ export default function GradingReview() {
                   ))}
                 </select>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setShowSimilarity(true)}
+                className="px-3 py-1.5 rounded-lg eg-glass-pill text-xs flex items-center space-x-1.5 cursor-pointer shrink-0"
+                title="So sánh độ giống bài nộp giữa các thí sinh trong ca thi"
+              >
+                <Layers className="w-3.5 h-3.5 text-[var(--color-electric)]" aria-hidden="true" />
+                <span>Rà soát độ giống bài</span>
+              </button>
 
               <button
                 type="button"
@@ -512,13 +539,14 @@ export default function GradingReview() {
                   <th className="py-3 px-4 text-right">Điểm Chốt</th>
                   <th className="py-3 px-4 text-center">Điểm Uy Tín</th>
                   <th className="py-3 px-4 text-center">Kỷ Luật Quy Chế</th>
+                  <th className="py-3 px-4 text-center">Bài Nộp &amp; Tệp</th>
                   <th className="py-3 px-4 text-center">Trạng Thái</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-rule)] text-[var(--color-ink-2)] font-medium">
                 {filteredStudents.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="py-12 px-4 text-center text-[var(--color-muted)]">
+                    <td colSpan={12} className="py-12 px-4 text-center text-[var(--color-muted)]">
                       Chưa có bài thi hoặc không tìm thấy mã phách phù hợp trong ca thi này.
                     </td>
                   </tr>
@@ -589,6 +617,50 @@ export default function GradingReview() {
                         <option value="WARNING_50">Cảnh cáo (-50%)</option>
                         <option value="SUSPENSION_0">Đình chỉ (0đ)</option>
                       </select>
+                    </td>
+                    <td className="py-3 px-4 text-center">
+                      <div className="flex items-center justify-center gap-1.5">
+                        {st.wholeExamFile?.fileUrl && (
+                          <button
+                            type="button"
+                            title={`Tải tệp chung: ${st.wholeExamFile.fileName || st.wholeExamFile.blindFileName || 'bai-lam-chung'}`}
+                            onClick={async () => {
+                              try {
+                                const res = await apiClient.get(st.wholeExamFile!.fileUrl!, { responseType: 'blob' });
+                                const disp = String(res.headers?.['content-disposition'] || '');
+                                const utfMatch = disp.match(/filename\*=UTF-8''([^;]+)/i);
+                                const asciiMatch = disp.match(/filename="([^"]+)"/i);
+                                const dlName = utfMatch
+                                  ? decodeURIComponent(utfMatch[1])
+                                  : asciiMatch
+                                  ? asciiMatch[1]
+                                  : (st.wholeExamFile?.fileName || 'bai-lam-chung');
+                                const url = window.URL.createObjectURL(new Blob([res.data]));
+                                const a = document.createElement('a');
+                                a.href = url;
+                                a.download = dlName;
+                                a.click();
+                                window.URL.revokeObjectURL(url);
+                              } catch {
+                                toast.error('Không thể tải tệp bài làm chung!');
+                              }
+                            }}
+                            className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>Tải tệp</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/exam-result/${st.id}?asLecturer=true`)}
+                          className="px-2 py-1 rounded-lg bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-ink)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          title="Mở chi tiết bài làm để xem & chấm từng câu"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Xem bài</span>
+                        </button>
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-center">
                       <span className="px-2 py-0.5 bg-[var(--color-paper-2)] text-[var(--color-ink-2)] rounded-full text-[11px] font-medium border border-[var(--color-rule)]">

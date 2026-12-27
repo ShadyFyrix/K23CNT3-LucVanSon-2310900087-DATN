@@ -9,6 +9,8 @@ const Student = require('../models/student.model');
 const Teacher = require('../models/teacher.model');
 const User = require('../models/user.model');
 const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
+const { mysqlPool } = require('../configs/mysql');
+const { WHOLE_EXAM_FILE_KEY, maskSubmissionAnswerForRole } = require('../utils/submissionFile.helper');
 
 /**
  * =========================================================================
@@ -81,12 +83,27 @@ class GradingService {
     const submissions = await ExamSubmission.find({ session: sessionId }).populate('examStudent');
     let gradedCount = 0;
 
+    const sessionUploadScope = ['PER_QUESTION', 'WHOLE_EXAM'].includes(
+      String(session.proctorConfig?.submissionPolicy?.uploadScope || '').toUpperCase()
+    )
+      ? String(session.proctorConfig.submissionPolicy.uploadScope).toUpperCase()
+      : (session.proctorConfig?.externalAppMode === true ? 'WHOLE_EXAM' : 'PER_QUESTION');
+
     for (const sub of submissions) {
       let autoTotal = 0;
       let correct = 0;
       let wrong = 0;
       let skipped = 0;
       const questionResults = [];
+      const wholeEntry = sub.answers?.get
+        ? sub.answers.get(WHOLE_EXAM_FILE_KEY)
+        : sub.answers?.[WHOLE_EXAM_FILE_KEY];
+      const hasWholeExamFile = Boolean(
+        sessionUploadScope === 'WHOLE_EXAM' &&
+        wholeEntry &&
+        typeof wholeEntry === 'object' &&
+        (wholeEntry.fileUrl || wholeEntry.storageName)
+      );
 
       for (let i = 0; i < examPaper.questions.length; i++) {
         const q = examPaper.questions[i];
@@ -98,7 +115,12 @@ class GradingService {
           ? await strategy.evaluateAsync(q, studentChoice)
           : strategy.evaluate(q, studentChoice);
 
-        if (evalResult.status === 'SKIPPED') {
+        const coveredByWholeExamFile =
+          hasWholeExamFile &&
+          q.type === 'ESSAY' &&
+          ['FILE_UPLOAD', 'HYBRID_TEXT_FILE'].includes(q.submissionMethod);
+
+        if (evalResult.status === 'SKIPPED' && !coveredByWholeExamFile) {
           skipped++;
         } else if (evalResult.isCorrect) {
           correct++;
@@ -282,8 +304,32 @@ class GradingService {
 
     // Danh sách thí sinh ở định dạng Rọc phách (RULE-SEC-02: Che danh tính cho tới khi APPROVED/PUBLISHED)
     const isIdentityRevealed = ['APPROVED', 'PUBLISHED'].includes(session.gradingStatus);
+    const uploadScope = ['PER_QUESTION', 'WHOLE_EXAM'].includes(
+      String(session.proctorConfig?.submissionPolicy?.uploadScope || '').toUpperCase()
+    )
+      ? String(session.proctorConfig.submissionPolicy.uploadScope).toUpperCase()
+      : (session.proctorConfig?.externalAppMode === true ? 'WHOLE_EXAM' : 'PER_QUESTION');
+
     const studentList = students.map(st => {
       const sub = submissionMap.get(st._id.toString());
+      const ansObj = sub?.answers instanceof Map
+        ? Object.fromEntries(sub.answers.entries())
+        : (sub?.answers || {});
+      const rawWhole = ansObj[WHOLE_EXAM_FILE_KEY];
+      const wholeExamFile =
+        rawWhole && typeof rawWhole === 'object' && (rawWhole.fileUrl || rawWhole.storageName)
+          ? maskSubmissionAnswerForRole(rawWhole, {
+              isIdentityRevealed,
+              blindCode: st.blindCode,
+              questionStt: 0,
+              isOwnerStudent: false,
+              isWholeExam: true,
+            })
+          : null;
+      const fileSubmissionCount = Object.values(ansObj).filter(
+        (v) => v && typeof v === 'object' && !Array.isArray(v) && (v.fileUrl || v.storageName)
+      ).length;
+
       return {
         id: st._id,
         blindCode: st.blindCode,
@@ -305,6 +351,8 @@ class GradingService {
         biometricMonitorMode: st.biometricMonitorMode || 'KYC_1_TO_1',
         forceCheckIn: st.forceCheckIn || null,
         totalCorrect: sub ? `${sub.totalCorrect}/${questionsList.length}` : '0',
+        wholeExamFile,
+        fileSubmissionCount,
         submittedAt: st.submittedAt
       };
     });
@@ -319,6 +367,7 @@ class GradingService {
         totalStudents,
         gradingStatus: session.gradingStatus,
         isIdentityRevealed,
+        uploadScope,
         appealDeadline: session.appealDeadline,
         reviewNotes: session.reviewNotes
       },
@@ -523,7 +572,7 @@ class GradingService {
     await session.save();
 
     // Đồng bộ điểm chính thức cho toàn bộ thí sinh
-    const students = await ExamStudent.find({ session: sessionId });
+    const students = await ExamStudent.find({ session: sessionId }).populate('student', 'studentCode fullName email');
     for (const st of students) {
       const finalScore = st.adjustedScore !== null ? st.adjustedScore : st.autoGradeScore;
       st.officialScore = finalScore;
@@ -531,12 +580,72 @@ class GradingService {
       await st.save();
     }
 
+    // Best-effort đồng bộ bảng điểm đã duyệt (kèm ma_phach, muc_ky_luat) sang sổ bộ MySQL 8.0
+    const mysqlSyncedCount = await this._syncPublishedScoresToMySQL(session, students).catch(() => 0);
+
     return {
       gradingStatus: session.gradingStatus,
       appealDeadline: session.appealDeadline,
       totalStudentsPublished: students.length,
+      mysqlSyncedCount,
       message: `Đã phê duyệt và công bố bảng điểm chính thức. Thời hạn phúc khảo đến: ${deadline.toLocaleString('vi-VN')}`
     };
+  }
+
+  /**
+   * Hook đồng bộ tự động bảng điểm đã phê duyệt (officialScore, blindCode -> ma_phach,
+   * disciplinePenalty -> muc_ky_luat) từ MongoDB sang MySQL 8.0 (sinh_vien_ca_thi).
+   */
+  async _syncPublishedScoresToMySQL(session, examStudents) {
+    if (!mysqlPool || !session || !Array.isArray(examStudents) || examStudents.length === 0) {
+      return 0;
+    }
+    const conn = await mysqlPool.getConnection();
+    let synced = 0;
+    try {
+      const [caRows] = await conn.query('SELECT id FROM ca_thi WHERE ma_ca_thi = ? LIMIT 1', [session.code]);
+      if (!caRows || caRows.length === 0) {
+        return 0;
+      }
+      const caThiId = caRows[0].id;
+      for (const st of examStudents) {
+        const maSv = st.student?.studentCode;
+        if (!maSv) continue;
+        const [svRows] = await conn.query('SELECT id FROM sinh_vien WHERE ma_sv = ? LIMIT 1', [maSv]);
+        if (!svRows || svRows.length === 0) continue;
+        const sinhVienId = svRows[0].id;
+        const scoreVal = st.officialScore !== null && st.officialScore !== undefined ? Number(st.officialScore) : null;
+        const disc = ['NONE', 'REPRIMAND_25', 'WARNING_50', 'SUSPENSION_0'].includes(st.disciplinePenalty)
+          ? st.disciplinePenalty
+          : 'NONE';
+        const seatLabel = `R${st.seatRow || 1}-C${st.seatCol || 1}`;
+        await conn.query(
+          `INSERT INTO sinh_vien_ca_thi
+             (ca_thi_id, sinh_vien_id, so_bao_danh, ma_phach, vi_tri_ngoi, trang_thai, diem_uy_tin, muc_ky_luat, diem_thi)
+           VALUES (?, ?, ?, ?, ?, 'checkout', ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             ma_phach = VALUES(ma_phach),
+             trang_thai = VALUES(trang_thai),
+             diem_uy_tin = VALUES(diem_uy_tin),
+             muc_ky_luat = VALUES(muc_ky_luat),
+             diem_thi = VALUES(diem_thi)`,
+          [
+            caThiId,
+            sinhVienId,
+            String(st.candidateCode || `SBD-${sinhVienId}`).slice(0, 20),
+            st.blindCode ? String(st.blindCode).slice(0, 30) : null,
+            seatLabel,
+            Number(st.trustScore ?? 100),
+            disc,
+            scoreVal,
+          ]
+        );
+        synced += 1;
+      }
+      return synced;
+    } finally {
+      conn.release();
+    }
   }
 
   /**

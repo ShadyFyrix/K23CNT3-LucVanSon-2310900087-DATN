@@ -259,7 +259,12 @@ class CodeDebugScoringStrategy extends BaseScoringStrategy {
 class EssayScoringStrategy extends BaseScoringStrategy {
   evaluate(question, studentChoice) {
     const text = typeof studentChoice === 'string' ? studentChoice : (studentChoice?.text || '');
-    const hasFile = Boolean(studentChoice?.fileUrl || studentChoice?.fileVal);
+    const hasFile = Boolean(
+      studentChoice?.fileUrl ||
+      studentChoice?.fileVal ||
+      studentChoice?.storageName ||
+      studentChoice?.sha256
+    );
     const hasAnswer = text.trim().length > 0 || hasFile;
 
     return {

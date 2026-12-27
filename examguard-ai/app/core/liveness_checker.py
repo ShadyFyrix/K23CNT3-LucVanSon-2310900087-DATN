@@ -300,19 +300,33 @@ class LivenessChecker:
         glare_ratio = float(np.mean(glare_region > 250)) if glare_region.size > 0 else 0.0
         glare_penalty = max(0.0, 1.0 - (glare_ratio * 10.0))
 
-        composite_score = float(0.40 * norm_texture + 0.40 * chroma_score + 0.20 * glare_penalty)
+        # Multiplicative geometric fusion + hard floor gates:
+        # Chặn lỗ hổng ảnh in màu trên giấy nhám (matte paper) có chroma=1.0, glare=1.0 nhưng norm_texture thấp
+        # không thể cộng bù tuyến tính để vượt ngưỡng LIVENESS_THRESHOLD (0.52).
+        eps = 1e-4
+        composite_score = float(
+            (max(norm_texture, eps) ** 0.40)
+            * (max(chroma_score, eps) ** 0.40)
+            * (max(glare_penalty, eps) ** 0.20)
+        )
         composite_score = float(np.clip(composite_score, 0.0, 1.0))
 
-        is_live = composite_score >= active_threshold
+        texture_floor = 0.18
+        chroma_floor = 0.35
+        floor_passed = (norm_texture >= texture_floor) and (chroma_score >= chroma_floor)
+        is_live = (composite_score >= active_threshold) and floor_passed
 
         return LivenessCheck(
             is_live=is_live,
             score=round(composite_score, 3),
             details={
                 "mode": "OPENCV_MULTICUE",
+                "fusion": "geometric_weighted_with_floor",
                 "texture_score": round(texture_score, 1),
+                "norm_texture": round(norm_texture, 3),
                 "chroma_score": round(chroma_score, 3),
                 "glare_penalty": round(glare_penalty, 3),
+                "floor_passed": floor_passed,
                 "threshold": active_threshold,
             }
         )

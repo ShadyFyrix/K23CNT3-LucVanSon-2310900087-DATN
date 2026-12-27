@@ -249,9 +249,9 @@ class FaceStorage:
                         profiles[emp_id] = {
                             "employee_id": emp_id,
                             "full_name": doc.get("full_name") or emp_id,
-                            "department": doc.get("department") or "Văn phòng",
-                            "company_id": doc.get("company_id") or "CP01",
-                            "shift_id": doc.get("shift_id") or "CA_HANH_CHINH",
+                            "department": doc.get("department") or "Thí sinh",
+                            "company_id": doc.get("company_id") or "EXAMGUARD",
+                            "shift_id": doc.get("shift_id") or "CA_THI",
                             "image_path": primary_avatar,
                             "image_paths": image_paths,
                             "created_at": doc.get("created_at", "").isoformat() if isinstance(doc.get("created_at"), datetime) else str(doc.get("created_at", "")),
@@ -274,22 +274,42 @@ class FaceStorage:
             print(f"[FaceStorage] ⚠️ Lỗi đọc dữ liệu từ MongoDB: {e}")
             return False
 
+    def _get_encryption_key_bytes(self) -> Optional[bytes]:
+        raw = getattr(settings, "FACE_DB_ENCRYPTION_KEY", "") or os.getenv("FACE_DB_ENCRYPTION_KEY", "")
+        raw = str(raw).strip()
+        if not raw:
+            return None
+        import hashlib
+        return hashlib.sha256(raw.encode("utf-8")).digest()
+
     def _load_from_json(self):
         with self._lock:
             if self.db_file.exists():
                 try:
                     with open(self.db_file, "r", encoding="utf-8") as f:
                         data = json.load(f)
-                        self.profiles = data.get("profiles", {})
-                        self.alias_map = {}
-                        for canon_key, prof in self.profiles.items():
-                            self._register_aliases(
-                                canon_key,
-                                prof.get("user_id"),
-                                prof.get("employee_id"),
-                                prof.get("email"),
-                            )
-                        print(f"[FaceStorage] Đã nạp {len(self.profiles)} hồ sơ từ cache JSON ({self.db_file}).")
+                    if isinstance(data, dict) and data.get("enc") == "AES-256-GCM":
+                        key = self._get_encryption_key_bytes()
+                        if not key:
+                            print("[FaceStorage] ⚠️ File vector DB được mã hóa nhưng thiếu FACE_DB_ENCRYPTION_KEY.")
+                            self.profiles = {}
+                            return
+                        import base64
+                        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                        nonce = base64.b64decode(data["nonce"])
+                        ct = base64.b64decode(data["ciphertext"])
+                        plaintext = AESGCM(key).decrypt(nonce, ct, b"examguard-faces-v1")
+                        data = json.loads(plaintext.decode("utf-8"))
+                    self.profiles = data.get("profiles", {})
+                    self.alias_map = {}
+                    for canon_key, prof in self.profiles.items():
+                        self._register_aliases(
+                            canon_key,
+                            prof.get("user_id"),
+                            prof.get("employee_id"),
+                            prof.get("email"),
+                        )
+                    print(f"[FaceStorage] Đã nạp {len(self.profiles)} hồ sơ từ cache JSON ({self.db_file}).")
                 except Exception as e:
                     print(f"[FaceStorage] Error loading JSON vector DB: {e}")
                     self.profiles = {}
@@ -302,9 +322,28 @@ class FaceStorage:
             try:
                 self.db_file.parent.mkdir(parents=True, exist_ok=True)
                 payload = {"profiles": self.profiles, "updated_at": datetime.now().isoformat()}
+                out_obj = payload
+                key = self._get_encryption_key_bytes()
+                if key:
+                    try:
+                        import base64
+                        import secrets
+                        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+                        nonce = secrets.token_bytes(12)
+                        raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                        ct = AESGCM(key).encrypt(nonce, raw_bytes, b"examguard-faces-v1")
+                        out_obj = {
+                            "enc": "AES-256-GCM",
+                            "v": 1,
+                            "nonce": base64.b64encode(nonce).decode("ascii"),
+                            "ciphertext": base64.b64encode(ct).decode("ascii"),
+                            "updated_at": payload["updated_at"],
+                        }
+                    except ImportError:
+                        print("[FaceStorage] ⚠️ Thiếu thư viện cryptography — lưu JSON thường (cài cryptography để bật AES-256-GCM).")
                 fd, tmp_path = tempfile.mkstemp(prefix=".faces_db_", suffix=".tmp", dir=str(self.db_file.parent))
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(payload, f, indent=2, ensure_ascii=False)
+                    json.dump(out_obj, f, indent=2, ensure_ascii=False)
                 os.replace(tmp_path, self.db_file)
             except Exception as e:
                 if tmp_path and os.path.exists(tmp_path):
@@ -338,8 +377,8 @@ class FaceStorage:
         department: Optional[str],
         embeddings: Dict[str, np.ndarray],
         image_paths: Optional[Dict[str, str]] = None,
-        company_id: str = "CP01",
-        shift_id: str = "CA_HANH_CHINH"
+        company_id: str = "EXAMGUARD",
+        shift_id: str = "CA_THI"
     ) -> bool:
         """Saves employee record and all face embeddings directly into MongoDB."""
         client, collection = self._get_collection()

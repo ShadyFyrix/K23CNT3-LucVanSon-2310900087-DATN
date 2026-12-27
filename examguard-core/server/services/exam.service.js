@@ -10,6 +10,7 @@ const User = require('../models/user.model');
 const Teacher = require('../models/teacher.model');
 const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
 const { escapeRegex } = require('../configs/envValidator');
+const { WHOLE_EXAM_FILE_KEY } = require('../utils/submissionFile.helper');
 
 const DISCIPLINE_MULTIPLIERS = {
   NONE: 1.0,
@@ -401,13 +402,56 @@ class ExamService {
     }
 
     let submission = await ExamSubmission.findOne({ examStudent: examStudent._id });
+    const existingServerAnswers = submission?.answers
+      ? (submission.answers instanceof Map
+          ? Object.fromEntries(submission.answers)
+          : { ...submission.answers })
+      : {};
+
     let submittedAnswers = answers;
     if ((!submittedAnswers || Object.keys(submittedAnswers).length === 0) && bypassWindow && submission?.answers) {
-      submittedAnswers = submission.answers instanceof Map
-        ? Object.fromEntries(submission.answers)
-        : { ...submission.answers };
+      submittedAnswers = { ...existingServerAnswers };
     }
-    submittedAnswers = submittedAnswers || {};
+    submittedAnswers = submittedAnswers && typeof submittedAnswers === 'object' ? { ...submittedAnswers } : {};
+
+    // Bảo toàn tuyệt đối metadata tệp đã niêm phong trên server (storageName, sha256, blindFileName, archiveSummary...)
+    // tránh việc client gửi lại answers lúc submit ghi đè mất storageName dẫn tới lỗi 404 khi tải tệp chấm bài!
+    for (const [k, prev] of Object.entries(existingServerAnswers)) {
+      if (!prev || typeof prev !== 'object' || !prev.storageName) continue;
+      if (!(k in submittedAnswers)) {
+        // Nếu client bỏ sót key (VD: tệp chung __WHOLE_EXAM__ vừa tải lên) nhưng server đang giữ tệp chưa bị gỡ
+        submittedAnswers[k] = prev;
+        continue;
+      }
+      const incoming = submittedAnswers[k];
+      if (!incoming) continue;
+      if (typeof incoming === 'object' && incoming.fileUrl && incoming.fileUrl === prev.fileUrl) {
+        submittedAnswers[k] = {
+          ...prev,
+          ...incoming,
+          storageName: prev.storageName,
+          sha256: prev.sha256,
+          blindFileName: prev.blindFileName,
+          fileExt: prev.fileExt,
+          filenameRuleMatched: prev.filenameRuleMatched,
+          archiveSummary: prev.archiveSummary,
+          uploadHistory: prev.uploadHistory,
+        };
+      }
+    }
+
+    const sessionUploadScope = ['PER_QUESTION', 'WHOLE_EXAM'].includes(
+      String(session.proctorConfig?.submissionPolicy?.uploadScope || '').toUpperCase()
+    )
+      ? String(session.proctorConfig.submissionPolicy.uploadScope).toUpperCase()
+      : (session.proctorConfig?.externalAppMode === true ? 'WHOLE_EXAM' : 'PER_QUESTION');
+    const wholeExamEntry = submittedAnswers[WHOLE_EXAM_FILE_KEY];
+    const hasWholeExamFile = Boolean(
+      sessionUploadScope === 'WHOLE_EXAM' &&
+      wholeExamEntry &&
+      typeof wholeExamEntry === 'object' &&
+      (wholeExamEntry.fileUrl || wholeExamEntry.storageName)
+    );
 
     let autoGradeTotal = 0;
     let totalCorrect = 0;
@@ -431,7 +475,12 @@ class ExamService {
         ? await strategy.evaluateAsync(q, studentChoice)
         : strategy.evaluate(q, studentChoice);
 
-      if (evalResult.status === 'SKIPPED') {
+      const coveredByWholeExamFile =
+        hasWholeExamFile &&
+        q.type === 'ESSAY' &&
+        ['FILE_UPLOAD', 'HYBRID_TEXT_FILE'].includes(q.submissionMethod);
+
+      if (evalResult.status === 'SKIPPED' && !coveredByWholeExamFile) {
         totalSkipped++;
       } else if (evalResult.isCorrect) {
         totalCorrect++;

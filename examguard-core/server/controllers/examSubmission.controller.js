@@ -9,6 +9,9 @@
 
 const mongoose = require('mongoose');
 const crypto = require('crypto');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
 const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
 const ExamSubmission = require('../models/examSubmission.model');
@@ -16,7 +19,7 @@ const ExamPaper = require('../models/examPaper.model');
 const ExamViolation = require('../models/examViolation.model');
 const Student = require('../models/student.model');
 const examService = require('../services/exam.service');
-const { isStaffOrAdminUser, verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
+const { isStaffOrAdminUser, verifyCandidateOwnership, isUserAssignedToSession, isExamOfficeUser } = require('../middlewares/examAuth.middleware');
 const { evaluateProctorReadiness } = require('../utils/examSessionSchedule.helper');
 const { recordSessionEvent } = require('../services/examTimeline.service');
 const {
@@ -24,6 +27,70 @@ const {
   getGlobalProctorSettings,
   mergeSessionWithGlobalConfig,
 } = require('../utils/proctorConfig.helper');
+const {
+  SUBMISSION_UPLOAD_DIR,
+  WHOLE_EXAM_FILE_KEY,
+  SYSTEM_MAX_FILE_MB,
+  getSessionSubmissionSubdir,
+  resolveSafeSubmissionPath,
+  safeUnlinkFile,
+  isAllowedExtension,
+  computeFileSha256,
+  inspectUploadedSubmissionFile,
+  validateFilenameRule,
+  buildBlindFileName,
+  maskSubmissionAnswerForRole,
+  checkDiskCapacity,
+  computeDirectoryStats,
+  withInspectionConcurrencyGuard,
+  buildSebConfigXml,
+} = require('../utils/submissionFile.helper');
+
+const { checkSebLockdown } = require('../utils/sebLockdown.helper');
+const { buildLockdownKitZip, buildAllowlistPac } = require('../utils/lockdownKit.helper');
+const lockdownRuntime = require('../services/lockdownRuntime.service');
+
+/**
+ * CỔNG KHÓA MÔI TRƯỜNG THI (Lockdown Gates) — đánh giá phía server, không tin client:
+ *  1. Safe Exam Browser: xác thực ConfigKey/BrowserExamKey (SEB_REQUIRED, 403)
+ *  2. Chia sẻ toàn màn hình: phải có snapshot còn mới (SCREEN_SHARE_REQUIRED, 428)
+ *  3. ExamGuard Agent: phải có báo cáo tiến trình còn mới (AGENT_REQUIRED, 428)
+ * Trả về null nếu đạt, hoặc {status, code, message, ...} nếu bị chặn.
+ */
+function evaluateLockdownGates({ req, session, examStudent, config }) {
+  if (!config) return null;
+  const seb = checkSebLockdown(req, session, config);
+  if (seb.required && !seb.ok) {
+    return {
+      status: 403,
+      code: 'SEB_REQUIRED',
+      message: `Ca thi yêu cầu mở bằng Safe Exam Browser (tệp .seb của ca). ${seb.reason}`,
+      mode: seb.mode,
+    };
+  }
+  if (config.requireScreenShare) {
+    const interval = config.screenSnapshotIntervalSec || 20;
+    if (!lockdownRuntime.isScreenSnapshotFresh(examStudent._id, interval)) {
+      return {
+        status: 428,
+        code: 'SCREEN_SHARE_REQUIRED',
+        intervalSec: interval,
+        message: 'Ca thi yêu cầu chia sẻ TOÀN BỘ màn hình. Vui lòng bật chia sẻ màn hình để tiếp tục làm bài.',
+      };
+    }
+  }
+  if (
+    config.requireProcessAgent &&
+    !lockdownRuntime.isAgentFresh(examStudent._id, lockdownRuntime.agentMaxAgeMs(config.agentReportIntervalSec))
+  ) {
+    return {
+      status: 428,
+      code: 'AGENT_REQUIRED',
+      message: 'Ca thi yêu cầu chạy ExamGuard Agent trên máy thi. Vui lòng chạy Agent (xem hướng dẫn) rồi bấm Kiểm tra lại.',
+    };
+  }
+  return null;
+}
 
 function createSeededRng(seedStr) {
   let state = crypto.createHash('sha256').update(String(seedStr)).digest().readUInt32BE(0) || 1;
@@ -641,6 +708,55 @@ exports.getSanitizedQuestions = async (req, res) => {
     }
 
     // Pipeline bảo mật: Xóa tuyệt đối đáp án đúng & lời giải thích (hỗ trợ đủ 8 dạng câu hỏi)
+    // === CỔNG KHÓA MÔI TRƯỜNG (SEB / chia sẻ màn hình / Agent): không phát đề nếu chưa đạt ===
+    if (!isStaffOrAdminUser(req.user)) {
+      const lockGate = evaluateLockdownGates({ req, session, examStudent, config });
+      if (lockGate) {
+        return res.json({
+          success: true,
+          data: {
+            lockdownBlock: {
+              code: lockGate.code,
+              message: lockGate.message,
+              mode: lockGate.mode || null,
+              intervalSec: lockGate.intervalSec || null,
+            },
+            proctorConfig: config,
+            todaySessions,
+            nextSession,
+            hasActiveExamNow,
+            examStudent: {
+              id: examStudent._id,
+              candidateCode: examStudent.candidateCode,
+              seatRow: examStudent.seatRow,
+              seatCol: examStudent.seatCol,
+              seatPin: examStudent.seatPin,
+              trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
+              status: examStudent.status,
+            },
+            student: {
+              id: examStudent.student._id,
+              name: examStudent.student.fullName || examStudent.student.name || 'Thí sinh',
+              studentCode: examStudent.student.studentCode,
+              email: examStudent.student.email,
+            },
+            session: {
+              id: session._id,
+              code: session.code,
+              title: session.title,
+              examType: session.examType,
+              proctorConfig: config,
+              durationMinutes,
+              startTime: startTime.toISOString(),
+              endTime: endTime.toISOString(),
+            },
+            savedAnswers: {},
+            questions: [], // ZERO-KNOWLEDGE: không phát đề khi môi trường chưa được khóa đúng quy định
+          },
+        });
+      }
+    }
+
     const allowShuffle = examPaper.paperType !== 'FILE_ATTACHED';
     let shuffleDirty = false;
     if (!examStudent.shuffleMapping) {
@@ -857,18 +973,96 @@ exports.saveProgress = async (req, res) => {
       if (Date.now() > candidateEnd.getTime() + 60_000) {
         return res.status(403).json({ success: false, message: 'Đã hết giờ làm bài, không thể lưu thêm!' });
       }
+
+      // Chống tấn công Selective Telemetry Blocking (chặn riêng URL gửi ảnh giám sát nhưng vẫn lưu bài):
+      // Nếu ca thi bật webcam AI và luồng giám sát đã từng khởi chạy nhưng mất nhịp tim quá 45 giây
+      // (không nằm trong cửa sổ Proctor Override), trả 428 Precondition Required để đóng băng lưu đáp án.
+      const isFormalWebcamExam =
+        session.examType !== 'ONLINE_QUIZ' &&
+        !session.isGamifiedQuiz &&
+        session.proctorConfig?.enableWebcam !== false &&
+        examStudent.biometricMonitorMode !== 'MANUAL_PROCTOR_ONLY';
+      const inProctorOverride =
+        examStudent.proctorOverrideUntil && new Date(examStudent.proctorOverrideUntil) > new Date();
+      if (isFormalWebcamExam && !inProctorOverride && examStudent.lastProctorFrameAt) {
+        const telemetryAgeMs = Date.now() - new Date(examStudent.lastProctorFrameAt).getTime();
+        if (telemetryAgeMs > 45_000) {
+          return res.status(428).json({
+            success: false,
+            code: 'PROCTOR_TELEMETRY_STALE',
+            telemetryAgeSec: Math.round(telemetryAgeMs / 1000),
+            message:
+              'Kênh giám sát camera bị gián đoạn quá 45 giây. Vui lòng khôi phục kết nối camera/mạng để tiếp tục lưu bài!',
+          });
+        }
+      }
+    }
+
+    // Cổng khóa môi trường: chặn lưu bài khi không còn trong SEB / mất chia sẻ màn hình / Agent offline
+    if (session && !isStaffOrAdminUser(req.user)) {
+      const lockCfg = await resolveEffectiveSessionConfig(session);
+      const lockGate = evaluateLockdownGates({ req, session, examStudent, config: lockCfg });
+      if (lockGate) {
+        return res.status(lockGate.status).json({
+          success: false,
+          code: lockGate.code,
+          message: lockGate.message,
+        });
+      }
     }
 
     let submission = await ExamSubmission.findOne({ examStudent: sessionStudentId });
+    const incomingAnswers = answers && typeof answers === 'object' ? answers : {};
     if (!submission) {
       submission = new ExamSubmission({
         examStudent: sessionStudentId,
         session: examStudent.session?._id || examStudent.session,
         student: examStudent.student?._id || examStudent.student,
-        answers: answers || {}
+        answers: incomingAnswers
       });
     } else {
-      submission.answers = answers || {};
+      // Bảo toàn metadata tệp niêm phong trên server (storageName, sha256, blindFileName, uploadHistory)
+      // nếu client gửi lại object đáp án tự luận kết hợp file
+      const merged = {};
+      for (const [k, v] of Object.entries(incomingAnswers)) {
+        const prev = submission.answers?.get ? submission.answers.get(k) : submission.answers?.[k];
+        if (
+          prev &&
+          typeof prev === 'object' &&
+          prev.storageName &&
+          v &&
+          typeof v === 'object' &&
+          v.fileUrl &&
+          v.fileUrl === prev.fileUrl
+        ) {
+          merged[k] = {
+            ...prev,
+            ...v,
+            storageName: prev.storageName,
+            sha256: prev.sha256,
+            blindFileName: prev.blindFileName,
+            fileExt: prev.fileExt,
+            filenameRuleMatched: prev.filenameRuleMatched,
+            archiveSummary: prev.archiveSummary,
+            uploadHistory: prev.uploadHistory,
+          };
+        } else {
+          merged[k] = v;
+        }
+      }
+      // Bảo toàn tệp chung toàn bài (__WHOLE_EXAM__) nếu bản lưu tự động đến trước khi client cập nhật state
+      const prevWhole = submission.answers?.get
+        ? submission.answers.get(WHOLE_EXAM_FILE_KEY)
+        : submission.answers?.[WHOLE_EXAM_FILE_KEY];
+      if (
+        !(WHOLE_EXAM_FILE_KEY in incomingAnswers) &&
+        prevWhole &&
+        typeof prevWhole === 'object' &&
+        prevWhole.storageName
+      ) {
+        merged[WHOLE_EXAM_FILE_KEY] = prevWhole;
+      }
+      submission.answers = merged;
     }
 
     await submission.save();
@@ -1092,19 +1286,48 @@ exports.getStudentExamResult = async (req, res) => {
     }
 
     // ĐÃ CÔNG BỐ HOẶC GIẢNG VIÊN XEM TRƯỚC: Trả về kết quả đầy đủ kèm từng câu và lời giải thích!
+    // Áp dụng RULE-SEC-02: Khi Giảng viên xem bài lúc chưa APPROVED/PUBLISHED, tự động che tên tệp gốc bằng Mã phách!
     const examPaper = session.examPaper;
+    const isIdentityRevealed = ['APPROVED', 'PUBLISHED'].includes(session.gradingStatus);
+    const isOwnerStudent = !isStaff;
+    const subAnswersObj = submission?.answers instanceof Map
+      ? Object.fromEntries(submission.answers.entries())
+      : (submission?.answers || {});
+    const rawWholeExam = subAnswersObj[WHOLE_EXAM_FILE_KEY];
+    const wholeExamFile =
+      rawWholeExam && typeof rawWholeExam === 'object' && (rawWholeExam.fileUrl || rawWholeExam.storageName)
+        ? maskSubmissionAnswerForRole(rawWholeExam, {
+            isIdentityRevealed,
+            blindCode: examStudent.blindCode,
+            questionStt: 0,
+            isOwnerStudent,
+            isWholeExam: true,
+          })
+        : null;
+    const uploadScope = ['PER_QUESTION', 'WHOLE_EXAM'].includes(
+      String(session.proctorConfig?.submissionPolicy?.uploadScope || '').toUpperCase()
+    )
+      ? String(session.proctorConfig.submissionPolicy.uploadScope).toUpperCase()
+      : (session.proctorConfig?.externalAppMode === true ? 'WHOLE_EXAM' : 'PER_QUESTION');
     let questionsWithFeedback = [];
 
     if (submission && submission.questionResults && submission.questionResults.length > 0) {
-      questionsWithFeedback = submission.questionResults.map(qr => {
+      questionsWithFeedback = submission.questionResults.map((qr, idx) => {
         const originalQ = (examPaper?.questions || []).find(q => q._id && q._id.toString() === (qr.questionId ? qr.questionId.toString() : ''));
+        const qStt = qr.stt || originalQ?.stt || idx + 1;
+        const maskedAnswer = maskSubmissionAnswerForRole(qr.studentAnswer, {
+          isIdentityRevealed,
+          blindCode: examStudent.blindCode,
+          questionStt: qStt,
+          isOwnerStudent,
+        });
         return {
-          stt: qr.stt,
+          stt: qStt,
           questionId: qr.questionId || (originalQ?._id ? originalQ._id.toString() : ''),
           type: qr.type,
           content: originalQ ? originalQ.content : '',
           options: originalQ ? originalQ.options : [],
-          studentAnswer: qr.studentAnswer,
+          studentAnswer: maskedAnswer,
           correctAnswer: qr.correctAnswer,
           isCorrect: qr.isCorrect,
           scoreEarned: qr.scoreEarned,
@@ -1114,10 +1337,19 @@ exports.getStudentExamResult = async (req, res) => {
       });
     } else if (examPaper && examPaper.questions && examPaper.questions.length > 0) {
       // Fallback: Tự động đối chiếu từ câu hỏi đề thi và mảng answers của thí sinh
-      const subAnswers = submission?.answers || {};
+      const subAnswers = submission?.answers instanceof Map
+        ? Object.fromEntries(submission.answers.entries())
+        : (submission?.answers || {});
       questionsWithFeedback = examPaper.questions.map((q, idx) => {
         const qId = q._id.toString();
-        const studentChoice = subAnswers[qId] ?? subAnswers[idx.toString()] ?? subAnswers[(q.stt || idx + 1).toString()];
+        const qStt = q.stt || idx + 1;
+        const rawChoice = subAnswers[qId] ?? subAnswers[idx.toString()] ?? subAnswers[qStt.toString()];
+        const studentChoice = maskSubmissionAnswerForRole(rawChoice, {
+          isIdentityRevealed,
+          blindCode: examStudent.blindCode,
+          questionStt: qStt,
+          isOwnerStudent,
+        });
         let isCorrect = false;
         let scoreEarned = 0;
         if (q.type === 'MULTIPLE_CHOICE') {
@@ -1130,7 +1362,7 @@ exports.getStudentExamResult = async (req, res) => {
         }
 
         return {
-          stt: q.stt || idx + 1,
+          stt: qStt,
           questionId: qId,
           type: q.type,
           content: q.content,
@@ -1182,12 +1414,20 @@ exports.getStudentExamResult = async (req, res) => {
           code: session.code,
           title: session.title,
           subjectName: subjectName,
-          appealDeadline: session.appealDeadline
+          appealDeadline: session.appealDeadline,
+          uploadScope,
         },
+        wholeExamFile,
         student: {
-          name: studentDisplayName,
-          candidateCode: examStudent.candidateCode,
-          studentCode: examStudent.student?.studentCode || 'N/A',
+          name: (isStaff && !isIdentityRevealed)
+            ? `Thí sinh ẩn danh (${examStudent.blindCode || 'PHACH'})`
+            : studentDisplayName,
+          blindCode: examStudent.blindCode || '',
+          isIdentityRevealed: isOwnerStudent || isIdentityRevealed,
+          candidateCode: (isStaff && !isIdentityRevealed) ? (examStudent.blindCode || 'PHACH') : examStudent.candidateCode,
+          studentCode: (isStaff && !isIdentityRevealed)
+            ? (examStudent.blindCode || 'PHACH')
+            : (examStudent.student?.studentCode || 'N/A'),
           trustScore: examStudent.trustScore,
           submittedAt: examStudent.submittedAt
         },
@@ -1321,6 +1561,491 @@ exports.getStudentExamSchedule = async (req, res) => {
     });
   } catch (error) {
     console.error('Lỗi getStudentExamSchedule:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * [POST] /api/exam/upload-submission-file
+ * Tải lên tệp bài làm thực hành nhị phân (<= 50MB / theo cấu hình ca thi)
+ * - Chặn tệp 0 byte, văn bản rỗng, .zip rỗng/hỏng, Zip Bomb, giả mạo Magic Bytes (.exe đổi đuôi)
+ * - Kiểm tra quy tắc đặt tên tệp (nếu ca thi cấu hình)
+ * - Lưu phân cấp theo uploads/student-submissions/<YYYY-MM>/<sessionCode>/ với tên ngẫu nhiên
+ * - Niêm phong SHA-256 bằng Stream & tự dọn tệp cũ khi nộp đè thành công
+ */
+exports.uploadSubmissionFile = async (req, res) => {
+  const incomingTmpPath = req.file?.path || null;
+  let movedFinalPath = null;
+  let committed = false;
+
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        code: 'NO_FILE_UPLOADED',
+        message: 'Không tìm thấy tệp bài làm gửi lên!',
+      });
+    }
+
+    const { sessionStudentId, questionId } = req.body || {};
+    if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId)) || !questionId) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_PARAMS',
+        message: 'Thiếu sessionStudentId hoặc questionId hợp lệ!',
+      });
+    }
+
+    const examStudent = await ExamStudent.findById(sessionStudentId)
+      .populate('session')
+      .populate('student', 'studentCode fullName name email');
+    if (!examStudent) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh trong ca thi!' });
+    }
+
+    if (!verifyCandidateOwnership(req.user, examStudent, { allowStaff: false })) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_OWNER',
+        message: 'Bạn không có quyền tải tệp vào bài thi của thí sinh khác!',
+      });
+    }
+
+    if (!['IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status)) {
+      return res.status(403).json({
+        success: false,
+        code: 'EXAM_NOT_ACTIVE',
+        message: 'Bài thi chưa mở, đã nộp hoặc đã bị khóa — không thể tải tệp lên!',
+      });
+    }
+
+    const session = examStudent.session;
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
+    }
+
+    const startTime = session.startTime ? new Date(session.startTime) : new Date();
+    const candidateEnd = computeCandidateEndTime(session, examStudent, startTime);
+    if (Date.now() > candidateEnd.getTime() + 60_000) {
+      return res.status(403).json({
+        success: false,
+        code: 'EXAM_TIME_EXPIRED',
+        message: 'Đã hết thời gian làm bài, hệ thống từ chối nhận tệp mới!',
+      });
+    }
+
+    const effectiveConfig = await resolveEffectiveSessionConfig(session);
+    const lockGateUpload = evaluateLockdownGates({ req, session, examStudent, config: effectiveConfig });
+    if (lockGateUpload) {
+      return res.status(lockGateUpload.status).json({
+        success: false,
+        code: lockGateUpload.code,
+        message: lockGateUpload.message,
+      });
+    }
+    const subPolicy = effectiveConfig.submissionPolicy || {};
+    const maxFileSizeMB = Math.min(SYSTEM_MAX_FILE_MB, Math.max(1, Number(subPolicy.maxFileSizeMB || 50)));
+    const maxBytes = maxFileSizeMB * 1024 * 1024;
+
+    if (req.file.size > maxBytes) {
+      return res.status(413).json({
+        success: false,
+        code: 'FILE_TOO_LARGE',
+        maxFileSizeMB,
+        message: `Tệp vượt quá giới hạn dung lượng ${maxFileSizeMB} MB của ca thi này!`,
+      });
+    }
+
+    // Giải mã UTF-8 cho tên file tiếng Việt từ multer (latin1 -> utf8 khi cần)
+    let originalName = req.file.originalname || 'submission';
+    try {
+      const decoded = Buffer.from(originalName, 'latin1').toString('utf8');
+      if (decoded && !decoded.includes('\uFFFD')) {
+        originalName = decoded;
+      }
+    } catch {}
+    originalName = path.basename(originalName).replace(/[\r\n]/g, '').slice(0, 180);
+
+    const ext = path.extname(originalName).toLowerCase();
+    if (!isAllowedExtension(ext, subPolicy.allowedExtensions)) {
+      const allowedHint =
+        Array.isArray(subPolicy.allowedExtensions) && subPolicy.allowedExtensions.length > 0
+          ? subPolicy.allowedExtensions.join(', ')
+          : 'các định dạng tài liệu/nén/mã nguồn an toàn';
+      return res.status(400).json({
+        success: false,
+        code: 'EXTENSION_NOT_ALLOWED',
+        message: `Định dạng tệp "${ext}" không được phép trong ca thi này! Cho phép: ${allowedHint}.`,
+      });
+    }
+
+    // Kiểm tra chế độ nộp 1 tệp chung toàn bài (__WHOLE_EXAM__) hay nộp riêng từng câu hỏi
+    const isWholeExamUpload = String(questionId) === WHOLE_EXAM_FILE_KEY;
+    const effectiveUploadScope = subPolicy.uploadScope || (effectiveConfig.externalAppMode ? 'WHOLE_EXAM' : 'PER_QUESTION');
+    if (isWholeExamUpload && effectiveUploadScope !== 'WHOLE_EXAM') {
+      return res.status(400).json({
+        success: false,
+        code: 'UPLOAD_SCOPE_PER_QUESTION',
+        message: 'Ca thi này yêu cầu nộp tệp riêng theo từng câu hỏi, không áp dụng nộp 1 tệp chung!',
+      });
+    }
+
+    let questionStt = 0;
+    if (!isWholeExamUpload) {
+      const examPaper = await ExamPaper.findById(session.examPaper).select('questions').lean();
+      const qList = examPaper?.questions || [];
+      const qIdx = qList.findIndex((q) => String(q._id) === String(questionId));
+      const qDoc = qIdx >= 0 ? qList[qIdx] : null;
+      if (!qDoc) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy câu hỏi tương ứng trong đề thi!' });
+      }
+      questionStt = qDoc.stt || qIdx + 1;
+    }
+
+    // Kiểm tra quy tắc đặt tên tệp (nếu ca thi có quy định)
+    const studentCode = examStudent.student?.studentCode || '';
+    const fnRuleCheck = validateFilenameRule({
+      originalName,
+      studentCode,
+      filenameRule: subPolicy.filenameRule || 'NONE',
+      customFilenameRegex: subPolicy.customFilenameRegex || '',
+    });
+    if (!fnRuleCheck.matched && subPolicy.strictFilenameRule) {
+      return res.status(400).json({
+        success: false,
+        code: 'FILENAME_RULE_VIOLATION',
+        expectedHint: fnRuleCheck.expectedHint,
+        message: `Tên tệp "${originalName}" chưa đúng quy định của ca thi. ${fnRuleCheck.expectedHint}`,
+      });
+    }
+
+    // Kiểm tra nội dung thực tế (0 byte, Magic Bytes, văn bản rỗng, .zip rỗng/Zip Bomb/rác build) + tính SHA-256 trong concurrency guard
+    const { inspection, sha256 } = await withInspectionConcurrencyGuard(async () => {
+      const insp = await inspectUploadedSubmissionFile(incomingTmpPath, ext, {
+        rejectBuildJunkInZip: Boolean(subPolicy.rejectBuildJunkInZip),
+      });
+      if (!insp.ok) {
+        return { inspection: insp, sha256: null };
+      }
+      const hashHex = await computeFileSha256(incomingTmpPath);
+      return { inspection: insp, sha256: hashHex };
+    });
+
+    if (!inspection.ok) {
+      return res.status(400).json({
+        success: false,
+        code: inspection.code,
+        message: inspection.message,
+      });
+    }
+
+    // Di chuyển tệp từ _incoming sang thư mục phân cấp <YYYY-MM>/<sessionCode>/
+    const { relDir, absDir } = getSessionSubmissionSubdir(session.code);
+    const finalFileName = path.basename(incomingTmpPath);
+    movedFinalPath = path.join(absDir, finalFileName);
+    await fsp.rename(incomingTmpPath, movedFinalPath);
+    const storageRelPath = `${relDir}/${finalFileName}`;
+
+    const blindFileName = buildBlindFileName({
+      blindCode: examStudent.blindCode,
+      questionStt,
+      ext,
+      isWholeExam: isWholeExamUpload,
+    });
+    const downloadUrl = `/api/exam/submission-files/${examStudent._id}/${questionId}`;
+    const uploadedAt = new Date().toISOString();
+
+    let submission = await ExamSubmission.findOne({ examStudent: examStudent._id });
+    if (!submission) {
+      submission = new ExamSubmission({
+        examStudent: examStudent._id,
+        session: session._id,
+        student: examStudent.student?._id || examStudent.student,
+        answers: new Map(),
+      });
+    }
+
+    const prevAnswer = submission.answers.get(String(questionId));
+    const prevStoragePath = prevAnswer && typeof prevAnswer === 'object' ? prevAnswer.storageName : null;
+    const prevHistory =
+      prevAnswer && typeof prevAnswer === 'object' && Array.isArray(prevAnswer.uploadHistory)
+        ? prevAnswer.uploadHistory.slice(-4)
+        : [];
+    if (prevAnswer && typeof prevAnswer === 'object' && prevAnswer.sha256) {
+      prevHistory.push({
+        fileName: prevAnswer.fileName || '',
+        sha256: prevAnswer.sha256,
+        replacedAt: uploadedAt,
+      });
+    }
+
+    const nextAnswer = {
+      ...(prevAnswer && typeof prevAnswer === 'object' ? prevAnswer : {}),
+      text:
+        typeof prevAnswer === 'string'
+          ? prevAnswer
+          : (prevAnswer && typeof prevAnswer === 'object' ? (prevAnswer.text || '') : ''),
+      storageName: storageRelPath,
+      fileUrl: downloadUrl,
+      fileName: originalName,
+      blindFileName,
+      fileExt: ext,
+      fileSize: req.file.size,
+      mimeType: req.file.mimetype || 'application/octet-stream',
+      sha256,
+      filenameRuleMatched: fnRuleCheck.matched,
+      filenameRuleHint: fnRuleCheck.expectedHint,
+      archiveSummary: inspection.archiveSummary || null,
+      uploadedAt,
+      scannedAt: uploadedAt,
+      isWholeExam: isWholeExamUpload,
+      uploadHistory: prevHistory,
+    };
+
+    submission.answers.set(String(questionId), nextAnswer);
+    submission.markModified('answers');
+    await submission.save();
+    committed = true;
+
+    // Xóa tệp cũ trên đĩa CHỈ SAU KHI bản mới đã lưu DB thành công (tránh mất bài khi lỗi giữa chừng)
+    if (prevStoragePath && prevStoragePath !== storageRelPath) {
+      const oldAbs = resolveSafeSubmissionPath(prevStoragePath);
+      if (oldAbs) safeUnlinkFile(oldAbs);
+    }
+
+    const warnings = [...(inspection.warnings || [])];
+    if (!fnRuleCheck.matched && fnRuleCheck.expectedHint) {
+      warnings.push(`Cảnh báo tên tệp: ${fnRuleCheck.expectedHint}`);
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: 'Đã tải lên và niêm phong tệp bài làm thành công!',
+      data: {
+        questionId: String(questionId),
+        isWholeExam: isWholeExamUpload,
+        fileUrl: downloadUrl,
+        fileName: originalName,
+        blindFileName,
+        fileExt: ext,
+        fileSize: req.file.size,
+        sha256,
+        filenameRuleMatched: fnRuleCheck.matched,
+        archiveSummary: inspection.archiveSummary || null,
+        uploadedAt,
+        warnings,
+      },
+    });
+  } catch (error) {
+    console.error('Lỗi uploadSubmissionFile:', error);
+    return res.status(500).json({ success: false, message: error.message || 'Lỗi khi tải tệp bài làm!' });
+  } finally {
+    if (!committed) {
+      safeUnlinkFile(movedFinalPath || incomingTmpPath);
+    }
+  }
+};
+
+/**
+ * [GET] /api/exam/submission-files/:examStudentId/:questionId
+ * Tải xuống tệp bài làm có xác thực:
+ * - Chặn Path Traversal, ép Content-Disposition: attachment & X-Content-Type-Options: nosniff
+ * - Kiểm chứng toàn vẹn SHA-256 trực tiếp trên đĩa (X-Integrity-Verified)
+ * - RULE-SEC-02: Nếu Giảng viên tải trước khi APPROVED/PUBLISHED -> đổi tên tải thành PHACH_<blindCode>_Cau<stt>.<ext>
+ */
+exports.downloadSubmissionFile = async (req, res) => {
+  try {
+    const { examStudentId, questionId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(String(examStudentId)) || !questionId) {
+      return res.status(400).json({ success: false, message: 'Tham số tệp bài nộp không hợp lệ!' });
+    }
+
+    const examStudent = await ExamStudent.findById(examStudentId).populate('session');
+    if (!examStudent || !examStudent.session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy bài thi của thí sinh!' });
+    }
+
+    const isStaff = isStaffOrAdminUser(req.user);
+    const isOwner = verifyCandidateOwnership(req.user, examStudent, { allowStaff: false });
+
+    if (!isOwner) {
+      if (!isStaff) {
+        return res.status(403).json({ success: false, message: 'Bạn không có quyền tải bài làm của thí sinh khác!' });
+      }
+      if (!isExamOfficeUser(req.user) && !isUserAssignedToSession(req.user, examStudent.session)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Chỉ Giảng viên/Giám thị được phân công ca thi này hoặc Phòng Khảo thí mới được tải tệp bài nộp!',
+        });
+      }
+    }
+
+    const submission = await ExamSubmission.findOne({ examStudent: examStudent._id }).lean();
+    if (!submission) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy dữ liệu bài nộp!' });
+    }
+
+    const ansMap = submission.answers || {};
+    let fileEntry = ansMap[String(questionId)];
+    if (!fileEntry && Array.isArray(submission.questionResults)) {
+      const qr = submission.questionResults.find((item) => String(item.questionId) === String(questionId));
+      fileEntry = qr?.studentAnswer;
+    }
+
+    if (!fileEntry || typeof fileEntry !== 'object' || !fileEntry.storageName) {
+      return res.status(404).json({ success: false, message: 'Câu hỏi này không có tệp đính kèm trên máy chủ!' });
+    }
+
+    const fullPath = resolveSafeSubmissionPath(fileEntry.storageName);
+    if (!fullPath || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tệp vật lý trên máy chủ lưu trữ!' });
+    }
+
+    const currentSha256 = await computeFileSha256(fullPath);
+    const integrityVerified = fileEntry.sha256 ? currentSha256 === fileEntry.sha256 : true;
+
+    const isIdentityRevealed = ['APPROVED', 'PUBLISHED'].includes(examStudent.session.gradingStatus);
+    const isWholeExamDownload = String(questionId) === WHOLE_EXAM_FILE_KEY;
+    const ext = fileEntry.fileExt || path.extname(String(fileEntry.fileName || '')) || '';
+    const blindName = fileEntry.blindFileName || buildBlindFileName({
+      blindCode: examStudent.blindCode,
+      questionStt: 1,
+      ext,
+      isWholeExam: isWholeExamDownload,
+    });
+    const downloadName = isOwner || isIdentityRevealed
+      ? (fileEntry.fileName || blindName)
+      : blindName;
+
+    const safeAsciiName = downloadName.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+    const encodedUtf8Name = encodeURIComponent(downloadName);
+
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodedUtf8Name}`
+    );
+    res.setHeader('X-Submission-SHA256', currentSha256);
+    res.setHeader('X-Integrity-Verified', String(integrityVerified));
+    res.setHeader('X-Filename-Masked', String(!isOwner && !isIdentityRevealed));
+
+    return fs.createReadStream(fullPath).pipe(res);
+  } catch (error) {
+    console.error('Lỗi downloadSubmissionFile:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * [GET] /api/exam/sessions/:id/seb-config
+ * Xuất tự động tệp cấu hình Safe Exam Browser (.seb XML) từ danh sách App & Web cho phép của ca thi
+ */
+exports.exportSessionSebConfig = async (req, res) => {
+  try {
+    const sessionId = req.params.id;
+    const session = await ExamSession.findById(sessionId).lean();
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
+    }
+    const effectiveConfig = await resolveEffectiveSessionConfig(session);
+    const origin =
+      process.env.PUBLIC_APP_URL ||
+      `${req.protocol}://${req.get('host')}`;
+    const examUrl = `${String(origin).replace(/\/+$/, '')}/exam/take`;
+    const xml = buildSebConfigXml({
+      examUrl,
+      sessionCode: session.code,
+      allowedExternalApps: effectiveConfig.allowedExternalApps || [],
+      prohibitedExternalApps: effectiveConfig.prohibitedExternalApps || [],
+      allowedWebDomains: effectiveConfig.allowedWebDomains || [],
+    });
+
+    const filename = `ExamGuard_${String(session.code || 'SESSION').replace(/[^a-zA-Z0-9_-]/g, '_')}.seb`;
+    res.setHeader('Content-Type', 'application/seb+xml; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.send(xml);
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * [GET] /api/exam/sessions/:id/lockdown-kit
+ * Lớp 1: Bộ khóa phòng máy (.zip) gồm AppLocker XML + PAC allowlist + script áp dụng/gỡ bỏ
+ */
+function getServerBaseUrl(req) {
+  return String(process.env.PUBLIC_APP_URL || '').trim().replace(/\/+$/, '') || `${req.protocol}://${req.get('host')}`;
+}
+
+exports.exportLockdownKit = async (req, res) => {
+  try {
+    const session = await ExamSession.findById(req.params.id).lean();
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
+    }
+    const effectiveConfig = await resolveEffectiveSessionConfig(session);
+    const serverUrl = getServerBaseUrl(req);
+    const pacUrl = `${serverUrl}/api/exam/sessions/${session._id}/allowlist.pac`;
+    const buf = await buildLockdownKitZip({ session, effectiveConfig, serverUrl, pacUrl });
+    const safeCode = String(session.code || 'SESSION').replace(/[^a-zA-Z0-9_-]/g, '_');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="ExamGuard_Lockdown_${safeCode}.zip"`);
+    return res.send(buf);
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * [GET] /api/exam/sessions/:id/allowlist.pac  (KHÔNG cần đăng nhập — proxy hệ thống không gửi JWT)
+ * Chỉ chứa danh sách tên miền được phép (vốn đã hiển thị công khai cho thí sinh), không chứa bí mật.
+ */
+exports.exportAllowlistPac = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).type('text/plain').send('invalid session id');
+    }
+    const session = await ExamSession.findById(req.params.id).lean();
+    if (!session) return res.status(404).type('text/plain').send('not found');
+    const effectiveConfig = await resolveEffectiveSessionConfig(session);
+    const pac = buildAllowlistPac({
+      allowedWebDomains: effectiveConfig.allowedWebDomains || [],
+      examServerUrl: getServerBaseUrl(req),
+    });
+    res.setHeader('Content-Type', 'application/x-ns-proxy-autoconfig; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(pac);
+  } catch (error) {
+    return res.status(500).type('text/plain').send(error.message);
+  }
+};
+
+/**
+ * [GET] /api/exam/storage-health
+ * Báo cáo dung lượng ổ đĩa trống & thống kê thư mục bài nộp cho Admin/Giảng viên
+ */
+exports.getSubmissionStorageHealth = async (req, res) => {
+  try {
+    const [disk, dirStats] = await Promise.all([
+      checkDiskCapacity(0),
+      computeDirectoryStats(SUBMISSION_UPLOAD_DIR),
+    ]);
+    return res.json({
+      success: true,
+      data: {
+        uploadDir: SUBMISSION_UPLOAD_DIR,
+        systemMaxFileMB: SYSTEM_MAX_FILE_MB,
+        disk,
+        submissions: {
+          fileCount: dirStats.fileCount,
+          totalBytes: dirStats.totalBytes,
+          totalMB: Math.round((dirStats.totalBytes / (1024 * 1024)) * 100) / 100,
+        },
+      },
+    });
+  } catch (error) {
     return res.status(500).json({ success: false, message: error.message });
   }
 };

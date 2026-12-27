@@ -28,6 +28,37 @@ if errorlevel 1 (
     exit /b 1
 )
 
+if not exist "%ROOT_DIR%examguard-core\.env" (
+    if exist "%ROOT_DIR%examguard-core\.env.example" (
+        copy /Y "%ROOT_DIR%examguard-core\.env.example" "%ROOT_DIR%examguard-core\.env" >nul
+        echo [!] Da tu tao examguard-core\.env tu mau - hay kiem tra MYSQL_PASSWORD!
+    )
+)
+if not exist "%ROOT_DIR%examguard-ai\.env" (
+    if exist "%ROOT_DIR%examguard-ai\.env.example" copy /Y "%ROOT_DIR%examguard-ai\.env.example" "%ROOT_DIR%examguard-ai\.env" >nul
+)
+if not exist "%ROOT_DIR%examguard-flask\.env" (
+    if exist "%ROOT_DIR%examguard-flask\.env.example" copy /Y "%ROOT_DIR%examguard-flask\.env.example" "%ROOT_DIR%examguard-flask\.env" >nul
+)
+
+if not exist "%ROOT_DIR%examguard-core\node_modules" (
+    echo [ERROR] Chua cai thu vien Node.js! Hay chay tep install_windows.bat truoc.
+    pause
+    exit /b 1
+)
+
+if not exist "%ROOT_DIR%examguard-core\dist\index.html" (
+    echo [!] Chua co ban build giao dien (dist\), dang tu dong chay npm run build...
+    pushd "%ROOT_DIR%examguard-core"
+    call npm run build
+    popd
+    if not exist "%ROOT_DIR%examguard-core\dist\index.html" (
+        echo [ERROR] Build giao dien that bai! Hay chay install_windows.bat de kiem tra.
+        pause
+        exit /b 1
+    )
+)
+
 echo [0/4] Tu dong don dep terminal cu va giai phong Port 3011, 5000, 8000...
 set "CALLED_FROM_RUN_SYSTEM=1"
 call "%ROOT_DIR%stop_system.bat"

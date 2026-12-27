@@ -21,7 +21,8 @@ import {
   Eye,
   SlidersHorizontal,
   ChevronRight,
-  BookOpen
+  BookOpen,
+  Download
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../../api/apiClient';
@@ -49,7 +50,19 @@ interface StudentResultData {
     title: string;
     subjectName: string;
     appealDeadline?: string;
+    uploadScope?: 'PER_QUESTION' | 'WHOLE_EXAM';
   };
+  wholeExamFile?: {
+    fileUrl?: string;
+    fileName?: string;
+    blindFileName?: string;
+    fileSize?: number;
+    sha256?: string;
+    isFilenameMasked?: boolean;
+    filenameRuleMatched?: boolean;
+    archiveSummary?: { fileCount?: number; totalUncompressedBytes?: number } | null;
+    uploadedAt?: string;
+  } | null;
   student: {
     name: string;
     candidateCode: string;
@@ -1682,6 +1695,84 @@ export default function ExamResult() {
                     <span>{isStudentRole ? 'Chi tiết bài làm & đáp án:' : `Bài làm của thí sinh ${studentResult.student.name}:`}</span>
                   </h3>
 
+                  {/* Tệp bài làm chung của cả bài thi (Chế độ WHOLE_EXAM) */}
+                  {studentResult.wholeExamFile?.fileUrl ? (
+                    <div className="bg-[var(--color-paper-2)] border border-emerald-500/40 rounded-2xl p-4 sm:p-5 shadow-2xs space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold text-[11px]">
+                              TỆP BÀI LÀM CHUNG CẢ BÀI THI
+                            </span>
+                            {studentResult.wholeExamFile.isFilenameMasked && (
+                              <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-semibold">
+                                Đã ẩn tên theo mã phách (RULE-SEC-02)
+                              </span>
+                            )}
+                            {studentResult.wholeExamFile.filenameRuleMatched === false && (
+                              <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold">
+                                Sai quy tắc tên tệp
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-sm font-bold text-[var(--color-ink)] truncate">
+                            {studentResult.wholeExamFile.fileName || 'bai-lam-chung'}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--color-muted)] font-mono">
+                            {studentResult.wholeExamFile.fileSize ? (
+                              <span>
+                                {studentResult.wholeExamFile.fileSize >= 1024 * 1024
+                                  ? `${(studentResult.wholeExamFile.fileSize / (1024 * 1024)).toFixed(2)} MB`
+                                  : `${Math.max(1, Math.round(studentResult.wholeExamFile.fileSize / 1024))} KB`}
+                              </span>
+                            ) : null}
+                            {studentResult.wholeExamFile.archiveSummary?.fileCount ? (
+                              <span>· {studentResult.wholeExamFile.archiveSummary.fileCount} tệp trong gói nén</span>
+                            ) : null}
+                            {studentResult.wholeExamFile.sha256 ? (
+                              <span className="truncate max-w-full">· SHA-256: {studentResult.wholeExamFile.sha256}</span>
+                            ) : null}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const urlPath = studentResult.wholeExamFile?.fileUrl;
+                              if (!urlPath) return;
+                              const res = await apiClient.get(urlPath, { responseType: 'blob' });
+                              const disp = String(res.headers?.['content-disposition'] || '');
+                              const utfMatch = disp.match(/filename\*=UTF-8''([^;]+)/i);
+                              const asciiMatch = disp.match(/filename="([^"]+)"/i);
+                              const dlName = utfMatch
+                                ? decodeURIComponent(utfMatch[1])
+                                : asciiMatch
+                                ? asciiMatch[1]
+                                : (studentResult.wholeExamFile?.fileName || 'bai-lam-chung');
+                              const url = window.URL.createObjectURL(new Blob([res.data]));
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = dlName;
+                              a.click();
+                              window.URL.revokeObjectURL(url);
+                            } catch {
+                              toast.error('Không thể tải tệp bài làm chung!');
+                            }
+                          }}
+                          className="px-4 py-2 min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 shadow-xs"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>Tải tệp bài làm chung</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : studentResult.session.uploadScope === 'WHOLE_EXAM' ? (
+                    <div className="bg-[var(--color-paper-2)] border border-dashed border-[var(--color-rule)] rounded-2xl p-4 text-xs text-[var(--color-muted)]">
+                      Ca thi áp dụng chế độ <b>Nộp 1 tệp chung cho cả bài thi</b> — Thí sinh chưa tải tệp bài làm chung lên hệ thống.
+                    </div>
+                  ) : null}
+
                   {studentResult.questions.map((q, idx) => {
                     const isCorrect = q.isCorrect;
                     const letterStudent = q.studentAnswer !== undefined && q.studentAnswer !== null
@@ -1799,6 +1890,77 @@ export default function ExamResult() {
                                 </div>
                               );
                             })}
+                          </div>
+                        )}
+
+                        {q.studentAnswer && typeof q.studentAnswer === 'object' && !Array.isArray(q.studentAnswer) && (q.studentAnswer.fileUrl || q.studentAnswer.text) && (
+                          <div className="my-3 p-3.5 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] space-y-2.5 text-xs">
+                            {q.studentAnswer.text && (
+                              <div className="whitespace-pre-wrap text-[var(--color-ink)] bg-[var(--color-paper-2)] p-2.5 rounded-lg border border-[var(--color-rule)]">
+                                {q.studentAnswer.text}
+                              </div>
+                            )}
+                            {q.studentAnswer.fileUrl && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5 font-bold text-[var(--color-ink)]">
+                                    <span className="truncate">{q.studentAnswer.fileName || 'tep-bai-lam'}</span>
+                                    {q.studentAnswer.isFilenameMasked && (
+                                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-semibold">
+                                        Đã ẩn tên theo mã phách (RULE-SEC-02)
+                                      </span>
+                                    )}
+                                    {q.studentAnswer.filenameRuleMatched === false && (
+                                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-semibold">
+                                        Sai quy tắc tên tệp
+                                      </span>
+                                    )}
+                                  </div>
+                                  {q.studentAnswer.sha256 && (
+                                    <div className="font-mono text-[10px] text-[var(--color-muted)] truncate">
+                                      SHA-256: {q.studentAnswer.sha256}
+                                    </div>
+                                  )}
+                                </div>
+                                {String(q.studentAnswer.fileUrl).startsWith('/api/') ? (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        const res = await apiClient.get(q.studentAnswer.fileUrl, { responseType: 'blob' });
+                                        const disp = String(res.headers?.['content-disposition'] || '');
+                                        const utfMatch = disp.match(/filename\*=UTF-8''([^;]+)/i);
+                                        const asciiMatch = disp.match(/filename="([^"]+)"/i);
+                                        const dlName = utfMatch
+                                          ? decodeURIComponent(utfMatch[1])
+                                          : asciiMatch
+                                          ? asciiMatch[1]
+                                          : (q.studentAnswer.fileName || 'bai-lam');
+                                        const url = window.URL.createObjectURL(new Blob([res.data]));
+                                        const a = document.createElement('a');
+                                        a.href = url;
+                                        a.download = dlName;
+                                        a.click();
+                                        window.URL.revokeObjectURL(url);
+                                      } catch {
+                                        toast.error('Không thể tải tệp bài làm!');
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+                                  >
+                                    Tải tệp bài làm
+                                  </button>
+                                ) : (
+                                  <a
+                                    href={q.studentAnswer.fileUrl}
+                                    download={q.studentAnswer.fileName || 'bai-lam'}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0"
+                                  >
+                                    Tải ảnh bài làm
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </div>
                         )}
 

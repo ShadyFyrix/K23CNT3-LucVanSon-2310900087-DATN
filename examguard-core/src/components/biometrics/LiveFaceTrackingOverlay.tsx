@@ -47,6 +47,7 @@ interface LiveFaceTrackingOverlayProps {
   scanStatus: BiometricScanStatus;
   similarity?: number | null;
   mirrored?: boolean;
+  pollIntervalMs?: number;
   onStatusChange?: (status: LiveFaceTrackingStatus) => void;
 }
 
@@ -107,6 +108,7 @@ export const LiveFaceTrackingOverlay: React.FC<LiveFaceTrackingOverlayProps> = (
   scanStatus,
   similarity = null,
   mirrored = false,
+  pollIntervalMs = 380,
   onStatusChange,
 }) => {
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -114,6 +116,7 @@ export const LiveFaceTrackingOverlay: React.FC<LiveFaceTrackingOverlayProps> = (
   const scanStatusRef = useRef<BiometricScanStatus>(scanStatus);
   const similarityRef = useRef<number | null>(similarity);
   const mirroredRef = useRef<boolean>(mirrored);
+  const pollIntervalMsRef = useRef<number>(pollIntervalMs);
   const onStatusChangeRef = useRef(onStatusChange);
 
   const targetRef = useRef<TargetTrackingFrame>({
@@ -149,6 +152,10 @@ export const LiveFaceTrackingOverlay: React.FC<LiveFaceTrackingOverlayProps> = (
   useEffect(() => {
     mirroredRef.current = mirrored;
   }, [mirrored]);
+
+  useEffect(() => {
+    pollIntervalMsRef.current = Math.max(200, Math.min(1500, Number(pollIntervalMs) || 380));
+  }, [pollIntervalMs]);
 
   useEffect(() => {
     onStatusChangeRef.current = onStatusChange;
@@ -220,7 +227,7 @@ export const LiveFaceTrackingOverlay: React.FC<LiveFaceTrackingOverlayProps> = (
       cctx.drawImage(video, 0, 0, cw, ch);
 
       isFetching = true;
-      nextFetchAt = Date.now() + 380;
+      nextFetchAt = Date.now() + Math.max(200, Math.min(1500, pollIntervalMsRef.current || 380));
 
       cap.toBlob(
         async (blob) => {

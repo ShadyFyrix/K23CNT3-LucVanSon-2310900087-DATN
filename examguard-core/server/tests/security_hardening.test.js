@@ -704,3 +704,68 @@ test('inputSanitizeMiddleware strips Mongo operators in body and rejects operato
     assert.equal(res.statusCode, 400);
   }
 });
+
+test('proctorService.applyAtomicTrustDelta uses atomic aggregation pipeline findOneAndUpdate', async () => {
+  const origFindOneAndUpdate = ExamStudent.findOneAndUpdate;
+  let captured = null;
+  ExamStudent.findOneAndUpdate = async (filter, pipeline, opts) => {
+    captured = { filter, pipeline, opts };
+    return { _id: filter._id, trustScore: 85, status: 'IN_EXAM' };
+  };
+  try {
+    const out = await proctorService.applyAtomicTrustDelta('es_atomic_1', {
+      delta: -15,
+      suspThresh: 50,
+      autoSuspendOnZero: true,
+    });
+    assert.equal(out.trustScore, 85);
+    assert.equal(Array.isArray(captured.pipeline), true);
+    assert.equal(captured.pipeline.length, 2);
+    assert.equal(captured.opts.returnDocument, 'after');
+    assert.equal(captured.opts.updatePipeline, true, 'Mongoose y\u00eau c\u1ea7u updatePipeline:true cho update d\u1ea1ng pipeline');
+  } finally {
+    ExamStudent.findOneAndUpdate = origFindOneAndUpdate;
+  }
+});
+
+test('examSubmissionController.saveProgress returns 428 PROCTOR_TELEMETRY_STALE when camera heartbeat is blocked > 45s', async () => {
+  const examSubmissionController = require('../controllers/examSubmission.controller');
+  const origFindById = ExamStudent.findById;
+  const validId = '507f1f77bcf86cd799439022';
+
+  ExamStudent.findById = () => ({
+    populate: () => ({
+      populate: async () => ({
+        _id: validId,
+        user: 'stu_u1',
+        student: { _id: 'stu_doc1', user: 'stu_u1' },
+        status: 'IN_EXAM',
+        biometricMonitorMode: 'KYC_1_TO_1',
+        lastProctorFrameAt: new Date(Date.now() - 65_000),
+        proctorOverrideUntil: null,
+        session: {
+          _id: 'sess_1',
+          examType: 'ONLINE_EXAM',
+          isGamifiedQuiz: false,
+          startTime: new Date(Date.now() - 10 * 60_000),
+          endTime: new Date(Date.now() + 50 * 60_000),
+          durationMinutes: 60,
+          proctorConfig: { enableWebcam: true },
+        },
+      }),
+    }),
+  });
+
+  try {
+    const req = {
+      user: { _id: 'stu_u1', role: { name: 'student' } },
+      body: { sessionStudentId: validId, answers: { q1: 'A' } },
+    };
+    const res = createMockRes();
+    await examSubmissionController.saveProgress(req, res);
+    assert.equal(res.statusCode, 428);
+    assert.equal(res.body.code, 'PROCTOR_TELEMETRY_STALE');
+  } finally {
+    ExamStudent.findById = origFindById;
+  }
+});

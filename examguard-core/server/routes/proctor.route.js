@@ -48,6 +48,18 @@ router.post('/unlock-late-student', authMiddleware, requireStaffOrAdmin, enforce
 // Ghi nhận vi phạm chống gian lận trình duyệt (Tab switch, DevTools, Copy paste, v.v.)
 router.post('/anti-cheat-event', authMiddleware, proctorController.logAntiCheatEvent);
 
+// L\u1edbp 4: Snapshot to\u00e0n m\u00e0n h\u00ecnh (th\u00ed sinh g\u1eedi, gi\u00e1m th\u1ecb xem theo y\u00eau c\u1ea7u)
+router.post('/screen-snapshot', authMiddleware, upload.single('frame'), proctorController.submitScreenSnapshot);
+router.get('/screen-snapshot/:examStudentId', authMiddleware, requireStaffOrAdmin, proctorController.getScreenSnapshotImage);
+router.get('/lockdown-status/:examStudentId', authMiddleware, requireStaffOrAdmin, proctorController.getLockdownStatus);
+
+// L\u1edbp 3: ExamGuard Agent b\u00e1o c\u00e1o ti\u1ebfn tr\u00ecnh (token ri\u00eang scope process_agent, kh\u00f4ng d\u00f9ng JWT \u0111\u0103ng nh\u1eadp)
+router.post('/agent/token', authMiddleware, proctorController.issueAgentToken);
+router.post('/agent/launcher', authMiddleware, proctorController.downloadAgentLauncher);
+router.get('/agent/script', authMiddleware, proctorController.downloadAgentScript);
+router.post('/agent/report', proctorController.receiveAgentReport);
+router.post('/agent/review', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, proctorController.reviewAgentApp);
+
 // Thống kê thời gian thực ca thi
 router.get('/statistics/:sessionId', authMiddleware, requireStaffOrAdmin, proctorController.getLiveStatistics);
 

@@ -137,6 +137,7 @@ services:
       SERVE_STATIC: "true"
       PORT: 3011
       APP_NAME: ExamGuard AI
+      PUBLIC_APP_URL: ${PUBLIC_APP_URL:-https://examguard.shadyfyrix.id.vn}
       APP_DOMAIN: ${APP_DOMAIN:-examguard.shadyfyrix.id.vn}
       VITE_DOMAIN: ${APP_DOMAIN:-examguard.shadyfyrix.id.vn}
       COOKIE_DOMAIN: ""

@@ -62,6 +62,8 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useQuizSound } from './hooks/useQuizSound';
 import { useAntiCheat } from './hooks/useAntiCheat';
 import { useAudioDeviceGuard } from './hooks/useAudioDeviceGuard';
+import { useScreenShareMonitor } from './hooks/useScreenShareMonitor';
+import { LockdownGate, ScreenShareOverlay, type LockdownBlockInfo } from './components/LockdownGates';
 import { TopWarningBanner } from './components/TopWarningBanner';
 import { FaceCheckInGate } from './components/FaceCheckInGate';
 import { ExamWaitingLobby } from './components/ExamWaitingLobby';
@@ -78,6 +80,33 @@ import type { StudentSessionItem } from './types';
 export type { StudentSessionItem } from './types';
 
 const officialLogo = '/logo.png';
+const WHOLE_EXAM_FILE_KEY = '__WHOLE_EXAM__';
+
+const VIRTUAL_CAMERA_KEYWORDS = [
+  'obs virtual',
+  'obs-camera',
+  'manycam',
+  'splitcam',
+  'droidcam',
+  'snap camera',
+  'xsplit',
+  'camtwist',
+  'youcam',
+  'iriun',
+  'epoccam',
+  'e2esoft vcam',
+  'vcam',
+  'prism live',
+  'altercam',
+  'virtual camera',
+];
+
+function detectVirtualCameraLabel(label?: string): string | null {
+  const clean = String(label || '').trim();
+  const lower = clean.toLowerCase();
+  if (!lower) return null;
+  return VIRTUAL_CAMERA_KEYWORDS.some((kw) => lower.includes(kw)) ? clean : null;
+}
 
 type ExamQuestionType =
   | 'MULTIPLE_CHOICE'
@@ -160,6 +189,26 @@ interface ExamData {
     lateLockMinutes?: number;
     webcamCaptureFps?: number;
     proctorLiveFeedFps?: number;
+    // Thi thực hành trên ứng dụng ngoài & khóa môi trường (đọc từ server, không chứa khóa bí mật SEB)
+    externalAppMode?: boolean;
+    kioskFullscreenLock?: boolean;
+    tabLeaveLimit?: number;
+    allowedExternalApps?: string[];
+    prohibitedExternalApps?: string[];
+    allowedWebDomains?: string[];
+    requireSebLockdown?: boolean;
+    requireScreenShare?: boolean;
+    screenSnapshotIntervalSec?: number;
+    requireProcessAgent?: boolean;
+    submissionPolicy?: {
+      uploadScope?: 'PER_QUESTION' | 'WHOLE_EXAM';
+      maxFileSizeMB?: number;
+      allowedExtensions?: string[];
+      filenameRule?: 'NONE' | 'STARTS_WITH_MSSV' | 'MSSV_UNDERSCORE' | 'CUSTOM_REGEX';
+      customFilenameRegex?: string;
+      strictFilenameRule?: boolean;
+      rejectBuildJunkInZip?: boolean;
+    };
   };
   examStudent: {
     id: string;
@@ -237,6 +286,9 @@ export default function TakeExam() {
     windowBlurGraceSeconds: 4,
     kioskFullscreenLock: true,
     webcamInspectIntervalSec: 20,
+    faceTrackingIntervalMs: 380,
+    screenSnapshotIntervalSec: 20,
+    agentReportIntervalSec: 15,
     webcamCaptureFps: 15,
     proctorLiveFeedFps: 15,
     earlyCheckInMinutes: 30,
@@ -488,6 +540,7 @@ export default function TakeExam() {
 
   // Trạng thái Quét & Xác thực Khuôn mặt Check-in trước khi vào thi (Face Check-In Gate — hoàn toàn dựa vào backend)
   const [hasFaceCheckedIn, setHasFaceCheckedIn] = useState<boolean>(false);
+  const [lockdownBlock, setLockdownBlock] = useState<LockdownBlockInfo | null>(null);
   const [isFaceCheckingIn, setIsFaceCheckingIn] = useState<boolean>(false);
   const [faceCheckinError, setFaceCheckinError] = useState<string | null>(null);
   const [checkInErrorCode, setCheckInErrorCode] = useState<string | null>(null);
@@ -657,6 +710,17 @@ export default function TakeExam() {
         const data: ExamData = res.data.data;
         setExamData(data);
 
+        // Cổng khóa môi trường (SEB / chia sẻ màn hình / Agent): server chưa phát đề
+        if ((data as any).lockdownBlock) {
+          setLockdownBlock((data as any).lockdownBlock);
+          setHasFaceCheckedIn(true);
+          setIsPreExamWaiting(false);
+          setIsLateBlocked(false);
+          setIsSessionEnded(false);
+          return;
+        }
+        setLockdownBlock(null);
+
 
         // Trường hợp 0: Ca thi đã kết thúc -> Khóa phòng thi & Hiển thị màn hình kết thúc
         if (data.isSessionEnded) {
@@ -816,6 +880,26 @@ export default function TakeExam() {
         streamRef.current = stream;
         const vTrack = stream.getVideoTracks()[0];
         if (vTrack) {
+          const virtualCam = detectVirtualCameraLabel(vTrack.label);
+          if (virtualCam) {
+            stream.getTracks().forEach((t) => t.stop());
+            streamRef.current = null;
+            setCameraActive(false);
+            setFaceCheckinError(
+              `Phát hiện thiết bị camera ảo ("${virtualCam}"). Vui lòng chuyển sang webcam vật lý thật để dự thi!`
+            );
+            toast.error(`Bị chặn: Phát hiện phần mềm camera ảo (${virtualCam})!`, { duration: 6000 });
+            if (examData?.examStudent?.id) {
+              apiClient
+                .post('/api/proctor/anti-cheat-event', {
+                  sessionStudentId: examData.examStudent.id,
+                  eventType: 'VIRTUAL_CAMERA_DETECTED',
+                  details: { cameraLabel: virtualCam },
+                })
+                .catch(() => {});
+            }
+            return;
+          }
           vTrack.onended = () => {
             setCameraActive(false);
           };
@@ -976,9 +1060,14 @@ export default function TakeExam() {
     allowInternalCopyPaste:
       examData?.proctorConfig?.allowInternalCopyPaste ?? publicProctorCfg.allowInternalCopyPaste ?? true,
     enableWindowBlur:
-      examData?.proctorConfig?.enableWindowBlurCheck ?? publicProctorCfg.enableWindowBlurCheck ?? true,
+      examData?.proctorConfig?.externalAppMode === true
+        ? false
+        : (examData?.proctorConfig?.enableWindowBlurCheck ?? publicProctorCfg.enableWindowBlurCheck ?? true),
     windowBlurGraceMs: Number(publicProctorCfg.windowBlurGraceSeconds || 4) * 1000,
-    enableFullscreenCheck: publicProctorCfg.kioskFullscreenLock !== false,
+    enableFullscreenCheck:
+      examData?.proctorConfig?.externalAppMode !== true &&
+      examData?.proctorConfig?.kioskFullscreenLock !== false &&
+      publicProctorCfg.kioskFullscreenLock !== false,
     fullscreenGraceMs: Number(publicProctorCfg.fullscreenGraceSeconds ?? 5) * 1000,
     onFullscreenGraceChange: setFullscreenGraceLeft,
     onFullscreenExitedChange: setFullscreenExitedDuringExam,
@@ -989,6 +1078,20 @@ export default function TakeExam() {
     () => Boolean(examData?.questions?.some((q) => q.type === 'AUDIO_LISTENING')),
     [examData?.questions]
   );
+
+  // 3A. Lớp 4: Bắt buộc chia sẻ TOÀN MÀN HÌNH (snapshot nén định kỳ + chụp ngay khi Alt+Tab)
+  const screenShareRequired = Boolean(examData?.proctorConfig?.requireScreenShare);
+  const screenShare = useScreenShareMonitor({
+    enabled: Boolean(examData && screenShareRequired && hasFaceCheckedIn && !isSessionEnded),
+    sessionStudentId: examData?.examStudent?.id,
+    intervalSec: Number(examData?.proctorConfig?.screenSnapshotIntervalSec || 20),
+    reportEvent: (type, details) => {
+      triggerAntiCheatEvent(type, details || {});
+    },
+    onFirstSnapshot: () => {
+      fetchExam(true);
+    },
+  });
 
   useAudioDeviceGuard({
     enabled: Boolean(
@@ -1641,6 +1744,93 @@ export default function TakeExam() {
     });
   };
 
+  const [uploadingSubmissionQId, setUploadingSubmissionQId] = useState<string | null>(null);
+
+  const handleBinarySubmissionUpload = async (qId: string, file: File) => {
+    if (!examData?.examStudent?.id) {
+      toast.error('Chưa xác định được phiên thí sinh!');
+      return;
+    }
+    const maxMb = Number(examData?.proctorConfig?.submissionPolicy?.maxFileSizeMB || 50);
+    if (file.size === 0) {
+      toast.error('Tệp rỗng (0 byte), không thể tải lên!');
+      return;
+    }
+    if (file.size > maxMb * 1024 * 1024) {
+      toast.error(`Tệp "${file.name}" vượt quá giới hạn tối đa ${maxMb} MB của ca thi này!`);
+      return;
+    }
+
+    setUploadingSubmissionQId(qId);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('sessionStudentId', examData.examStudent.id);
+      formData.append('questionId', qId);
+
+      const res = await apiClient.post('/api/exam/upload-submission-file', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+
+      if (res.data?.success && res.data?.data) {
+        const d = res.data.data;
+        const prevVal = answers[qId];
+        const prevText = typeof prevVal === 'object' ? (prevVal?.text || '') : (typeof prevVal === 'string' ? prevVal : '');
+        const newVal = {
+          text: prevText,
+          fileUrl: d.fileUrl,
+          fileName: d.fileName,
+          blindFileName: d.blindFileName,
+          fileExt: d.fileExt,
+          fileSize: d.fileSize,
+          sha256: d.sha256,
+          filenameRuleMatched: d.filenameRuleMatched,
+          archiveSummary: d.archiveSummary,
+          uploadedAt: d.uploadedAt,
+          scannedAt: d.uploadedAt,
+          verified: true,
+        };
+        setAnswers(prev => (
+          qId === WHOLE_EXAM_FILE_KEY
+            ? { ...prev, [WHOLE_EXAM_FILE_KEY]: newVal }
+            : { ...prev, [qId]: newVal, [currentIdx]: newVal }
+        ));
+        setAiLogs(prev => [
+          {
+            time: new Date().toLocaleTimeString('vi-VN'),
+            text: qId === WHOLE_EXAM_FILE_KEY
+              ? `Đã nộp tệp bài làm chung cả bài: ${d.fileName} (SHA-256: ${String(d.sha256 || '').slice(0, 12)}…)`
+              : `Đã nộp tệp câu ${currentIdx + 1}: ${d.fileName} (SHA-256: ${String(d.sha256 || '').slice(0, 12)}…)`,
+            type: 'success',
+          },
+          ...prev,
+        ]);
+        toast.success(`Đã tải lên & niêm phong SHA-256 tệp "${d.fileName}"!`);
+        if (Array.isArray(d.warnings) && d.warnings.length > 0) {
+          d.warnings.forEach((w: string) => toast(w, { icon: '⚠️', duration: 6000 }));
+        }
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Tải tệp bài làm thất bại!', { duration: 6000 });
+    } finally {
+      setUploadingSubmissionQId(null);
+    }
+  };
+
+  const handleDownloadOwnSubmissionFile = async (fileUrl: string, fallbackName: string) => {
+    try {
+      const res = await apiClient.get(fileUrl, { responseType: 'blob' });
+      const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fallbackName || 'bai-lam';
+      a.click();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch {
+      toast.error('Không thể tải xuống tệp bài làm!');
+    }
+  };
+
   const handleFileUpload = (qId: string, fileData: { fileUrl: string; fileName: string; fileSize?: number }) => {
     const prevVal = answers[qId];
     const prevText = typeof prevVal === 'object' ? (prevVal?.text || '') : (typeof prevVal === 'string' ? prevVal : '');
@@ -1665,6 +1855,14 @@ export default function TakeExam() {
   };
 
   const handleRemoveFile = (qId: string) => {
+    if (qId === WHOLE_EXAM_FILE_KEY) {
+      setAnswers(prev => ({
+        ...prev,
+        [WHOLE_EXAM_FILE_KEY]: '',
+      }));
+      toast('Đã gỡ tệp bài làm chung đính kèm.');
+      return;
+    }
     const prevVal = answers[qId];
     const prevText = typeof prevVal === 'object' ? (prevVal?.text || '') : (typeof prevVal === 'string' ? prevVal : '');
     const newVal = prevText ? { text: prevText } : '';
@@ -1773,15 +1971,47 @@ export default function TakeExam() {
     return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  // Chế độ nộp tệp chung cả bài (WHOLE_EXAM) vs nộp riêng từng câu (PER_QUESTION)
+  const effectiveUploadScope: 'PER_QUESTION' | 'WHOLE_EXAM' =
+    examData?.proctorConfig?.submissionPolicy?.uploadScope ||
+    (examData?.proctorConfig?.externalAppMode ? 'WHOLE_EXAM' : 'PER_QUESTION');
+  const hasFileUploadQuestion = useMemo(
+    () =>
+      Boolean(
+        examData?.questions?.some(
+          (q) =>
+            q.type === 'ESSAY' &&
+            (q.submissionMethod === 'FILE_UPLOAD' || q.submissionMethod === 'HYBRID_TEXT_FILE')
+        )
+      ),
+    [examData]
+  );
+  const showWholeExamUploader =
+    effectiveUploadScope === 'WHOLE_EXAM' &&
+    (hasFileUploadQuestion || Boolean(examData?.proctorConfig?.externalAppMode));
+  const wholeExamVal = answers[WHOLE_EXAM_FILE_KEY];
+  const hasWholeExamFile = Boolean(wholeExamVal && typeof wholeExamVal === 'object' && wholeExamVal.fileUrl);
+
+  const isQuestionDone = (q: Question, idx: number) => {
+    const val = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
+    if (isAnswerFilled(val)) return true;
+    if (
+      showWholeExamUploader &&
+      hasWholeExamFile &&
+      q.type === 'ESSAY' &&
+      (q.submissionMethod === 'FILE_UPLOAD' || q.submissionMethod === 'HYBRID_TEXT_FILE')
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   // Tính toán tiến độ & danh sách lọc câu hỏi chính xác
   const totalCount = examData?.questions?.length || 0;
   const answeredCount = useMemo(() => {
     if (!examData?.questions) return 0;
-    return examData.questions.filter((q, idx) => {
-      const val = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
-      return isAnswerFilled(val);
-    }).length;
-  }, [examData, answers]);
+    return examData.questions.filter((q, idx) => isQuestionDone(q, idx)).length;
+  }, [examData, answers, showWholeExamUploader, hasWholeExamFile]);
 
   const progressPercent = totalCount > 0 ? Math.round((answeredCount / totalCount) * 100) : 0;
 
@@ -1790,8 +2020,7 @@ export default function TakeExam() {
     return examData.questions
       .map((q, idx) => ({ q, idx }))
       .filter(({ q, idx }) => {
-        const val = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
-        const isAns = isAnswerFilled(val);
+        const isAns = isQuestionDone(q, idx);
         const isFlag = !!flagged[idx];
         if (filterTab === 'ANSWERED') return isAns;
         if (filterTab === 'UNANSWERED') return !isAns;
@@ -1799,7 +2028,7 @@ export default function TakeExam() {
         return true;
       })
       .map(({ idx }) => idx);
-  }, [examData, answers, flagged, filterTab]);
+  }, [examData, answers, flagged, filterTab, showWholeExamUploader, hasWholeExamFile]);
 
   // ── MÀN HÌNH 0: PHÒNG CHỜ VÀO THI & DANH SÁCH CA THI (EXAM WAITING LOBBY) ──
   if (showLobby) {
@@ -1836,6 +2065,19 @@ export default function TakeExam() {
   }
 
   // ── MÀN HÌNH 1: BÀN THI BỊ KHÓA DO ĐẾN MUỘN QUÁ 15 PHÚT ──
+  // Cổng khóa môi trường thi: chưa đạt SEB / chia sẻ màn hình / Agent thì chưa phát đề
+  if (examData && lockdownBlock && !isSessionEnded && !isSuspended) {
+    return (
+      <LockdownGate
+        block={lockdownBlock}
+        sessionStudentId={String(examData.examStudent?.id || selectedCandidateId || sessionStudentId || '')}
+        sessionCode={examData.session?.code}
+        screenShare={screenShare}
+        onRetry={() => fetchExam(true)}
+      />
+    );
+  }
+
   if (isLateBlocked) {
     return (
       <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)] flex flex-col justify-between p-4 md:p-8 font-sans relative overflow-x-hidden">
@@ -1972,6 +2214,7 @@ export default function TakeExam() {
         studentHasKyc={studentHasKyc}
         deviceChanged={deviceChanged}
         faceSimilarity={faceSimilarity}
+        faceTrackingIntervalMs={publicProctorCfg.faceTrackingIntervalMs}
         onFaceCheckIn={handleFaceCheckIn}
         onRetryCamera={startCamera}
         onBackToLobby={() => {
@@ -3172,13 +3415,94 @@ export default function TakeExam() {
                 </div>
               </div>
 
+              {/* Khung nộp 1 tệp bài làm chung cho chế độ SPLIT_FILE */}
+              {showWholeExamUploader && (() => {
+                const subPolicy = examData?.proctorConfig?.submissionPolicy || {};
+                const maxFileMB = Number(subPolicy.maxFileSizeMB || 50);
+                const acceptExtStr =
+                  Array.isArray(subPolicy.allowedExtensions) && subPolicy.allowedExtensions.length > 0
+                    ? subPolicy.allowedExtensions.join(',')
+                    : '.zip,.rar,.7z,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.sql,.vpp,.py,.cpp,.c,.h,.java,.cs,.txt,.csv,.json,.png,.jpg,.jpeg,.webp';
+                const isUploadingWhole = uploadingSubmissionQId === WHOLE_EXAM_FILE_KEY;
+                return (
+                  <div className="px-3 py-2.5 bg-emerald-500/8 border-b border-emerald-500/25 space-y-2 shrink-0 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                        <UploadCloud className="w-3.5 h-3.5 shrink-0" />
+                        <span>Nộp 1 tệp chung cả bài</span>
+                      </span>
+                      <span className="text-[10.5px] font-mono text-[var(--color-muted)]">Tối đa {maxFileMB} MB</span>
+                    </div>
+                    {hasWholeExamFile ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 bg-[var(--color-paper)] rounded-lg px-2.5 py-1.5 border border-emerald-500/35">
+                          <span className="font-semibold text-[var(--color-ink)] truncate">{wholeExamVal.fileName || 'bai-lam-chung'}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <label
+                              htmlFor="whole-exam-split-replace"
+                              className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                            >
+                              Đổi
+                              <input
+                                id="whole-exam-split-replace"
+                                type="file"
+                                accept={acceptExtStr}
+                                disabled={isUploadingWhole}
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) handleBinarySubmissionUpload(WHOLE_EXAM_FILE_KEY, f);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveFile(WHOLE_EXAM_FILE_KEY)}
+                              className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                            >
+                              Gỡ
+                            </button>
+                          </div>
+                        </div>
+                        {wholeExamVal.sha256 && (
+                          <div className="font-mono text-[10px] text-[var(--color-muted)] truncate">
+                            SHA-256: {wholeExamVal.sha256}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <label
+                        htmlFor="whole-exam-split-upload"
+                        className="w-full py-2 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition"
+                      >
+                        {isUploadingWhole ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UploadCloud className="w-3.5 h-3.5" />}
+                        <span>{isUploadingWhole ? 'Đang tải & niêm phong...' : 'Chọn tệp bài làm chung'}</span>
+                        <input
+                          id="whole-exam-split-upload"
+                          type="file"
+                          accept={acceptExtStr}
+                          disabled={isUploadingWhole}
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleBinarySubmissionUpload(WHOLE_EXAM_FILE_KEY, f);
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* OMR Question Rows List */}
               <div className="flex-1 overflow-y-auto p-3 space-y-2 custom-scrollbar bg-[var(--color-paper)]">
                 {examData.questions.map((q, idx) => {
                   if (filterTab !== 'ALL' && !filteredQuestionIndices.includes(idx)) return null;
 
                   const qVal = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
-                  const isAns = qVal !== undefined && qVal !== null && qVal !== '' && (!Array.isArray(qVal) || qVal.length > 0);
+                  const isAns = isQuestionDone(q, idx);
                   const isFlag = !!flagged[idx];
                   const isCur = currentIdx === idx;
 
@@ -3512,8 +3836,7 @@ export default function TakeExam() {
                       {examData.questions.map((q, idx) => {
                         if (filterTab !== 'ALL' && !filteredQuestionIndices.includes(idx)) return null;
 
-                        const qVal = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
-                        const isAns = isAnswerFilled(qVal);
+                        const isAns = isQuestionDone(q, idx);
                         const isFlag = flagged[idx];
                         const isCur = currentIdx === idx;
 
@@ -3569,7 +3892,183 @@ export default function TakeExam() {
 
             {/* VÙNG LÀM BÀI CĂN GIỮA RỘNG RÃI (MAX-W 860PX) */}
             <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar p-4 sm:p-6 lg:p-8 flex flex-col">
-              <div className="w-full max-w-[860px] mx-auto flex-1 flex flex-col justify-between">
+              <div className="w-full max-w-[860px] mx-auto flex-1 flex flex-col justify-between gap-4">
+                <div className="space-y-4">
+                {/* KHUNG NỘP 1 TỆP BÀI LÀM CHUNG CHO TOÀN BỘ ĐỀ THI (CHẾ ĐỘ WHOLE_EXAM) */}
+                {showWholeExamUploader && (() => {
+                  const subPolicy = examData?.proctorConfig?.submissionPolicy || {};
+                  const maxFileMB = Number(subPolicy.maxFileSizeMB || 50);
+                  const acceptExtStr =
+                    Array.isArray(subPolicy.allowedExtensions) && subPolicy.allowedExtensions.length > 0
+                      ? subPolicy.allowedExtensions.join(',')
+                      : '.zip,.rar,.7z,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.sql,.vpp,.py,.cpp,.c,.h,.java,.cs,.txt,.csv,.json,.png,.jpg,.jpeg,.webp';
+                  const allowedApps = examData?.proctorConfig?.allowedExternalApps || [];
+                  const prohibitedApps = examData?.proctorConfig?.prohibitedExternalApps || [];
+                  const allowedDomains = examData?.proctorConfig?.allowedWebDomains || [];
+                  const isUploadingWhole = uploadingSubmissionQId === WHOLE_EXAM_FILE_KEY;
+                  const wholeFileName = wholeExamVal?.fileName || null;
+                  const wholeFileSize = wholeExamVal?.fileSize || null;
+                  const wholeSha256 = wholeExamVal?.sha256 || null;
+                  const wholeArchiveSummary = wholeExamVal?.archiveSummary || null;
+                  const wholeUploadedAt = wholeExamVal?.uploadedAt || wholeExamVal?.scannedAt || null;
+
+                  return (
+                    <div className="bg-[var(--color-paper-2)] border border-emerald-500/40 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <div className="w-8 h-8 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
+                            <UploadCloud className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <h3 className="text-xs sm:text-sm font-bold text-[var(--color-ink)]">
+                              Nộp 1 tệp bài làm chung cho toàn bộ đề thi
+                            </h3>
+                            <p className="text-[11px] text-[var(--color-muted)]">
+                              Nén bài làm của tất cả các câu vào 1 tệp duy nhất (tối đa {maxFileMB} MB) — không cần tải lặp lại từng câu.
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                            hasWholeExamFile
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35'
+                              : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35'
+                          }`}
+                        >
+                          {hasWholeExamFile ? '✓ Đã nộp tệp chung' : 'Chưa nộp tệp chung'}
+                        </span>
+                      </div>
+
+                      {examData?.proctorConfig?.externalAppMode && (
+                        <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-xs text-sky-900 dark:text-sky-200 space-y-1">
+                          <div className="font-bold flex items-center gap-1.5">
+                            <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                            <span>Chế độ Thi Thực hành trên phần mềm ngoài (Được phép chuyển cửa sổ)</span>
+                          </div>
+                          {allowedApps.length > 0 && (
+                            <p><strong>Phần mềm được phép:</strong> {allowedApps.join(', ')}</p>
+                          )}
+                          {prohibitedApps.length > 0 && (
+                            <p className="text-rose-700 dark:text-rose-300">
+                              <strong>Phần mềm bị cấm:</strong> {prohibitedApps.join(', ')}
+                            </p>
+                          )}
+                          <p>
+                            <strong>Web tra cứu:</strong>{' '}
+                            {allowedDomains.length > 0 ? allowedDomains.join(', ') : 'Không cho phép tra cứu web ngoài'}
+                          </p>
+                        </div>
+                      )}
+
+                      {hasWholeExamFile ? (
+                        <div className="bg-[var(--color-paper)] border border-emerald-500/35 rounded-xl p-3.5 space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileText className="w-4 h-4 text-emerald-600 shrink-0" />
+                              <span className="font-bold text-[var(--color-ink)] truncate">{wholeFileName || 'bai-lam-chung'}</span>
+                              <span className="text-[11px] font-mono text-[var(--color-muted)] shrink-0">
+                                {wholeFileSize
+                                  ? wholeFileSize >= 1024 * 1024
+                                    ? `${(wholeFileSize / (1024 * 1024)).toFixed(2)} MB`
+                                    : `${Math.max(1, Math.round(wholeFileSize / 1024))} KB`
+                                  : ''}
+                                {wholeUploadedAt ? ` · ${new Date(wholeUploadedAt).toLocaleTimeString('vi-VN')}` : ''}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {String(wholeExamVal.fileUrl).startsWith('/api/') && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadOwnSubmissionFile(wholeExamVal.fileUrl, wholeFileName || 'bai-lam-chung')}
+                                  className="text-xs text-sky-700 dark:text-sky-300 hover:underline flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 transition cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Tải kiểm tra</span>
+                                </button>
+                              )}
+                              <label
+                                htmlFor="whole-exam-file-replace"
+                                className="text-xs text-amber-700 dark:text-amber-300 hover:underline flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 transition cursor-pointer"
+                              >
+                                <UploadCloud className="w-3.5 h-3.5" />
+                                <span>{isUploadingWhole ? 'Đang tải...' : 'Thay tệp khác'}</span>
+                                <input
+                                  id="whole-exam-file-replace"
+                                  type="file"
+                                  accept={acceptExtStr}
+                                  disabled={isUploadingWhole}
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) handleBinarySubmissionUpload(WHOLE_EXAM_FILE_KEY, f);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFile(WHOLE_EXAM_FILE_KEY)}
+                                className="text-xs text-rose-600 dark:text-rose-400 hover:underline flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Gỡ</span>
+                              </button>
+                            </div>
+                          </div>
+                          {wholeArchiveSummary && (
+                            <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                              Nội dung nén hợp lệ: <strong>{wholeArchiveSummary.fileCount}</strong> tệp bên trong (
+                              {(Number(wholeArchiveSummary.totalUncompressedBytes || 0) / (1024 * 1024)).toFixed(2)} MB giải nén)
+                            </div>
+                          )}
+                          {wholeSha256 && (
+                            <div className="font-mono text-[10.5px] text-[var(--color-muted)] bg-[var(--color-paper-2)] px-2.5 py-1.5 rounded-lg border border-[var(--color-rule)] break-all">
+                              Niêm phong SHA-256: <span className="text-[var(--color-ink)]">{wholeSha256}</span>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[var(--color-paper)] border-2 border-dashed border-[var(--color-rule)] hover:border-emerald-500/60 rounded-xl p-3.5 transition">
+                          <div className="text-xs text-[var(--color-ink-2)] space-y-1">
+                            <div>
+                              Hỗ trợ: <span className="font-mono text-[11px]">.zip, .rar, .7z, .pdf, .docx, .xlsx, .sql, .vpp, mã nguồn, ảnh</span> — tự động niêm phong <b>SHA-256</b> &amp; ẩn tên theo mã phách khi chấm.
+                            </div>
+                            {subPolicy.filenameRule && subPolicy.filenameRule !== 'NONE' && (
+                              <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                Quy định tên tệp:{' '}
+                                {subPolicy.filenameRule === 'STARTS_WITH_MSSV'
+                                  ? `Bắt đầu bằng MSSV (${examData?.student?.studentCode || 'MSSV'}_...)`
+                                  : subPolicy.filenameRule === 'MSSV_UNDERSCORE'
+                                  ? `${examData?.student?.studentCode || 'MSSV'}_HoTenKhongDau_BaiThi`
+                                  : subPolicy.customFilenameRegex || 'Theo yêu cầu đề thi'}
+                              </div>
+                            )}
+                          </div>
+                          <label
+                            htmlFor="whole-exam-file-upload"
+                            className="shrink-0 px-4 py-2.5 min-h-[40px] rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer transition"
+                          >
+                            {isUploadingWhole ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
+                            <span>{isUploadingWhole ? 'Đang kiểm tra & niêm phong...' : 'Chọn tệp bài làm chung'}</span>
+                            <input
+                              id="whole-exam-file-upload"
+                              type="file"
+                              accept={acceptExtStr}
+                              disabled={isUploadingWhole}
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleBinarySubmissionUpload(WHOLE_EXAM_FILE_KEY, f);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-5 sm:p-8 shadow-sm space-y-6">
                   {/* Header Thẻ câu hỏi */}
                   <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[var(--color-rule)]">
@@ -3963,7 +4462,25 @@ export default function TakeExam() {
                   const textVal = typeof currentVal === 'object' ? (currentVal?.text || '') : (typeof currentVal === 'string' ? currentVal : '');
                   const fileVal = typeof currentVal === 'object' ? currentVal?.fileUrl : null;
                   const fileName = typeof currentVal === 'object' ? currentVal?.fileName : null;
-                  const scannedAt = typeof currentVal === 'object' ? currentVal?.scannedAt : null;
+                  const fileSize = typeof currentVal === 'object' ? currentVal?.fileSize : null;
+                  const fileSha256 = typeof currentVal === 'object' ? currentVal?.sha256 : null;
+                  const archiveSummary = typeof currentVal === 'object' ? currentVal?.archiveSummary : null;
+                  const scannedAt = typeof currentVal === 'object' ? (currentVal?.uploadedAt || currentVal?.scannedAt) : null;
+                  const isImageSubmission = Boolean(
+                    fileVal &&
+                    (String(fileVal).startsWith('data:image/') ||
+                      /\.(png|jpe?g|webp)$/i.test(String(fileName || '')))
+                  );
+                  const subPolicy = examData?.proctorConfig?.submissionPolicy || {};
+                  const maxFileMB = Number(subPolicy.maxFileSizeMB || 50);
+                  const acceptExtStr =
+                    Array.isArray(subPolicy.allowedExtensions) && subPolicy.allowedExtensions.length > 0
+                      ? subPolicy.allowedExtensions.join(',')
+                      : '.zip,.rar,.7z,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.sql,.vpp,.py,.cpp,.c,.h,.java,.cs,.txt,.csv,.json,.png,.jpg,.jpeg,.webp';
+                  const allowedApps = examData?.proctorConfig?.allowedExternalApps || [];
+                  const prohibitedApps = examData?.proctorConfig?.prohibitedExternalApps || [];
+                  const allowedDomains = examData?.proctorConfig?.allowedWebDomains || [];
+                  const isUploadingThisQ = uploadingSubmissionQId === qId;
 
                   return (
                     <div className="mt-4 space-y-4">
@@ -3972,13 +4489,21 @@ export default function TakeExam() {
                         <div className="flex items-center space-x-2">
                           {method === 'FILE_UPLOAD' ? (
                             <span className="flex items-center space-x-1.5 text-cyan-700 dark:text-cyan-400 font-semibold">
-                              <Camera className="w-4 h-4" />
-                              <span>Hình thức: Nộp ảnh quét bài làm trên giấy thi</span>
+                              <UploadCloud className="w-4 h-4" />
+                              <span>
+                                {showWholeExamUploader
+                                  ? 'Hình thức: Nộp 1 tệp bài làm chung cho toàn bộ đề thi'
+                                  : 'Hình thức: Nộp tệp bài làm thực hành / ảnh bài giấy'}
+                              </span>
                             </span>
                           ) : method === 'HYBRID_TEXT_FILE' ? (
                             <span className="flex items-center space-x-1.5 text-indigo-700 dark:text-indigo-400 font-semibold">
                               <Columns className="w-4 h-4" />
-                              <span>Hình thức kết hợp: Gõ tóm tắt & Chụp ảnh bài làm giấy</span>
+                              <span>
+                                {showWholeExamUploader
+                                  ? 'Hình thức kết hợp: Gõ tóm tắt từng câu & Nộp 1 tệp chung cả bài'
+                                  : 'Hình thức kết hợp: Gõ tóm tắt & Nộp tệp bài làm'}
+                              </span>
                             </span>
                           ) : (
                             <span className="flex items-center space-x-1.5 text-[var(--color-ink)] font-semibold">
@@ -3989,7 +4514,9 @@ export default function TakeExam() {
                         </div>
                         <span className="text-[11px] text-[var(--color-muted)]">
                           {method === 'FILE_UPLOAD'
-                            ? 'Làm bài chi tiết ra giấy rồi chụp nộp ảnh'
+                            ? (showWholeExamUploader
+                                ? 'Gộp kết quả câu này vào tệp chung ở khung phía trên'
+                                : 'Tải tệp bài làm cho câu hỏi này')
                             : `Số từ tối thiểu: ${currentQ.minWords || 0} từ`}
                         </span>
                       </div>
@@ -4048,123 +4575,253 @@ export default function TakeExam() {
                         </div>
                       )}
 
-                      {/* Paper scan / File upload area if FILE_UPLOAD or HYBRID */}
+                      {/* Paper scan / Practical App File upload area if FILE_UPLOAD or HYBRID */}
                       {(method === 'FILE_UPLOAD' || method === 'HYBRID_TEXT_FILE') && (
-                        <div>
-                          <label htmlFor={`paper-upload-${qId}`} className="block text-xs font-medium text-[var(--color-ink)] mb-1.5">
-                            {method === 'HYBRID_TEXT_FILE' ? '2. Ảnh chụp bài giải chi tiết / Sơ đồ mạch trên giấy thi:' : 'Ảnh chụp bài làm trên giấy thi:'}
+                        showWholeExamUploader ? (
+                          <div className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2.5 ${
+                            hasWholeExamFile
+                              ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-900 dark:text-emerald-200'
+                              : 'bg-amber-500/10 border-amber-500/35 text-amber-900 dark:text-amber-200'
+                          }`}>
+                            <div className="flex items-start gap-2 min-w-0">
+                              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                              <div className="space-y-0.5">
+                                {hasWholeExamFile ? (
+                                  <>
+                                    <div className="font-bold">
+                                      Câu này dùng chung tệp đã nộp: <span className="font-mono">{wholeExamVal.fileName}</span>
+                                    </div>
+                                    <div className="text-[11px] opacity-85">
+                                      Bạn không cần tải tệp riêng cho từng câu. Nếu cập nhật bài làm, chỉ cần nhấn <b>Thay tệp khác</b> ở khung phía trên.
+                                    </div>
+                                  </>
+                                ) : (
+                                  <>
+                                    <div className="font-bold">Ca thi áp dụng chế độ nộp 1 tệp chung cho cả bài thi</div>
+                                    <div className="text-[11px] opacity-90">
+                                      Hãy lưu bài làm của tất cả các câu vào cùng 1 thư mục/tệp nén rồi tải lên duy nhất 1 lần ở khung <b>Nộp 1 tệp bài làm chung</b> phía trên.
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            {!hasWholeExamFile && (
+                              <button
+                                type="button"
+                                onClick={() => document.getElementById('whole-exam-file-upload')?.click()}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs cursor-pointer shrink-0"
+                              >
+                                Chọn tệp chung ngay
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                        <div className="space-y-2.5">
+                          {examData?.proctorConfig?.externalAppMode && (
+                            <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-xs text-sky-900 dark:text-sky-200 space-y-1">
+                              <div className="font-bold flex items-center gap-1.5">
+                                <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                                <span>Chế độ Thi Thực hành trên phần mềm ngoài (Được phép chuyển cửa sổ)</span>
+                              </div>
+                              {allowedApps.length > 0 && (
+                                <p>
+                                  <strong>Phần mềm được phép:</strong> {allowedApps.join(', ')}
+                                </p>
+                              )}
+                              {prohibitedApps.length > 0 && (
+                                <p className="text-rose-700 dark:text-rose-300">
+                                  <strong>Phần mềm bị cấm:</strong> {prohibitedApps.join(', ')}
+                                </p>
+                              )}
+                              <p>
+                                <strong>Web tra cứu:</strong>{' '}
+                                {allowedDomains.length > 0 ? allowedDomains.join(', ') : 'Không cho phép tra cứu web ngoài'}
+                              </p>
+                              <p className="text-[11px] opacity-85">
+                                Vui lòng giữ nguyên tab trình duyệt chạy nền (không đóng hẳn) để duy trì camera AI giám sát.
+                              </p>
+                            </div>
+                          )}
+
+                          <label htmlFor={`paper-upload-${qId}`} className="block text-xs font-medium text-[var(--color-ink)]">
+                            {method === 'HYBRID_TEXT_FILE'
+                              ? `2. Tệp sản phẩm thực hành / Ảnh bài giải (tối đa ${maxFileMB} MB):`
+                              : `Tệp bài làm thực hành / Ảnh chụp bài giấy (tối đa ${maxFileMB} MB):`}
                           </label>
 
                           {fileVal ? (
-                            /* Already uploaded preview card */
+                            /* Already uploaded receipt card */
                             <div className="bg-[var(--color-paper)] border border-emerald-500/40 rounded-2xl p-4 space-y-3">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center space-x-2 text-emerald-700 dark:text-emerald-400 font-semibold text-xs">
                                   <ShieldCheck className="w-4 h-4" />
-                                  <span>Đã tải lên bài làm giấy</span>
+                                  <span>Đã nộp tệp bài làm</span>
                                   <span className="text-[11px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full">
-                                    Đã xác thực
+                                    {fileSha256 ? 'Đã niêm phong SHA-256' : 'Đã xác thực'}
                                   </span>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveFile(qId)}
-                                  className="text-xs text-rose-600 dark:text-rose-400 hover:underline flex items-center space-x-1 px-2.5 py-1.5 min-h-[34px] rounded-lg bg-rose-500/10 hover:bg-rose-500/20 transition"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Xóa / Chụp lại</span>
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  {String(fileVal).startsWith('/api/') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDownloadOwnSubmissionFile(fileVal, fileName || 'bai-lam')}
+                                      className="text-xs text-sky-700 dark:text-sky-300 hover:underline flex items-center space-x-1 px-2.5 py-1.5 min-h-[34px] rounded-lg bg-sky-500/10 hover:bg-sky-500/20 transition cursor-pointer"
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                      <span>Tải kiểm tra</span>
+                                    </button>
+                                  )}
+                                  <label
+                                    htmlFor={`paper-replace-${qId}`}
+                                    className="text-xs text-amber-700 dark:text-amber-300 hover:underline flex items-center space-x-1 px-2.5 py-1.5 min-h-[34px] rounded-lg bg-amber-500/10 hover:bg-amber-500/20 transition cursor-pointer"
+                                  >
+                                    <UploadCloud className="w-3.5 h-3.5" />
+                                    <span>{isUploadingThisQ ? 'Đang tải...' : 'Thay tệp khác'}</span>
+                                    <input
+                                      id={`paper-replace-${qId}`}
+                                      type="file"
+                                      accept={acceptExtStr}
+                                      disabled={isUploadingThisQ}
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        const f = e.target.files?.[0];
+                                        if (f) handleBinarySubmissionUpload(qId, f);
+                                        e.target.value = '';
+                                      }}
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveFile(qId)}
+                                    className="text-xs text-rose-600 dark:text-rose-400 hover:underline flex items-center space-x-1 px-2.5 py-1.5 min-h-[34px] rounded-lg bg-rose-500/10 hover:bg-rose-500/20 transition cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Gỡ</span>
+                                  </button>
+                                </div>
                               </div>
 
-                              <div className="relative group max-w-md mx-auto rounded-xl overflow-hidden border border-[var(--color-rule)] bg-slate-950">
-                                <img
-                                  src={fileVal}
-                                  alt="Bài làm giấy thí sinh"
-                                  className="max-h-64 w-full object-contain mx-auto"
-                                />
-                                <div className="p-2 bg-slate-950/90 border-t border-slate-800 text-[11px] text-slate-200 flex items-center justify-between">
-                                  <span className="truncate max-w-[200px]">{fileName || 'bai-lam-giay.jpg'}</span>
-                                  <span className="text-slate-400 font-mono">
-                                    {scannedAt ? new Date(scannedAt).toLocaleTimeString('vi-VN') : 'Vừa xong'}
-                                  </span>
+                              {isImageSubmission && String(fileVal).startsWith('data:image/') ? (
+                                <div className="relative group max-w-md mx-auto rounded-xl overflow-hidden border border-[var(--color-rule)] bg-slate-950">
+                                  <img
+                                    src={fileVal}
+                                    alt="Bài làm giấy thí sinh"
+                                    className="max-h-64 w-full object-contain mx-auto"
+                                  />
+                                  <div className="p-2 bg-slate-950/90 border-t border-slate-800 text-[11px] text-slate-200 flex items-center justify-between">
+                                    <span className="truncate max-w-[200px]">{fileName || 'bai-lam-giay.jpg'}</span>
+                                    <span className="text-slate-400 font-mono">
+                                      {scannedAt ? new Date(scannedAt).toLocaleTimeString('vi-VN') : 'Vừa xong'}
+                                    </span>
+                                  </div>
                                 </div>
-                              </div>
+                              ) : (
+                                <div className="rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] p-3.5 space-y-2 text-xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <FileText className="w-5 h-5 text-emerald-600 shrink-0" />
+                                      <span className="font-bold text-[var(--color-ink)] truncate">
+                                        {fileName || 'tep-bai-lam'}
+                                      </span>
+                                    </div>
+                                    <span className="font-mono text-[11px] text-[var(--color-muted)]">
+                                      {fileSize
+                                        ? fileSize >= 1024 * 1024
+                                          ? `${(fileSize / (1024 * 1024)).toFixed(2)} MB`
+                                          : `${Math.max(1, Math.round(fileSize / 1024))} KB`
+                                        : ''}
+                                      {scannedAt ? ` · ${new Date(scannedAt).toLocaleTimeString('vi-VN')}` : ''}
+                                    </span>
+                                  </div>
+                                  {archiveSummary && (
+                                    <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                                      Nội dung nén hợp lệ: <strong>{archiveSummary.fileCount}</strong> tệp bên trong (
+                                      {(Number(archiveSummary.totalUncompressedBytes || 0) / (1024 * 1024)).toFixed(2)} MB giải nén)
+                                    </div>
+                                  )}
+                                  {fileSha256 && (
+                                    <div className="font-mono text-[10.5px] text-[var(--color-muted)] bg-[var(--color-paper)] px-2.5 py-1.5 rounded-lg border border-[var(--color-rule)] break-all">
+                                      Niêm phong SHA-256: <span className="text-[var(--color-ink)]">{fileSha256}</span>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           ) : (
                             /* Upload trigger card */
                             <div className="bg-[var(--color-paper)] border-2 border-dashed border-[var(--color-rule)] hover:border-[var(--color-azure)] rounded-2xl p-5 text-center transition">
-                              <div className="max-w-md mx-auto space-y-3">
+                              <div className="max-w-lg mx-auto space-y-3">
                                 <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mx-auto text-emerald-700 dark:text-emerald-400">
-                                  <Camera className="w-6 h-6" />
+                                  {isUploadingThisQ ? <Loader2 className="w-6 h-6 animate-spin" /> : <UploadCloud className="w-6 h-6" />}
                                 </div>
                                 <div>
-                                  <h4 className="text-sm font-semibold text-[var(--color-ink)]">Chụp bài làm giấy thi của bạn</h4>
+                                  <h4 className="text-sm font-semibold text-[var(--color-ink)]">
+                                    Tải tệp bài làm thực hành hoặc chụp ảnh bài giấy
+                                  </h4>
                                   <p className="text-xs text-[var(--color-ink-2)] mt-1">
-                                    Vẽ sơ đồ mạch logic hoặc trình bày bài giải lên giấy thi được phát. Giơ trang giấy trước Webcam máy tính để chụp trực tiếp theo quy chế phòng thi.
+                                    Hỗ trợ tệp nén dự án (.zip, .rar, .7z), tài liệu (.pdf, .docx, .xlsx, .pptx), sơ đồ/CSDL (.vpp, .sql), mã nguồn (.py, .cpp, .java...) hoặc ảnh bài giấy — tối đa <strong>{maxFileMB} MB</strong>, tự động niêm phong <strong>SHA-256</strong>.
                                   </p>
+                                  {subPolicy.filenameRule && subPolicy.filenameRule !== 'NONE' && (
+                                    <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-1">
+                                      Quy định tên tệp:{' '}
+                                      {subPolicy.filenameRule === 'STARTS_WITH_MSSV'
+                                        ? `Bắt đầu bằng MSSV của bạn (${examData?.student?.studentCode || 'MSSV'}_...)`
+                                        : subPolicy.filenameRule === 'MSSV_UNDERSCORE'
+                                        ? `${examData?.student?.studentCode || 'MSSV'}_HoTenKhongDau_BaiThi`
+                                        : subPolicy.customFilenameRegex || 'Theo yêu cầu đề thi'}
+                                    </p>
+                                  )}
                                 </div>
 
                                 <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
-                                  {/* Primary Button: PC Webcam Capture */}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setWebcamSnapshot(null);
-                                      setShowWebcamCaptureModal(true);
-                                    }}
-                                    className="w-full sm:w-auto px-4 py-2.5 min-h-[40px] rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center space-x-2 shadow-md transition"
-                                  >
-                                    <Camera className="w-4 h-4 text-white" />
-                                    <span>Chụp bằng Webcam máy tính</span>
-                                  </button>
-
                                   <label
                                     htmlFor={`paper-upload-${qId}`}
-                                    className="w-full sm:w-auto px-3 py-2 min-h-[40px] rounded-xl bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-[var(--color-ink)] text-xs font-medium flex items-center justify-center space-x-1.5 border border-[var(--color-rule)] cursor-pointer transition"
+                                    className="w-full sm:w-auto px-4 py-2.5 min-h-[40px] rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center space-x-2 shadow-md cursor-pointer transition"
                                   >
-                                    <UploadCloud className="w-3.5 h-3.5 text-[var(--color-ink-2)]" />
-                                    <span>Tải ảnh từ máy (.jpg, .png)</span>
+                                    {isUploadingThisQ ? (
+                                      <Loader2 className="w-4 h-4 animate-spin text-white" />
+                                    ) : (
+                                      <UploadCloud className="w-4 h-4 text-white" />
+                                    )}
+                                    <span>{isUploadingThisQ ? 'Đang kiểm tra & niêm phong...' : 'Chọn tệp bài làm từ máy'}</span>
                                     <input
                                       id={`paper-upload-${qId}`}
                                       type="file"
-                                      accept="image/*"
+                                      accept={acceptExtStr}
+                                      disabled={isUploadingThisQ}
                                       className="hidden"
                                       onChange={(e) => {
                                         const file = e.target.files?.[0];
                                         if (file) {
-                                          const reader = new FileReader();
-                                          reader.onload = () => {
-                                            handleFileUpload(qId, {
-                                              fileUrl: reader.result as string,
-                                              fileName: file.name,
-                                              fileSize: file.size
-                                            });
-                                          };
-                                          reader.readAsDataURL(file);
+                                          handleBinarySubmissionUpload(qId, file);
                                         }
+                                        e.target.value = '';
                                       }}
                                     />
                                   </label>
 
                                   <button
                                     type="button"
-                                    onClick={() => setShowQrModal(true)}
-                                    className="w-full sm:w-auto px-3 py-2 min-h-[40px] rounded-xl bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] text-xs font-medium flex items-center justify-center space-x-1.5 border border-[var(--color-rule)] transition"
-                                    title="Xem quy trình chụp và tải ảnh bài làm giấy an toàn"
+                                    onClick={() => {
+                                      setWebcamSnapshot(null);
+                                      setShowWebcamCaptureModal(true);
+                                    }}
+                                    className="w-full sm:w-auto px-3.5 py-2 min-h-[40px] rounded-xl bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] text-[var(--color-ink)] text-xs font-medium flex items-center justify-center space-x-1.5 border border-[var(--color-rule)] cursor-pointer transition"
                                   >
-                                    <UploadCloud className="w-3.5 h-3.5" />
-                                    <span>Hướng dẫn nộp bài giấy</span>
+                                    <Camera className="w-3.5 h-3.5 text-[var(--color-ink-2)]" />
+                                    <span>Chụp bài giấy qua Webcam</span>
                                   </button>
                                 </div>
 
                                 <div className="flex items-center justify-center space-x-1.5 text-[11px] text-emerald-700 dark:text-emerald-400 pt-1">
                                   <ShieldCheck className="w-3.5 h-3.5" />
-                                  <span>Tuân thủ quy chế thi: Không dùng điện thoại • Chụp an toàn qua Webcam buồng thi</span>
+                                  <span>Tự động kiểm tra tệp rỗng, chống mã độc &amp; ẩn tên tệp theo mã phách khi chấm</span>
                                 </div>
                               </div>
                             </div>
                           )}
                         </div>
+                        )
                       )}
                     </div>
                   );
@@ -4256,6 +4913,7 @@ export default function TakeExam() {
                   </div>
                 )}
               </div>
+                </div>
 
                 {/* Bottom Bar: Nút chuyển câu & Tự động lưu */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-6 border-t border-[var(--color-rule)] mt-4">
@@ -4330,8 +4988,7 @@ export default function TakeExam() {
             </div>
             <div className="grid grid-cols-5 gap-2 overflow-y-auto custom-scrollbar flex-1 content-start">
               {examData.questions.map((q, idx) => {
-                const qVal = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
-                const isAns = isAnswerFilled(qVal);
+                const isAns = isQuestionDone(q, idx);
                 const isFlag = flagged[idx];
                 const isCur = currentIdx === idx;
                 let btnClass = 'bg-[var(--color-paper)] text-[var(--color-ink-2)] border-[var(--color-rule)]';
@@ -4368,6 +5025,19 @@ export default function TakeExam() {
       />
 
       {/* ── MÀN CHE BẮT BUỘC CHẾ ĐỘ TOÀN MÀN HÌNH (ÂN HẠN 5 GIÂY) ── */}
+      <ScreenShareOverlay
+        visible={Boolean(
+          screenShareRequired &&
+          hasFaceCheckedIn &&
+          !isSessionEnded &&
+          !isSuspended &&
+          !isPreExamWaiting &&
+          !lockdownBlock &&
+          screenShare.status !== 'sharing'
+        )}
+        screenShare={screenShare}
+      />
+
       <FullscreenGuardOverlay
         visible={Boolean(
           !isFullscreen &&
@@ -4377,6 +5047,8 @@ export default function TakeExam() {
           !isLateBlocked &&
           !isSessionEnded &&
           !isSuspended &&
+          examData.proctorConfig?.externalAppMode !== true &&
+          examData.proctorConfig?.kioskFullscreenLock !== false &&
           publicProctorCfg.kioskFullscreenLock !== false &&
           examData.proctorConfig?.enableAntiCheatBrowser !== false
         )}
@@ -4414,6 +5086,18 @@ export default function TakeExam() {
               <span className="text-[var(--color-ink-2)]">Số câu đánh dấu cờ:</span>
               <span className="font-bold text-amber-700 dark:text-amber-300 tabular-nums">{Object.values(flagged).filter(Boolean).length} câu</span>
             </div>
+            {showWholeExamUploader && (
+              <div className="flex justify-between items-center border-t border-[var(--color-rule)] pt-2 gap-2">
+                <span className="text-[var(--color-ink-2)] shrink-0">Tệp bài làm chung cả bài:</span>
+                {hasWholeExamFile ? (
+                  <span className="font-bold text-emerald-700 dark:text-emerald-400 truncate max-w-[200px]" title={wholeExamVal.fileName}>
+                    ✓ {wholeExamVal.fileName}
+                  </span>
+                ) : (
+                  <span className="font-bold text-rose-600 dark:text-rose-400">Chưa tải tệp lên!</span>
+                )}
+              </div>
+            )}
             <div className="flex justify-between border-t border-[var(--color-rule)] pt-2">
               <span className="text-[var(--color-ink-2)]">Điểm uy tín ghi nhận:</span>
               <span className="font-bold text-cyan-700 dark:text-cyan-400 tabular-nums">{trustScore} / 100</span>
@@ -4422,10 +5106,7 @@ export default function TakeExam() {
 
           {(() => {
             const unansweredIndices = examData.questions
-              .map((q, idx) => {
-                const v = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
-                return isAnswerFilled(v) ? -1 : idx;
-              })
+              .map((q, idx) => (isQuestionDone(q, idx) ? -1 : idx))
               .filter((idx) => idx >= 0);
 
             const flaggedIndices = examData.questions

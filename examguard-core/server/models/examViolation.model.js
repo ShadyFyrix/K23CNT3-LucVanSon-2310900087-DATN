@@ -55,6 +55,11 @@ const ExamViolationSchema = new mongoose.Schema({
       'WINDOW_BLUR',           // Mất tiêu điểm cửa sổ trình duyệt quá thời gian cho phép (-5đ)
       'DEVICE_CHANGED',        // Đổi thiết bị / trình duyệt giữa giờ thi
       'CAMERA_TELEMETRY_LOST', // Mất tín hiệu khung hình webcam giám sát kéo dài
+      'VIRTUAL_CAMERA_DETECTED', // Phát hiện thiết bị camera ảo (OBS / ManyCam / DroidCam...)
+      'SCREEN_SHARE_STOPPED',  // Thí sinh dừng chia sẻ màn hình giám sát
+      'SCREEN_SHARE_NOT_FULL', // Chỉ chia sẻ 1 cửa sổ/tab thay vì toàn màn hình
+      'UNAUTHORIZED_APP',      // Agent phát hiện ứng dụng ngoài danh sách cho phép
+      'REMOTE_CONTROL_APP_DETECTED', // Agent phát hiện công cụ điều khiển từ xa / quay màn hình
       'PEER_MOVEMENT_IGNORED'  // Người khác vừa nộp bài đi ngang (Log đối chiếu)
     ],
     required: true 

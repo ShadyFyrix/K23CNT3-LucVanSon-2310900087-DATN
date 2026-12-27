@@ -23,6 +23,11 @@ const DEFAULT_PENALTIES = {
   MANUAL_WARNING: 5,
   SEB_INTEGRITY_BREACH: 30,
   PROLONGED_IMMOBILITY: 15,
+  VIRTUAL_CAMERA_DETECTED: 30,
+  SCREEN_SHARE_STOPPED: 15,
+  SCREEN_SHARE_NOT_FULL: 10,
+  UNAUTHORIZED_APP: 10,
+  REMOTE_CONTROL_APP_DETECTED: 30,
 };
 
 const DEFAULT_PROCTOR_SETTINGS = {
@@ -71,6 +76,9 @@ const DEFAULT_PROCTOR_SETTINGS = {
   earlyCheckInMinutes: 30,
   enableLateLock15m: true,
   webcamInspectIntervalSec: 20,
+  faceTrackingIntervalMs: 380,
+  screenSnapshotIntervalSec: 20,
+  agentReportIntervalSec: 15,
   webcamCaptureFps: 15,
   proctorLiveFeedFps: 2,
   cctvAiTargetFps: 3,
@@ -352,6 +360,15 @@ function sanitizeProctorSettingsPayload(raw = {}, base = DEFAULT_PROCTOR_SETTING
     webcamInspectIntervalSec: Math.round(
       clampNum(src.webcamInspectIntervalSec ?? base.webcamInspectIntervalSec, 5, 60, 20)
     ),
+    faceTrackingIntervalMs: Math.round(
+      clampNum(src.faceTrackingIntervalMs ?? base.faceTrackingIntervalMs, 200, 1500, 380)
+    ),
+    screenSnapshotIntervalSec: Math.round(
+      clampNum(src.screenSnapshotIntervalSec ?? base.screenSnapshotIntervalSec, 10, 60, 20)
+    ),
+    agentReportIntervalSec: Math.round(
+      clampNum(src.agentReportIntervalSec ?? base.agentReportIntervalSec, 5, 60, 15)
+    ),
     webcamCaptureFps: Math.round(clampNum(src.webcamCaptureFps ?? base.webcamCaptureFps, 5, 30, 15)),
     proctorLiveFeedFps: Math.round(clampNum(src.proctorLiveFeedFps ?? base.proctorLiveFeedFps, 1, 30, 15)),
     cctvAiTargetFps: Number(clampNum(src.cctvAiTargetFps ?? base.cctvAiTargetFps, 0.5, 10, 3).toFixed(1)),
@@ -498,7 +515,67 @@ function mergeSessionWithGlobalConfig(globalSettings, sessionDoc) {
     enableAntiCheatBrowser: pickSessionOverride('enableAntiCheatBrowser'),
     allowInternalCopyPaste: pickSessionOverride('allowInternalCopyPaste'),
     enableWindowBlurCheck: pickSessionOverride('enableWindowBlurCheck'),
-    tabLeaveLimit: Math.round(pickSessionNum('tabLeaveLimit', 0, 20, globalCfg.tabLeaveLimit ?? 3)),
+    kioskFullscreenLock:
+      sessionCfg.externalAppMode === true
+        ? Boolean(sessionCfg.kioskFullscreenLock ?? false)
+        : pickSessionOverride('kioskFullscreenLock'),
+    tabLeaveLimit: Math.round(
+      pickSessionNum(
+        'tabLeaveLimit',
+        0,
+        20,
+        sessionCfg.externalAppMode === true ? 0 : (globalCfg.tabLeaveLimit ?? 3)
+      )
+    ),
+    externalAppMode: Boolean(sessionCfg.externalAppMode),
+    // Chỉ trả cờ bật/tắt cho client. KHÔNG đưa Config Key / Browser Exam Key vào cấu hình trả về thí sinh.
+    requireSebLockdown: Boolean(sessionCfg.requireSebLockdown),
+    requireScreenShare: Boolean(sessionCfg.requireScreenShare),
+    screenSnapshotIntervalSec: Math.round(
+      clampNum(
+        sessionCfg.screenSnapshotIntervalSec ?? globalCfg.screenSnapshotIntervalSec,
+        10,
+        60,
+        globalCfg.screenSnapshotIntervalSec || 20
+      )
+    ),
+    requireProcessAgent: Boolean(sessionCfg.requireProcessAgent),
+    agentReportIntervalSec: Math.round(
+      clampNum(globalCfg.agentReportIntervalSec, 5, 60, 15)
+    ),
+    faceTrackingIntervalMs: Math.round(
+      clampNum(globalCfg.faceTrackingIntervalMs, 200, 1500, 380)
+    ),
+    allowedExternalApps: Array.isArray(sessionCfg.allowedExternalApps)
+      ? sessionCfg.allowedExternalApps.map((x) => String(x || '').trim()).filter(Boolean)
+      : [],
+    prohibitedExternalApps: Array.isArray(sessionCfg.prohibitedExternalApps)
+      ? sessionCfg.prohibitedExternalApps.map((x) => String(x || '').trim()).filter(Boolean)
+      : [],
+    allowedWebDomains: Array.isArray(sessionCfg.allowedWebDomains)
+      ? sessionCfg.allowedWebDomains.map((x) => String(x || '').trim()).filter(Boolean)
+      : [],
+    submissionPolicy: {
+      uploadScope: ['PER_QUESTION', 'WHOLE_EXAM'].includes(
+        String(sessionCfg.submissionPolicy?.uploadScope || '').toUpperCase()
+      )
+        ? String(sessionCfg.submissionPolicy.uploadScope).toUpperCase()
+        : (sessionCfg.externalAppMode === true ? 'WHOLE_EXAM' : 'PER_QUESTION'),
+      maxFileSizeMB: Math.round(
+        clampNum(sessionCfg.submissionPolicy?.maxFileSizeMB, 1, 200, 50)
+      ),
+      allowedExtensions: Array.isArray(sessionCfg.submissionPolicy?.allowedExtensions)
+        ? sessionCfg.submissionPolicy.allowedExtensions.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+        : [],
+      filenameRule: ['NONE', 'STARTS_WITH_MSSV', 'MSSV_UNDERSCORE', 'CUSTOM_REGEX'].includes(
+        String(sessionCfg.submissionPolicy?.filenameRule || 'NONE').toUpperCase()
+      )
+        ? String(sessionCfg.submissionPolicy?.filenameRule || 'NONE').toUpperCase()
+        : 'NONE',
+      customFilenameRegex: String(sessionCfg.submissionPolicy?.customFilenameRegex || '').trim(),
+      strictFilenameRule: Boolean(sessionCfg.submissionPolicy?.strictFilenameRule),
+      rejectBuildJunkInZip: Boolean(sessionCfg.submissionPolicy?.rejectBuildJunkInZip),
+    },
     enableEarlyEntryLimit: pickSessionOverride('enableEarlyEntryLimit') !== false,
     earlyCheckInMinutes: Math.round(
       pickSessionNum('earlyCheckInMinutes', 0, 240, globalCfg.earlyCheckInMinutes ?? 30)
@@ -538,10 +615,25 @@ function getPenaltyForEvent(effectiveConfig, eventType, fallback = 5) {
   return fallback;
 }
 
+const PRACTICAL_EXTERNAL_APP_PRESET = {
+  externalAppMode: true,
+  kioskFullscreenLock: false,
+  enableAntiCheatBrowser: false,
+  enableWindowBlurCheck: false,
+  tabLeaveLimit: 0,
+  allowInternalCopyPaste: true,
+  enableFaceCheckIn: true,
+  enableContinuousFaceVerify: true,
+  enableHeadPoseTracking: true,
+  enableMultipleFacesFilter: true,
+  enableCctvSurveillance: true,
+};
+
 module.exports = {
   DEFAULT_PENALTIES,
   DEFAULT_PROCTOR_SETTINGS,
   PROCTOR_PRESETS,
+  PRACTICAL_EXTERNAL_APP_PRESET,
   sanitizeProctorSettingsPayload,
   getGlobalProctorSettings,
   invalidateProctorSettingsCache,

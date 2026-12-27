@@ -14,17 +14,15 @@ class HeadPose3DEstimator:
     - Confidence scoring dựa trên khoảng cách so với ngưỡng
     """
 
-    # ── Ngưỡng phân loại tư thế (Calibrated Thresholds) ──
-    # Deadband tránh nhận nhầm khi SV dao động nhẹ tự nhiên
-    THRESHOLDS = {
-        "TURN_LEFT":             {"yaw_min": 13.0,  "yaw_max": 30.0},
-        "TURN_RIGHT":            {"yaw_min": -30.0, "yaw_max": -13.0},
-        "SUSPICIOUS_SIDE_LEFT":  {"yaw_min": 30.0,  "yaw_max": 90.0},
-        "SUSPICIOUS_SIDE_RIGHT": {"yaw_min": -90.0, "yaw_max": -30.0},
-        "LOOK_UP":               {"pitch_min": 10.0, "pitch_max": 45.0},
-        "LOOK_DOWN":             {"pitch_min": -22.0, "pitch_max": -10.0},
-        "PHONE_LOOK_DOWN":       {"pitch_min": -45.0, "pitch_max": -22.0},
-        "STRAIGHT":              {"yaw_range": 8.0, "pitch_range": 8.0},
+    # ── Ngưỡng phân loại tư thế mặc định (Single Source of Truth cho _resolve_thresholds) ──
+    # Nới vùng an toàn ngang mặc định 18.0° cho màn hình chia đôi (Split-Screen);
+    # Cúi đầu sâu dùng bất đẳng thức mở một phía (pitch_deg <= -25.0°, kẹp biên [-75°, 75°]).
+    DEFAULT_THRESHOLDS = {
+        "yaw_safe_deg": 18.0,
+        "yaw_suspicious_deg": 30.0,
+        "pitch_look_down_deg": -15.0,
+        "pitch_phone_down_deg": -25.0,
+        "pitch_look_up_deg": 12.0,
     }
 
     # ── Bảng severity cho hệ thống Proctoring ──
@@ -227,23 +225,18 @@ class HeadPose3DEstimator:
 
     @staticmethod
     def _resolve_thresholds(overrides: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+        base = HeadPose3DEstimator.DEFAULT_THRESHOLDS
         try:
             from app.config import settings
             defaults = {
-                "yaw_safe_deg": float(getattr(settings, "YAW_SAFE_DEG", 18.0)),
-                "yaw_suspicious_deg": float(getattr(settings, "YAW_SUSPICIOUS_DEG", 30.0)),
-                "pitch_look_down_deg": float(getattr(settings, "PITCH_LOOK_DOWN_DEG", -15.0)),
-                "pitch_phone_down_deg": float(getattr(settings, "PITCH_PHONE_DOWN_DEG", -25.0)),
-                "pitch_look_up_deg": 12.0,
+                "yaw_safe_deg": float(getattr(settings, "YAW_SAFE_DEG", base["yaw_safe_deg"])),
+                "yaw_suspicious_deg": float(getattr(settings, "YAW_SUSPICIOUS_DEG", base["yaw_suspicious_deg"])),
+                "pitch_look_down_deg": float(getattr(settings, "PITCH_LOOK_DOWN_DEG", base["pitch_look_down_deg"])),
+                "pitch_phone_down_deg": float(getattr(settings, "PITCH_PHONE_DOWN_DEG", base["pitch_phone_down_deg"])),
+                "pitch_look_up_deg": float(base["pitch_look_up_deg"]),
             }
         except Exception:
-            defaults = {
-                "yaw_safe_deg": 18.0,
-                "yaw_suspicious_deg": 30.0,
-                "pitch_look_down_deg": -15.0,
-                "pitch_phone_down_deg": -25.0,
-                "pitch_look_up_deg": 12.0,
-            }
+            defaults = dict(base)
         if isinstance(overrides, dict):
             for k in defaults:
                 if k in overrides and overrides[k] is not None:

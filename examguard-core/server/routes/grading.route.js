@@ -8,6 +8,9 @@ const { PERMISSIONS } = require('../constants/permissions');
 
 router.use(authMiddleware, requireStaffOrAdmin);
 
+// L\u1edbp 5: So s\u00e1nh \u0111\u1ed9 gi\u1ed1ng b\u00e0i n\u1ed9p gi\u1eefa c\u00e1c th\u00ed sinh trong ca thi (\u1ea9n danh theo m\u00e3 ph\u00e1ch)
+router.get('/similarity/:sessionId', checkPermission(PERMISSIONS.GRADING.REVIEW), gradingController.getSimilarityReport);
+
 // Tự động chấm bài toàn ca thi
 router.post('/auto-grade/:sessionId', checkPermission(PERMISSIONS.GRADING.REVIEW), gradingController.autoGradeSession);
 

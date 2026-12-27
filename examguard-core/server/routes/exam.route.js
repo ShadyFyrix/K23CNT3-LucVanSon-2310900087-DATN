@@ -36,6 +36,81 @@ const examComputeLimiter = rateLimit({
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
+const {
+  SUBMISSION_UPLOAD_DIR,
+  SYSTEM_MAX_FILE_BYTES,
+  SYSTEM_MAX_FILE_MB,
+  ensureSubmissionDir,
+  isAllowedExtension,
+  checkDiskCapacity,
+} = require('../utils/submissionFile.helper');
+
+const submissionUploadLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: process.env.NODE_ENV === 'test' ? 1000 : 20,
+  keyGenerator: (req) => (req.user?._id ? `u:${req.user._id}` : 'anonymous'),
+  validate: { keyGeneratorIpFallback: false },
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    code: 'UPLOAD_RATE_LIMITED',
+    message: 'Bạn tải tệp lên quá nhiều lần trong thời gian ngắn. Vui lòng chờ vài phút rồi thử lại.',
+  },
+});
+
+ensureSubmissionDir();
+const submissionTmpDir = path.join(SUBMISSION_UPLOAD_DIR, '_incoming');
+ensureSubmissionDir(submissionTmpDir);
+
+const studentSubmissionStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    ensureSubmissionDir(submissionTmpDir);
+    cb(null, submissionTmpDir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const rand = crypto.randomBytes(8).toString('hex');
+    cb(null, `sub_${Date.now()}_${rand}${ext}`);
+  },
+});
+
+const studentSubmissionUpload = multer({
+  storage: studentSubmissionStorage,
+  limits: { fileSize: SYSTEM_MAX_FILE_BYTES },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (isAllowedExtension(ext)) {
+      cb(null, true);
+    } else {
+      cb(
+        new Error(
+          `Định dạng tệp "${ext || '(không rõ)'}" không được phép tải lên! Chỉ chấp nhận tệp nén (.zip, .rar, .7z), tài liệu (.pdf, .docx, .xlsx, .pptx), sơ đồ/CSDL (.vpp, .sql), mã nguồn an toàn (.py, .cpp, .c, .java, .cs, .txt, .json) hoặc ảnh (.png, .jpg, .webp).`
+        )
+      );
+    }
+  },
+});
+
+const preUploadDiskGuard = async (req, res, next) => {
+  try {
+    const contentLength = Number(req.headers['content-length'] || 0);
+    const disk = await checkDiskCapacity(contentLength);
+    if (!disk.ok) {
+      return res.status(507).json({
+        success: false,
+        code: 'DISK_SPACE_LOW',
+        freeMB: disk.freeMB,
+        minFreeDiskMB: disk.minFreeDiskMB,
+        message: `Máy chủ lưu trữ đang gần đầy (còn ${disk.freeMB} MB trống, yêu cầu tối thiểu ${disk.minFreeDiskMB} MB). Vui lòng báo Giám thị/Quản trị viên ngay!`,
+      });
+    }
+    return next();
+  } catch {
+    return next();
+  }
+};
 
 const uploadDir = path.join(__dirname, '..', '..', 'uploads', 'exam-papers');
 if (!fs.existsSync(uploadDir)) {
@@ -157,14 +232,16 @@ const aiDocUpload = multer({
   }
 });
 
-const wrapMulterSingle = (multerInstance) => (req, res, next) => {
+const wrapMulterSingle = (multerInstance, maxMbHint = null) => (req, res, next) => {
   multerInstance.single('file')(req, res, (err) => {
     if (!err) return next();
     if (err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).json({
+      return res.status(413).json({
         success: false,
         code: 'FILE_TOO_LARGE',
-        message: 'Dung lượng tệp vượt quá giới hạn cho phép!'
+        message: maxMbHint
+          ? `Dung lượng tệp vượt quá giới hạn tối đa ${maxMbHint} MB của hệ thống!`
+          : 'Dung lượng tệp vượt quá giới hạn cho phép!'
       });
     }
     return res.status(400).json({
@@ -217,12 +294,25 @@ router.post('/sessions/:sessionId/bulk-add-students', authMiddleware, requireSta
 router.delete('/sessions/:sessionId/students/:examStudentId', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.EXAMS.MANAGE), examSessionController.removeStudentFromSession);
 router.post('/sessions/:sessionId/open-session', authMiddleware, requireAssignedOrExamOffice, examSessionController.openExamSession);
 router.post('/sessions/:sessionId/end-session', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, examSessionController.endExamSession);
+router.get('/sessions/:id/seb-config', authMiddleware, requireAssignedOrExamOffice, examSubmissionController.exportSessionSebConfig);
+router.get('/sessions/:id/lockdown-kit', authMiddleware, requireAssignedOrExamOffice, examSubmissionController.exportLockdownKit);
+router.get('/sessions/:id/allowlist.pac', examSubmissionController.exportAllowlistPac);
+router.get('/storage-health', authMiddleware, requireStaffOrAdmin, examSubmissionController.getSubmissionStorageHealth);
 
 // ==============================
 // 4. THÍ SINH LÀM BÀI (CANDIDATE WORKSPACE)
 // ==============================
 router.get('/questions/:sessionStudentId', authMiddleware, examSubmissionController.getSanitizedQuestions);
 router.post('/save-progress', authMiddleware, examSubmissionController.saveProgress);
+router.post(
+  '/upload-submission-file',
+  authMiddleware,
+  submissionUploadLimiter,
+  preUploadDiskGuard,
+  wrapMulterSingle(studentSubmissionUpload, SYSTEM_MAX_FILE_MB),
+  examSubmissionController.uploadSubmissionFile
+);
+router.get('/submission-files/:examStudentId/:questionId', authMiddleware, examSubmissionController.downloadSubmissionFile);
 router.post('/log-audio-play', authMiddleware, examSubmissionController.logAudioPlay);
 router.post('/submit', authMiddleware, examSubmissionController.submitExam);
 router.post('/unlock-late-student', authMiddleware, requireStaffOrAdmin, enforceProctorTimeWindow, proctorController.unlockLateStudent);

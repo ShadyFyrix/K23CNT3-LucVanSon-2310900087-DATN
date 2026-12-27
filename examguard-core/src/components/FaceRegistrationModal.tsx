@@ -206,6 +206,7 @@ export function FaceRegistrationModal({
 }: FaceRegistrationModalProps) {
   const currentEmployee = user || employee;
 
+  const [biometricConsentAccepted, setBiometricConsentAccepted] = useState<boolean>(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1146,6 +1147,8 @@ export function FaceRegistrationModal({
   const isAlreadyRegistered = Boolean(
     currentEmployee.isFaceRegistered || currentEmployee.isFaceKyc || currentEmployee.facePhoto
   );
+  const effectiveConsentAccepted = isAlreadyRegistered || biometricConsentAccepted;
+  const canSubmitProfile = meetsSaveRequirement && effectiveConsentAccepted;
   const displayName = currentEmployee.fullName || currentEmployee.name || 'Người dùng';
   const displayInitial = displayName.trim().charAt(0).toUpperCase() || 'U';
 
@@ -1881,7 +1884,20 @@ export function FaceRegistrationModal({
             )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-3">
+            {!isAlreadyRegistered && (
+              <label className="inline-flex items-center gap-2 text-[11px] text-[var(--color-ink-2)] cursor-pointer select-none max-w-md">
+                <input
+                  type="checkbox"
+                  checked={biometricConsentAccepted}
+                  onChange={(e) => setBiometricConsentAccepted(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-[var(--color-rule)] accent-blue-600 cursor-pointer shrink-0"
+                />
+                <span>
+                  Đồng ý thu thập vector khuôn mặt phục vụ xác thực thi (Luật Bảo vệ DLCN 91/2025/QH15)
+                </span>
+              </label>
+            )}
             <button
               type="button"
               onClick={handleCloseModal}
@@ -1892,12 +1908,14 @@ export function FaceRegistrationModal({
             <button
               type="button"
               onClick={handleSaveAllAngles}
-              disabled={submitting || !meetsSaveRequirement}
+              disabled={submitting || !canSubmitProfile}
               title={
                 !meetsSaveRequirement
                   ? `Cần tối thiểu ${kycPolicy.minRequiredAngles} góc${
                       kycPolicy.requireStraightAngle ? ' và bắt buộc góc Chính diện' : ''
                     }`
+                  : !effectiveConsentAccepted
+                  ? 'Vui lòng tích đồng ý thu thập dữ liệu sinh trắc học theo Luật 91/2025/QH15'
                   : undefined
               }
               className="eg-btn-gradient px-5 py-2 rounded-xl text-xs font-bold disabled:opacity-45 inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus)]"

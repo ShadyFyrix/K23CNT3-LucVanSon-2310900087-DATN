@@ -61,6 +61,38 @@ const ExamSessionSchema = new mongoose.Schema({
     enableAntiCheatBrowser: { type: Boolean, default: true },
     allowInternalCopyPaste: { type: Boolean, default: true },
     enableWindowBlurCheck: { type: Boolean, default: true },
+    kioskFullscreenLock: { type: Boolean, default: true },
+    tabLeaveLimit: { type: Number, default: 3 },
+    externalAppMode: { type: Boolean, default: false },
+    // ── Lớp 2: Ép Safe Exam Browser (xác thực Config Key / Browser Exam Key ở server) ──
+    requireSebLockdown: { type: Boolean, default: false },
+    sebConfigKeys: [{ type: String, trim: true }],
+    sebBrowserExamKeys: [{ type: String, trim: true }],
+    // ── Lớp 4: Bắt buộc chia sẻ toàn màn hình + snapshot nén định kỳ ──
+    requireScreenShare: { type: Boolean, default: false },
+    screenSnapshotIntervalSec: { type: Number, default: 20, min: 10, max: 60 },
+    // ── Lớp 3: Bắt buộc chạy ExamGuard Agent báo cáo tiến trình ──
+    requireProcessAgent: { type: Boolean, default: false },
+    allowedExternalApps: [{ type: String, trim: true }],
+    prohibitedExternalApps: [{ type: String, trim: true }],
+    allowedWebDomains: [{ type: String, trim: true }],
+    submissionPolicy: {
+      uploadScope: {
+        type: String,
+        enum: ['PER_QUESTION', 'WHOLE_EXAM'],
+        default: 'PER_QUESTION',
+      },
+      maxFileSizeMB: { type: Number, default: 50, min: 1, max: 200 },
+      allowedExtensions: [{ type: String, trim: true }],
+      filenameRule: {
+        type: String,
+        enum: ['NONE', 'STARTS_WITH_MSSV', 'MSSV_UNDERSCORE', 'CUSTOM_REGEX'],
+        default: 'NONE',
+      },
+      customFilenameRegex: { type: String, default: '' },
+      strictFilenameRule: { type: Boolean, default: false },
+      rejectBuildJunkInZip: { type: Boolean, default: false },
+    },
     enableEarlyEntryLimit: { type: Boolean, default: true },
     earlyCheckInMinutes: { type: Number, default: 30 },
     enableLateLock15m: { type: Boolean, default: true },

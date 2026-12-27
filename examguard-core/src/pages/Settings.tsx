@@ -82,6 +82,9 @@ interface AdminProctorConfig {
   earlyCheckInMinutes: number;
   enableLateLock15m: boolean;
   webcamInspectIntervalSec: number;
+  faceTrackingIntervalMs: number;
+  screenSnapshotIntervalSec: number;
+  agentReportIntervalSec: number;
   webcamCaptureFps: number;
   proctorLiveFeedFps: number;
   cctvAiTargetFps: number;
@@ -186,6 +189,9 @@ const DEFAULT_ADMIN_PROCTOR_CONFIG: AdminProctorConfig = {
   earlyCheckInMinutes: 30,
   enableLateLock15m: true,
   webcamInspectIntervalSec: 20,
+  faceTrackingIntervalMs: 380,
+  screenSnapshotIntervalSec: 20,
+  agentReportIntervalSec: 15,
   webcamCaptureFps: 15,
   proctorLiveFeedFps: 2,
   cctvAiTargetFps: 3,
@@ -272,6 +278,9 @@ const ADMIN_PROCTOR_PRESETS: Array<{
       gazeHorizontalThreshold: 0.27,
       gazeVerticalDownThreshold: 0.30,
       webcamInspectIntervalSec: 12,
+      faceTrackingIntervalMs: 300,
+      screenSnapshotIntervalSec: 15,
+      agentReportIntervalSec: 10,
       kycHoldFrames: 6,
       initialScanDelaySec: 3,
       enableEarlyEntryLimit: true,
@@ -327,6 +336,9 @@ const ADMIN_PROCTOR_PRESETS: Array<{
       gazeHorizontalThreshold: 0.38,
       gazeVerticalDownThreshold: 0.42,
       webcamInspectIntervalSec: 25,
+      faceTrackingIntervalMs: 600,
+      screenSnapshotIntervalSec: 30,
+      agentReportIntervalSec: 20,
       kycHoldFrames: 4,
       initialScanDelaySec: 5,
       enableEarlyEntryLimit: true,
@@ -1199,6 +1211,69 @@ export default function Settings() {
                           />
                           <p className="text-[11px] text-slate-500 dark:text-slate-400">
                             Độ mượt video xem trực tiếp trên tường Camera Giám thị (5–25 FPS)
+                          </p>
+                        </div>
+
+                        <div className="p-3 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-white/10 space-y-2 sm:col-span-2">
+                          <label htmlFor="ai-face-track-ms" className="text-xs font-bold text-slate-700 dark:text-slate-200 flex justify-between">
+                            <span>Nhịp bám khung mặt cổng Check-in đầu giờ</span>
+                            <span className="font-mono text-[var(--color-azure)]">{aiConfig.faceTrackingIntervalMs} ms</span>
+                          </label>
+                          <input
+                            id="ai-face-track-ms"
+                            type="range"
+                            min={200}
+                            max={1500}
+                            step={50}
+                            disabled={!isAdmin}
+                            value={aiConfig.faceTrackingIntervalMs}
+                            onChange={(e) => setAiConfig((p) => ({ ...p, faceTrackingIntervalMs: Number(e.target.value) }))}
+                            className="w-full accent-[var(--color-electric)] cursor-pointer"
+                          />
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Chu kỳ gửi khung hình nhận diện tư thế tại cổng Check-in (200–1500 ms; tăng lên 600–1000 ms khi đông thí sinh vào thi cùng lúc để giảm tải CPU Face AI)
+                          </p>
+                        </div>
+
+                        <div className="p-3 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-white/10 space-y-2">
+                          <label htmlFor="ai-screen-snap-sec" className="text-xs font-bold text-slate-700 dark:text-slate-200 flex justify-between">
+                            <span>Chu kỳ chụp màn hình mặc định (Lớp 4)</span>
+                            <span className="font-mono text-[var(--color-azure)]">{aiConfig.screenSnapshotIntervalSec} giây</span>
+                          </label>
+                          <input
+                            id="ai-screen-snap-sec"
+                            type="range"
+                            min={10}
+                            max={60}
+                            step={5}
+                            disabled={!isAdmin}
+                            value={aiConfig.screenSnapshotIntervalSec}
+                            onChange={(e) => setAiConfig((p) => ({ ...p, screenSnapshotIntervalSec: Number(e.target.value) }))}
+                            className="w-full accent-[var(--color-electric)] cursor-pointer"
+                          />
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Áp dụng mặc định cho ca thi mới bật Chia sẻ toàn màn hình (10–60 giây/ảnh)
+                          </p>
+                        </div>
+
+                        <div className="p-3 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-white/10 space-y-2">
+                          <label htmlFor="ai-agent-interval-sec" className="text-xs font-bold text-slate-700 dark:text-slate-200 flex justify-between">
+                            <span>Chu kỳ báo cáo ExamGuard Agent (Lớp 3)</span>
+                            <span className="font-mono text-[var(--color-azure)]">{aiConfig.agentReportIntervalSec} giây</span>
+                          </label>
+                          <input
+                            id="ai-agent-interval-sec"
+                            type="range"
+                            min={5}
+                            max={60}
+                            step={5}
+                            disabled={!isAdmin}
+                            value={aiConfig.agentReportIntervalSec}
+                            onChange={(e) => setAiConfig((p) => ({ ...p, agentReportIntervalSec: Number(e.target.value) }))}
+                            className="w-full accent-[var(--color-electric)] cursor-pointer"
+                          />
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Tự động đồng bộ nóng xuống ExamGuard Agent đang chạy trên máy thí sinh (5–60 giây)
                           </p>
                         </div>
                       </div>

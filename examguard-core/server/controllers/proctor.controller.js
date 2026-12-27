@@ -86,7 +86,8 @@ function maskStreamUrl(url) {
 
 const proctorService = require('../services/proctor.service');
 const ProctorSetting = require('../models/proctorSetting.model');
-const { verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
+const { verifyCandidateOwnership, isStaffOrAdminUser, isExamOfficeUser, isUserAssignedToSession } = require('../middlewares/examAuth.middleware');
+const lockdownRuntime = require('../services/lockdownRuntime.service');
 const {
   DEFAULT_PROCTOR_SETTINGS,
   sanitizeProctorSettingsPayload,
@@ -673,15 +674,25 @@ exports.inspectCameraFrame = async (req, res) => {
         });
       }
 
-      const newScore = Math.max(0, (examStudent.trustScore ?? 100) - penalty);
-      examStudent.trustScore = newScore;
       const suspThresh = Number(config.suspiciousScoreThreshold || 50);
-      if (newScore <= 0 && config.autoSuspendOnZeroScore !== false) {
-        examStudent.status = 'SUSPENDED';
-      } else if (newScore < suspThresh && (examStudent.status === 'IN_EXAM' || examStudent.status === 'CHECKED_IN')) {
-        examStudent.status = 'SUSPICIOUS';
-      }
-      await examStudent.save();
+      const updatedStudent = await proctorService.applyAtomicTrustDelta(examStudent._id, {
+        delta: -penalty,
+        suspThresh,
+        autoSuspendOnZero: config.autoSuspendOnZeroScore !== false,
+        extraSet: {
+          lastProctorFrameAt: examStudent.lastProctorFrameAt || new Date(),
+          consecutiveNoFaceCount: examStudent.consecutiveNoFaceCount,
+          consecutiveImpersonationCount: examStudent.consecutiveImpersonationCount,
+          consecutiveOccludedCount: examStudent.consecutiveOccludedCount,
+          consecutivePoseCount: examStudent.consecutivePoseCount,
+          consecutiveGazeCount: examStudent.consecutiveGazeCount,
+          consecutiveSpoofCount: examStudent.consecutiveSpoofCount,
+          pendingMultiFaceSince: examStudent.pendingMultiFaceSince,
+        },
+      });
+      const newScore = updatedStudent ? updatedStudent.trustScore : Math.max(0, (examStudent.trustScore ?? 100) - penalty);
+      examStudent.trustScore = newScore;
+      examStudent.status = updatedStudent ? updatedStudent.status : examStudent.status;
 
       const savedSnapshotUrl = file
         ? saveEvidenceImage(file.buffer, `cam_${examStudent.candidateCode || examStudent._id}`)
@@ -795,9 +806,16 @@ exports.sendWarning = async (req, res) => {
     const effWarnCfg = await getGlobalProctorSettings(false);
     const manualPenalty = getPenaltyForEvent(effWarnCfg, 'MANUAL_WARNING', 5);
 
-    // Trừ điểm cảnh báo theo cấu hình Admin
-    examStudent.trustScore = Math.max(0, examStudent.trustScore - manualPenalty);
-    await examStudent.save();
+    // Trừ điểm cảnh báo nguyên tử (Atomic) theo cấu hình Admin
+    const updatedWarnStudent = await proctorService.applyAtomicTrustDelta(examStudent._id, {
+      delta: -manualPenalty,
+      suspThresh: Number(effWarnCfg.suspiciousScoreThreshold || 50),
+      autoSuspendOnZero: effWarnCfg.autoSuspendOnZeroScore !== false,
+    });
+    if (updatedWarnStudent) {
+      examStudent.trustScore = updatedWarnStudent.trustScore;
+      examStudent.status = updatedWarnStudent.status;
+    }
 
     const violation = await ExamViolation.create({
       session: examStudent.session,
@@ -930,25 +948,24 @@ exports.dismissViolation = async (req, res) => {
     violation.dismissReason = reason || 'Giám thị xác nhận bắt nhầm / không gian lận';
     await violation.save();
 
-    // Khôi phục lại điểm uy tín đã bị trừ và đồng bộ lại trạng thái làm bài (tự động mở khóa nếu bị AI trừ nhầm về 0)
+    // Khôi phục lại điểm uy tín nguyên tử (Atomic) và đồng bộ lại trạng thái làm bài (tự động mở khóa nếu bị AI trừ nhầm về 0)
     let unlocked = false;
     if (violation.examStudent) {
-      if (violation.penalty > 0) {
-        violation.examStudent.trustScore = Math.min(100, (violation.examStudent.trustScore ?? 0) + violation.penalty);
-      }
+      const prevStatus = violation.examStudent.status;
       const effCfg = await getGlobalProctorSettings(false);
       const suspThresh = Number(effCfg.suspiciousScoreThreshold || 50);
-      const notDisciplinedZero = violation.examStudent.disciplinePenalty !== 'SUSPENSION_0';
-      if (notDisciplinedZero && violation.examStudent.trustScore > 0) {
-        if (violation.examStudent.status === 'SUSPENDED' || violation.examStudent.status === 'SUSPICIOUS') {
-          const nextStatus = violation.examStudent.trustScore >= suspThresh ? 'IN_EXAM' : 'SUSPICIOUS';
-          if (violation.examStudent.status === 'SUSPENDED' && nextStatus !== 'SUSPENDED') {
-            unlocked = true;
-          }
-          violation.examStudent.status = nextStatus;
+      const updatedDismissStudent = await proctorService.applyAtomicTrustDelta(violation.examStudent._id, {
+        delta: violation.penalty > 0 ? violation.penalty : 0,
+        suspThresh,
+        allowReopenFromSuspended: true,
+      });
+      if (updatedDismissStudent) {
+        violation.examStudent.trustScore = updatedDismissStudent.trustScore;
+        violation.examStudent.status = updatedDismissStudent.status;
+        if (prevStatus === 'SUSPENDED' && updatedDismissStudent.status !== 'SUSPENDED') {
+          unlocked = true;
         }
       }
-      await violation.examStudent.save();
 
       socketService.emitStudentUpdate(violation.session, {
         examStudentId: violation.examStudent._id,
@@ -1015,6 +1032,568 @@ exports.suspendCandidate = async (req, res) => {
 };
 
 // 8. Ghi nhận vi phạm trình duyệt (Anti-Cheat Event: TAB_SWITCH, COPY_PASTE, DEVTOOLS, etc.)
+// =========================================================================
+// LỚP 3 & 4: GIÁM SÁT MÀN HÌNH (SNAPSHOT) & AGENT TIẾN TRÌNH
+// =========================================================================
+const AGENT_REPORT_INTERVAL_SEC = 15;
+const AGENT_SCRIPT_PATH = path.join(__dirname, '..', 'assets', 'agent', 'ExamGuardAgent.ps1');
+const ACTIVE_CANDIDATE_STATUSES = ['CHECKED_IN', 'IN_EXAM', 'SUSPICIOUS'];
+
+async function loadExamStudentForStaff(req, res) {
+  const id = req.params.examStudentId || req.body?.examStudentId || req.body?.sessionStudentId;
+  if (!id || !mongoose.Types.ObjectId.isValid(String(id))) {
+    res.status(400).json({ success: false, message: 'examStudentId không hợp lệ!' });
+    return null;
+  }
+  const es = await ExamStudent.findById(id).populate('session');
+  if (!es || !es.session) {
+    res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh / ca thi!' });
+    return null;
+  }
+  if (!isStaffOrAdminUser(req.user)) {
+    res.status(403).json({ success: false, message: 'Chỉ cán bộ coi thi mới được xem dữ liệu giám sát màn hình!' });
+    return null;
+  }
+  if (!isExamOfficeUser(req.user) && !isUserAssignedToSession(req.user, es.session)) {
+    res.status(403).json({ success: false, message: 'Bạn không được phân công ca thi này!' });
+    return null;
+  }
+  return es;
+}
+
+// [POST] /api/proctor/screen-snapshot — Thí sinh gửi ảnh toàn màn hình đã nén (≈ 45 KB / 20 giây)
+exports.submitScreenSnapshot = async (req, res) => {
+  try {
+    const { sessionStudentId, displaySurface, reason, width, height } = req.body || {};
+    if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
+      return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
+    }
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ success: false, message: 'Thiếu ảnh snapshot (frame)!' });
+    }
+    const examStudent = await ExamStudent.findById(sessionStudentId).populate('session');
+    if (!examStudent || !examStudent.session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
+    }
+    if (!verifyCandidateOwnership(req.user, examStudent, { allowStaff: false })) {
+      return res.status(403).json({ success: false, message: 'Bạn không có quyền gửi snapshot cho thí sinh khác!' });
+    }
+    if (!ACTIVE_CANDIDATE_STATUSES.includes(examStudent.status)) {
+      return res.status(403).json({ success: false, message: 'Bài thi không ở trạng thái đang làm!' });
+    }
+    const config = await resolveEffectiveSessionConfig(examStudent.session);
+    if (!config.requireScreenShare) {
+      return res.status(409).json({ success: false, code: 'SCREEN_SHARE_NOT_ENABLED', message: 'Ca thi không yêu cầu chia sẻ màn hình.' });
+    }
+    if (req.file.size > lockdownRuntime.SNAPSHOT_MAX_BYTES) {
+      return res.status(413).json({ success: false, code: 'SNAPSHOT_TOO_LARGE', message: 'Ảnh snapshot vượt quá 400 KB.' });
+    }
+    const mime = lockdownRuntime.detectImageMime(req.file.buffer);
+    if (!mime) {
+      return res.status(400).json({ success: false, code: 'INVALID_IMAGE', message: 'Ảnh snapshot không hợp lệ (chỉ WEBP/JPEG/PNG).' });
+    }
+
+    // Phải là TOÀN MÀN HÌNH (monitor). Nếu trình duyệt báo cửa sổ/tab → từ chối + ghi vi phạm
+    const surface = String(displaySurface || '').toLowerCase();
+    if (surface && surface !== 'monitor') {
+      try {
+        await proctorService.logAntiCheatEvent({
+          sessionStudentId: String(examStudent._id),
+          eventType: 'SCREEN_SHARE_NOT_FULL',
+          details: { displaySurface: surface },
+          requestUser: null,
+        });
+      } catch (e) {
+        console.warn('[ScreenShare] Không ghi được vi phạm SCREEN_SHARE_NOT_FULL:', e.message);
+      }
+      return res.status(409).json({
+        success: false,
+        code: 'SCREEN_SHARE_NOT_FULL',
+        message: 'Chỉ chấp nhận chia sẻ TOÀN BỘ màn hình (Entire screen), không chấp nhận cửa sổ hoặc tab.',
+      });
+    }
+
+    const prev = lockdownRuntime.getScreenSnapshot(examStudent._id);
+    if (prev && Date.now() - prev.at < 2000 && String(reason || '') !== 'BLUR') {
+      return res.status(429).json({ success: false, code: 'SNAPSHOT_TOO_FREQUENT', message: 'Gửi snapshot quá dày.' });
+    }
+
+    lockdownRuntime.putScreenSnapshot(examStudent._id, {
+      buf: req.file.buffer,
+      mime,
+      displaySurface: surface,
+      width,
+      height,
+      reason,
+    });
+    return res.json({ success: true, intervalSec: config.screenSnapshotIntervalSec || 20 });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// [GET] /api/proctor/screen-snapshot/:examStudentId — Giám thị xem ảnh màn hình mới nhất (theo yêu cầu)
+exports.getScreenSnapshotImage = async (req, res) => {
+  try {
+    const es = await loadExamStudentForStaff(req, res);
+    if (!es) return;
+    const snap = lockdownRuntime.getScreenSnapshot(es._id);
+    if (!snap) {
+      return res.status(404).json({ success: false, message: 'Chưa có snapshot màn hình nào của thí sinh này.' });
+    }
+    res.setHeader('Content-Type', snap.mime);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Snapshot-At', new Date(snap.at).toISOString());
+    res.setHeader('X-Display-Surface', snap.displaySurface || '');
+    return res.send(snap.buf);
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// [GET] /api/proctor/lockdown-status/:examStudentId — Tóm tắt trạng thái khóa môi trường cho Giám thị
+exports.getLockdownStatus = async (req, res) => {
+  try {
+    const es = await loadExamStudentForStaff(req, res);
+    if (!es) return;
+    const config = await resolveEffectiveSessionConfig(es.session);
+    const snap = lockdownRuntime.getScreenSnapshot(es._id);
+    const agent = lockdownRuntime.getAgentReport(es._id);
+    const now = Date.now();
+    return res.json({
+      success: true,
+      data: {
+        requireSebLockdown: Boolean(config.requireSebLockdown),
+        requireScreenShare: Boolean(config.requireScreenShare),
+        requireProcessAgent: Boolean(config.requireProcessAgent),
+        allowedExternalApps: config.allowedExternalApps || [],
+        prohibitedExternalApps: config.prohibitedExternalApps || [],
+        studentStatus: es.status,
+        trustScore: es.trustScore,
+        disciplinePenalty: es.disciplinePenalty || 'NONE',
+        screen: snap
+          ? {
+              at: new Date(snap.at).toISOString(),
+              ageSec: Math.round((now - snap.at) / 1000),
+              fresh: lockdownRuntime.isScreenSnapshotFresh(es._id, config.screenSnapshotIntervalSec),
+              displaySurface: snap.displaySurface,
+              reason: snap.reason,
+            }
+          : null,
+        agent: agent
+          ? {
+              at: new Date(agent.at).toISOString(),
+              ageSec: Math.round((now - agent.at) / 1000),
+              fresh: lockdownRuntime.isAgentFresh(es._id, lockdownRuntime.agentMaxAgeMs(config.agentReportIntervalSec)),
+              host: agent.host || '',
+              agentVersion: agent.agentVersion || '',
+              windowedCount: agent.windowedCount || 0,
+              allowed: agent.allowed || [],
+              prohibited: agent.prohibited || [],
+              unauthorized: agent.unauthorized || [],
+              remote: agent.remote || [],
+              ignored: agent.ignored || [],
+              decisions: lockdownRuntime.getAgentDecisions(es._id),
+            }
+          : null,
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// [POST] /api/proctor/agent/token — Thí sinh xin token riêng (scope process_agent) để chạy ExamGuard Agent
+exports.issueAgentToken = async (req, res) => {
+  try {
+    const { sessionStudentId } = req.body || {};
+    if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
+      return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
+    }
+    const examStudent = await ExamStudent.findById(sessionStudentId).populate('session');
+    if (!examStudent || !examStudent.session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
+    }
+    if (!verifyCandidateOwnership(req.user, examStudent, { allowStaff: false })) {
+      return res.status(403).json({ success: false, message: 'Bạn không có quyền xin token Agent cho thí sinh khác!' });
+    }
+    const config = await resolveEffectiveSessionConfig(examStudent.session);
+    if (!config.requireProcessAgent) {
+      return res.status(409).json({ success: false, code: 'AGENT_NOT_ENABLED', message: 'Ca thi không yêu cầu ExamGuard Agent.' });
+    }
+    const sessionEnd = examStudent.session.endTime ? new Date(examStudent.session.endTime).getTime() : Date.now() + 3 * 3600 * 1000;
+    const extra = Math.max(0, Number(examStudent.extraTimeMinutes) || 0) * 60 * 1000;
+    const expiresAtMs = Math.max(Date.now() + 10 * 60 * 1000, sessionEnd + extra + 15 * 60 * 1000);
+    const token = lockdownRuntime.signAgentToken({
+      examStudentId: examStudent._id,
+      sessionId: examStudent.session._id,
+      expiresAtMs,
+    });
+    const serverUrl = String(process.env.PUBLIC_APP_URL || '').trim().replace(/\/+$/, '')
+      || `${req.protocol}://${req.get('host')}`;
+    return res.json({
+      success: true,
+      token,
+      serverUrl,
+      intervalSec: config.agentReportIntervalSec || AGENT_REPORT_INTERVAL_SEC,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// [GET] /api/proctor/agent/script — Tải ExamGuardAgent.ps1
+exports.downloadAgentScript = (req, res) => {
+  try {
+    if (!fs.existsSync(AGENT_SCRIPT_PATH)) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tệp ExamGuardAgent.ps1 trên máy chủ.' });
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="ExamGuardAgent.ps1"');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return fs.createReadStream(AGENT_SCRIPT_PATH).pipe(res);
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// [POST] /api/proctor/agent/launcher — Sinh tệp chạy nhanh 1-click (.cmd) nhúng sẵn Server + Token + Script
+exports.downloadAgentLauncher = async (req, res) => {
+  try {
+    const { sessionStudentId } = req.body || {};
+    if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
+      return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
+    }
+    const examStudent = await ExamStudent.findById(sessionStudentId).populate('session');
+    if (!examStudent || !examStudent.session) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
+    }
+    if (!verifyCandidateOwnership(req.user, examStudent, { allowStaff: false })) {
+      return res.status(403).json({ success: false, message: 'Bạn không có quyền tải Agent cho thí sinh khác!' });
+    }
+    const config = await resolveEffectiveSessionConfig(examStudent.session);
+    if (!config.requireProcessAgent) {
+      return res.status(409).json({ success: false, code: 'AGENT_NOT_ENABLED', message: 'Ca thi không yêu cầu ExamGuard Agent.' });
+    }
+    if (!fs.existsSync(AGENT_SCRIPT_PATH)) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tệp ExamGuardAgent.ps1 trên máy chủ.' });
+    }
+
+    const sessionEnd = examStudent.session.endTime ? new Date(examStudent.session.endTime).getTime() : Date.now() + 3 * 3600 * 1000;
+    const extra = Math.max(0, Number(examStudent.extraTimeMinutes) || 0) * 60 * 1000;
+    const expiresAtMs = Math.max(Date.now() + 10 * 60 * 1000, sessionEnd + extra + 15 * 60 * 1000);
+    const token = lockdownRuntime.signAgentToken({
+      examStudentId: examStudent._id,
+      sessionId: examStudent.session._id,
+      expiresAtMs,
+    });
+    const serverUrl = String(process.env.PUBLIC_APP_URL || '').trim().replace(/\/+$/, '')
+      || `${req.protocol}://${req.get('host')}`;
+    const psScriptSource = fs.readFileSync(AGENT_SCRIPT_PATH, 'utf8');
+    const cmdContent = lockdownRuntime.buildAgentLauncherCmd({ serverUrl, token, psScriptSource });
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="Chay_ExamGuard_Agent.cmd"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.send(cmdContent);
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+function clipStr(v, max) {
+  return String(v === undefined || v === null ? '' : v).slice(0, max);
+}
+
+// [POST] /api/proctor/agent/report — Agent gửi danh sách tiến trình (chỉ ghi log cảnh báo chờ Giám thị xét duyệt, KHÔNG tự trừ điểm oan)
+exports.receiveAgentReport = async (req, res) => {
+  try {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const decoded = lockdownRuntime.verifyAgentToken(token);
+    if (!decoded) {
+      return res.status(401).json({ success: false, stop: true, message: 'Token Agent không hợp lệ hoặc đã hết hạn.' });
+    }
+    const examStudent = await ExamStudent.findById(decoded.esid).populate('session');
+    if (!examStudent || !examStudent.session) {
+      return res.status(404).json({ success: false, stop: true, message: 'Không tìm thấy thí sinh.' });
+    }
+    if (['SUBMITTED', 'COMPLETED', 'ABSENT', 'SUSPENDED'].includes(examStudent.status)) {
+      return res.json({ success: true, stop: true, message: 'Bài thi đã kết thúc — Agent tự dừng.' });
+    }
+
+    const body = req.body || {};
+    const processes = (Array.isArray(body.processes) ? body.processes : [])
+      .slice(0, 300)
+      .map((p) => ({ name: clipStr(p?.name, 120), title: clipStr(p?.title, 200) }))
+      .filter((p) => p.name);
+    const allNames = (Array.isArray(body.allNames) ? body.allNames : [])
+      .slice(0, 800)
+      .map((n) => clipStr(n, 120))
+      .filter(Boolean);
+
+    const config = await resolveEffectiveSessionConfig(examStudent.session);
+    const ignoredExes = lockdownRuntime.getIgnoredExes(examStudent.session._id, examStudent._id);
+    const evalRes = lockdownRuntime.evaluateAgentReport({ processes, allNames }, config, ignoredExes);
+    lockdownRuntime.putAgentReport(examStudent._id, {
+      host: clipStr(body.host, 80),
+      agentVersion: clipStr(body.agentVersion, 20),
+      ...evalRes,
+    });
+
+    // Chỉ ghi LOG cảnh báo chờ Giám thị/Giảng viên xem bằng mắt (penaltyOverride = 0, không tự trừ điểm oan)
+    const freshProhibited = lockdownRuntime.selectNewlyPenalizable(examStudent._id, evalRes.prohibited || []);
+    const freshRemote = lockdownRuntime.selectNewlyPenalizable(examStudent._id, evalRes.remote);
+    const freshUnauth = lockdownRuntime.selectNewlyPenalizable(examStudent._id, evalRes.unauthorized);
+    if (config.requireProcessAgent) {
+      try {
+        if (freshProhibited.length > 0) {
+          await proctorService.logAntiCheatEvent({
+            sessionStudentId: String(examStudent._id),
+            eventType: 'UNAUTHORIZED_APP',
+            penaltyOverride: 0,
+            sourceOverride: 'PROCESS_AGENT',
+            skipCooldown: true,
+            details: {
+              apps: freshProhibited.map((a) => ({ name: a.name, title: a.title })),
+              source: 'PROCESS_AGENT',
+              isProhibited: true,
+              reviewStatus: 'PENDING_REVIEW',
+              autoPenalty: false,
+            },
+            requestUser: null,
+          });
+        }
+        if (freshRemote.length > 0) {
+          await proctorService.logAntiCheatEvent({
+            sessionStudentId: String(examStudent._id),
+            eventType: 'REMOTE_CONTROL_APP_DETECTED',
+            penaltyOverride: 0,
+            sourceOverride: 'PROCESS_AGENT',
+            details: {
+              apps: freshRemote.map((a) => ({ name: a.name, title: a.title })),
+              source: 'PROCESS_AGENT',
+              reviewStatus: 'PENDING_REVIEW',
+              autoPenalty: false,
+            },
+            requestUser: null,
+          });
+        }
+        if (freshUnauth.length > 0) {
+          await proctorService.logAntiCheatEvent({
+            sessionStudentId: String(examStudent._id),
+            eventType: 'UNAUTHORIZED_APP',
+            penaltyOverride: 0,
+            sourceOverride: 'PROCESS_AGENT',
+            details: {
+              apps: freshUnauth.map((a) => ({ name: a.name, title: a.title })),
+              source: 'PROCESS_AGENT',
+              reviewStatus: 'PENDING_REVIEW',
+              autoPenalty: false,
+            },
+            requestUser: null,
+          });
+        }
+      } catch (e) {
+        console.warn('[Agent] Không ghi được log cảnh báo:', e.message);
+      }
+    }
+
+    return res.json({
+      success: true,
+      stop: false,
+      intervalSec: config.agentReportIntervalSec || AGENT_REPORT_INTERVAL_SEC,
+      prohibited: (evalRes.prohibited || []).map((a) => a.name),
+      unauthorized: evalRes.unauthorized.map((a) => a.name),
+      remote: evalRes.remote.map((a) => a.name),
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// [POST] /api/proctor/agent/review — Giám thị/Giảng viên xem trực tiếp app từ Agent rồi quyết định:
+//   - IGNORE: Bỏ qua app vô hại (theo thí sinh hoặc cả ca thi), không báo động lại
+//   - FLAG: Đánh dấu bài khả nghi & ghi nhận vi phạm chính thức
+//   - SUSPEND: Xác nhận dùng app cấm → Đình chỉ thi (0 điểm - SUSPENSION_0) & khóa bài ngay lập tức
+exports.reviewAgentApp = async (req, res) => {
+  try {
+    const es = await loadExamStudentForStaff(req, res);
+    if (!es) return;
+
+    const { appName, appTitle = '', action, scope = 'STUDENT', note = '' } = req.body || {};
+    const normApp = lockdownRuntime.normalizeExeName(appName);
+    const normAction = String(action || '').trim().toUpperCase();
+    if (!normApp) {
+      return res.status(400).json({ success: false, message: 'Thiếu tên ứng dụng cần xử lý (appName).' });
+    }
+    if (!['IGNORE', 'FLAG', 'SUSPEND'].includes(normAction)) {
+      return res.status(400).json({ success: false, message: 'Hành động không hợp lệ (chỉ nhận IGNORE, FLAG, SUSPEND).' });
+    }
+
+    const reviewerName = req.user?.fullName || req.user?.name || req.user?.email || 'Giám thị';
+    const cleanTitle = clipStr(appTitle, 200);
+    const cleanNote = clipStr(note, 300);
+    const isRemote = lockdownRuntime.matchesRemoteTool(normApp);
+    const eventType = isRemote ? 'REMOTE_CONTROL_APP_DETECTED' : 'UNAUTHORIZED_APP';
+
+    const decision = lockdownRuntime.recordAgentDecision({
+      sessionId: es.session._id,
+      examStudentId: es._id,
+      appName: normApp,
+      appTitle: cleanTitle,
+      action: normAction,
+      by: req.user?._id,
+      byName: reviewerName,
+      note: cleanNote,
+      scope: scope === 'SESSION' ? 'SESSION' : 'STUDENT',
+    });
+
+    if (normAction === 'IGNORE') {
+      // Đánh dấu bỏ qua các log chờ duyệt chỉ chứa app vừa bỏ qua
+      const pendingLogs = await ExamViolation.find({
+        examStudent: es._id,
+        type: { $in: ['UNAUTHORIZED_APP', 'REMOTE_CONTROL_APP_DETECTED'] },
+        isDismissed: { $ne: true },
+        'metadata.reviewStatus': 'PENDING_REVIEW',
+      });
+      const ignoredSet = lockdownRuntime.getIgnoredExes(es.session._id, es._id);
+      for (const v of pendingLogs) {
+        const apps = Array.isArray(v.metadata?.apps) ? v.metadata.apps : [];
+        if (apps.length > 0 && apps.every((a) => ignoredSet.has(lockdownRuntime.normalizeExeName(a?.name)))) {
+          v.isDismissed = true;
+          v.dismissReason = `Giám thị (${reviewerName}) bỏ qua ứng dụng hợp lệ: ${normApp}`;
+          await v.save();
+        }
+      }
+      return res.json({
+        success: true,
+        action: 'IGNORE',
+        decision,
+        message:
+          scope === 'SESSION'
+            ? `Đã bỏ qua "${normApp}" cho toàn bộ ca thi.`
+            : `Đã bỏ qua "${normApp}" cho thí sinh ${es.candidateCode}.`,
+      });
+    }
+
+    if (normAction === 'FLAG') {
+      const logRes = await proctorService.logAntiCheatEvent({
+        sessionStudentId: String(es._id),
+        eventType,
+        sourceOverride: 'PROCTOR_MANUAL',
+        skipCooldown: true,
+        details: {
+          apps: [{ name: normApp, title: cleanTitle }],
+          appName: normApp,
+          appTitle: cleanTitle,
+          reviewStatus: 'CONFIRMED_FLAG',
+          reviewedBy: reviewerName,
+          note: cleanNote,
+        },
+        requestUser: null,
+      });
+
+      const refreshed = await ExamStudent.findById(es._id);
+      if (refreshed) {
+        const stamp = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+        const flagLine = `[ĐÁNH DẤU APP - ${stamp}] ${normApp}${cleanTitle ? ` (${cleanTitle})` : ''}${cleanNote ? ` — ${cleanNote}` : ''} (bởi ${reviewerName})`;
+        refreshed.gradingNotes = [refreshed.gradingNotes, flagLine].filter(Boolean).join('\n');
+        if (refreshed.status === 'IN_EXAM' || refreshed.status === 'CHECKED_IN') {
+          refreshed.status = 'SUSPICIOUS';
+        }
+        await refreshed.save();
+        socketService.emitStudentUpdate(es.session._id, {
+          examStudentId: refreshed._id,
+          candidateCode: refreshed.candidateCode,
+          trustScore: refreshed.trustScore,
+          status: refreshed.status,
+        });
+      }
+
+      return res.json({
+        success: true,
+        action: 'FLAG',
+        decision,
+        trustScore: refreshed?.trustScore ?? logRes.trustScore,
+        status: refreshed?.status ?? logRes.status,
+        message: `Đã đánh dấu bài thi ${es.candidateCode} do mở ứng dụng khả nghi "${normApp}".`,
+      });
+    }
+
+    // normAction === 'SUSPEND' — Xác nhận dùng app cấm → Đình chỉ thi (0 điểm) & khóa bài ngay
+    const reasonText =
+      cleanNote ||
+      `Sử dụng ứng dụng bị cấm trong giờ thi: ${normApp}${cleanTitle ? ` (${cleanTitle})` : ''}`;
+
+    es.status = 'SUSPENDED';
+    es.trustScore = 0;
+    es.disciplinePenalty = 'SUSPENSION_0';
+    es.disciplineReason = reasonText;
+    es.disciplineBy = req.user?._id || null;
+    es.disciplineAt = new Date();
+    es.gradingNotes = [
+      es.gradingNotes,
+      `ĐÌNH CHỈ THI (0 ĐIỂM - APP CẤM): ${reasonText} (xác nhận bởi ${reviewerName})`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    await es.save();
+
+    await ExamViolation.create({
+      session: es.session._id,
+      examStudent: es._id,
+      student: es.student,
+      type: eventType,
+      severity: 'CRITICAL',
+      penalty: 100,
+      source: 'PROCTOR_MANUAL',
+      metadata: {
+        apps: [{ name: normApp, title: cleanTitle }],
+        appName: normApp,
+        appTitle: cleanTitle,
+        reviewStatus: 'CONFIRMED_SUSPEND',
+        reviewedBy: reviewerName,
+        reason: reasonText,
+      },
+    });
+
+    socketService.emitRoomBroadcast(es.session._id, 'student:suspended', {
+      examStudentId: es._id,
+      studentId: es.student,
+      candidateCode: es.candidateCode,
+      reason: reasonText,
+    });
+    socketService.emitRoomBroadcast(es.session._id, 'proctor:suspended', {
+      examStudentId: es._id,
+      studentId: es.student,
+      candidateCode: es.candidateCode,
+      reason: reasonText,
+    });
+    socketService.emitStudentUpdate(es.session._id, {
+      examStudentId: es._id,
+      candidateCode: es.candidateCode,
+      trustScore: 0,
+      status: 'SUSPENDED',
+    });
+
+    return res.json({
+      success: true,
+      action: 'SUSPEND',
+      decision,
+      status: 'SUSPENDED',
+      disciplinePenalty: 'SUSPENSION_0',
+      trustScore: 0,
+      message: `Đã đình chỉ thi (0 điểm) thí sinh ${es.candidateCode} do sử dụng "${normApp}"!`,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 exports.logAntiCheatEvent = async (req, res) => {
   try {
     const { sessionStudentId, eventType, details } = req.body;
@@ -1490,15 +2069,17 @@ exports.handleSurveillanceWebhook = async (req, res) => {
             const appliedPenalty = noPenaltyTypes.has(event_type)
               ? 0
               : getPenaltyForEvent(effCfg, event_type, Number(penalty) || 0);
-            const newScore = Math.max(0, (mappedStudent.trustScore ?? 100) - appliedPenalty);
-            mappedStudent.trustScore = newScore;
             const suspThresh = Number(effCfg.suspiciousScoreThreshold || 50);
-            if (newScore <= 0 && effCfg.autoSuspendOnZeroScore !== false) {
-              mappedStudent.status = 'SUSPENDED';
-            } else if (newScore < suspThresh && ['IN_EXAM', 'CHECKED_IN'].includes(mappedStudent.status)) {
-              mappedStudent.status = 'SUSPICIOUS';
-            }
-            await mappedStudent.save();
+            const updatedCctvStudent = await proctorService.applyAtomicTrustDelta(mappedStudent._id, {
+              delta: -appliedPenalty,
+              suspThresh,
+              autoSuspendOnZero: effCfg.autoSuspendOnZeroScore !== false,
+            });
+            const newScore = updatedCctvStudent
+              ? updatedCctvStudent.trustScore
+              : Math.max(0, (mappedStudent.trustScore ?? 100) - appliedPenalty);
+            mappedStudent.trustScore = newScore;
+            mappedStudent.status = updatedCctvStudent ? updatedCctvStudent.status : mappedStudent.status;
 
             const violation = await ExamViolation.create({
               session: sess._id,
@@ -2067,6 +2648,9 @@ exports.getPublicProctorConfig = async (req, res) => {
         earlyCheckInMinutes: config.earlyCheckInMinutes,
         enableLateLock15m: config.enableLateLock15m,
         webcamInspectIntervalSec: config.webcamInspectIntervalSec,
+        faceTrackingIntervalMs: config.faceTrackingIntervalMs,
+        screenSnapshotIntervalSec: config.screenSnapshotIntervalSec,
+        agentReportIntervalSec: config.agentReportIntervalSec,
         webcamCaptureFps: config.webcamCaptureFps,
         proctorLiveFeedFps: config.proctorLiveFeedFps,
         cctvAiTargetFps: config.cctvAiTargetFps,
