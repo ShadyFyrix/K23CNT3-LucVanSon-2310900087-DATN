@@ -653,7 +653,7 @@ export default function GradingReview() {
                         )}
                         <button
                           type="button"
-                          onClick={() => navigate(`/exam-result/${st.id}?view=student&asLecturer=true`)}
+                          onClick={() => navigate(`/exam-result/${st.id}?view=student&asLecturer=true&sessionId=${session.id}`)}
                           className="px-2 py-1 rounded-lg bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-ink)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                           title="Mở chi tiết bài làm để xem & chấm từng câu"
                         >

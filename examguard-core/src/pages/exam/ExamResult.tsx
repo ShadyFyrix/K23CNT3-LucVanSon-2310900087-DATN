@@ -301,7 +301,11 @@ export default function ExamResult() {
         const sessions: ExamSessionItem[] = res.data.data || [];
         setSessionList(sessions);
         if (sessions.length > 0 && !selectedSessionId) {
-          const defaultSession = sessions[0]._id;
+          const qSessionId = searchParams.get('sessionId');
+          const defaultSession =
+            qSessionId && sessions.some((s) => s._id === qSessionId)
+              ? qSessionId
+              : sessions[0]._id;
           setSelectedSessionId(defaultSession);
         }
       }
@@ -325,7 +329,13 @@ export default function ExamResult() {
           const currentId = previewStudentInfo?.id;
           const stillInList = currentId && students.some((s: any) => (s.examStudentId || s.id) === currentId);
           if (!stillInList) {
-            const defaultSt = students.find((s: any) => s.candidateCode === 'SBD-001') || students[0];
+            const urlStudentId =
+              searchParams.get('sessionStudentId') ||
+              (sessionStudentId && sessionStudentId !== 'latest' ? sessionStudentId : null);
+            const defaultSt =
+              (urlStudentId && students.find((s: any) => (s.examStudentId || s.id) === urlStudentId)) ||
+              students.find((s: any) => s.candidateCode === 'SBD-001') ||
+              students[0];
             setPreviewStudentInfo({
               id: defaultSt.examStudentId || defaultSt.id,
               name: defaultSt.studentName,
