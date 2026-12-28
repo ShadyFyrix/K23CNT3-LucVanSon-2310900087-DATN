@@ -72,6 +72,7 @@ const loginUser = async (email, password) => {
 
   const { permissions, roleNames, primaryRoleName } = aggregateRolesAndPermissions(user);
 
+  const issuedAtMs = Date.now();
   const accessToken = jwt.sign(
     {
       id: user._id,
@@ -79,13 +80,14 @@ const loginUser = async (email, password) => {
       role: primaryRoleName,
       roles: roleNames,
       permissions,
+      iatMs: issuedAtMs,
     },
     jwtConfig.secret,
     { expiresIn: jwtConfig.expiresIn, algorithm: 'HS256' }
   );
 
   const refreshToken = jwt.sign(
-    { id: user._id, userId: user._id },
+    { id: user._id, userId: user._id, iatMs: issuedAtMs },
     jwtConfig.refreshSecret,
     { expiresIn: jwtConfig.refreshExpiresIn, algorithm: 'HS256' }
   );
@@ -196,7 +198,9 @@ const refreshToken = async (token) => {
     }
 
     // Kiểm tra TokenBlacklist để đảm bảo phiên đã bị thu hồi / đổi mật khẩu / logout không thể làm mới
-    const tokenIssuedAt = decoded.iat ? new Date(decoded.iat * 1000) : new Date(0);
+    const tokenIssuedAt = decoded.iatMs
+      ? new Date(decoded.iatMs)
+      : (decoded.iat ? new Date(decoded.iat * 1000) : new Date(0));
     const blacklistEntry = await TokenBlacklist.findOne({
       userId: user._id,
       invalidatedBefore: { $gt: tokenIssuedAt },
@@ -215,6 +219,7 @@ const refreshToken = async (token) => {
         role: primaryRoleName,
         roles: roleNames,
         permissions,
+        iatMs: Date.now(),
       },
       jwtConfig.secret,
       { expiresIn: jwtConfig.expiresIn, algorithm: 'HS256' }

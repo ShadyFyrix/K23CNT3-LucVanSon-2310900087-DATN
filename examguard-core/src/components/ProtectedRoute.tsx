@@ -7,7 +7,8 @@ import { useAuthStore } from '../store/useAuthStore';
 interface ProtectedRouteProps {
   children: React.ReactNode;
   allowedRoles?: string[];
-  requiredPermission?: string;
+  requiredPermission?: string | string[];
+  matchMode?: 'all' | 'any';
 }
 
 /**
@@ -17,7 +18,12 @@ interface ProtectedRouteProps {
  * còn chủ động xác minh token với server MỖI KHI CHUYỂN ROUTE —
  * đồng bộ user mới nhất từ /auth/me để phát hiện force logout / đổi quyền ngay lập tức.
  */
-export function ProtectedRoute({ children, allowedRoles, requiredPermission }: ProtectedRouteProps) {
+export function ProtectedRoute({
+  children,
+  allowedRoles,
+  requiredPermission,
+  matchMode = 'all',
+}: ProtectedRouteProps) {
   const { isAuthenticated, isInitialized, hasRole, can } = useAuth();
   const location = useLocation();
   const lastCheckedPath = useRef<string | null>(null);
@@ -60,14 +66,28 @@ export function ProtectedRoute({ children, allowedRoles, requiredPermission }: P
 
   const isPrivileged = hasRole('admin') || hasRole('superadmin') || can('all');
   if (!isPrivileged) {
-    if (allowedRoles && allowedRoles.length > 0) {
-      const roleMatched = allowedRoles.some((r) => hasRole(r));
-      if (!roleMatched) {
+    const hasRolesGate = Boolean(allowedRoles && allowedRoles.length > 0);
+    const permList = Array.isArray(requiredPermission)
+      ? requiredPermission.filter(Boolean)
+      : requiredPermission
+      ? [requiredPermission]
+      : [];
+    const hasPermGate = permList.length > 0;
+
+    const roleMatched = hasRolesGate ? allowedRoles!.some((r) => hasRole(r)) : false;
+    const permMatched = hasPermGate ? permList.some((p) => can(p)) : false;
+
+    if (matchMode === 'any' && (hasRolesGate || hasPermGate)) {
+      if (!roleMatched && !permMatched) {
         return <Navigate to="/" replace />;
       }
-    }
-    if (requiredPermission && !can(requiredPermission)) {
-      return <Navigate to="/" replace />;
+    } else {
+      if (hasRolesGate && !roleMatched) {
+        return <Navigate to="/" replace />;
+      }
+      if (hasPermGate && !permMatched) {
+        return <Navigate to="/" replace />;
+      }
     }
   }
 

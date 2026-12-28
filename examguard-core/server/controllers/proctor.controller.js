@@ -2192,9 +2192,7 @@ exports.handleSurveillanceWebhook = async (req, res) => {
 
       for (const sess of targetSessions) {
         const sessionIdStr = sess._id.toString();
-
-        // Phát thông báo CCTV realtime vào đúng phòng Socket session_${sessionId}
-        socketService.emitRoomBroadcast(sessionIdStr, 'proctor:cctv_alert', {
+        const cctvAlertPayload = {
           roomId: roomDoc ? roomDoc.code : roomIdentifier,
           cameraId,
           cameraName,
@@ -2206,7 +2204,7 @@ exports.handleSurveillanceWebhook = async (req, res) => {
           snapshotUrl: savedSnapshotUrl,
           metadata: cleanMeta,
           timestamp: timestamp || new Date()
-        });
+        };
 
         let mappedStudent = null;
         if (seatKey && /^\d+-\d+$/.test(seatKey)) {
@@ -2218,6 +2216,10 @@ exports.handleSurveillanceWebhook = async (req, res) => {
           }).populate('student');
         }
 
+        if (!mappedStudent) {
+          socketService.emitRoomBroadcast(sessionIdStr, 'proctor:cctv_alert', cctvAlertPayload);
+        }
+
         if (mappedStudent && !(mappedStudent.proctorOverrideUntil && new Date(mappedStudent.proctorOverrideUntil) > new Date())) {
           const effCfg = await resolveEffectiveSessionConfig(sess);
           const cctvCooldownSec = Math.max(5, Number(effCfg.cctvViolationCooldownSec || 20));
@@ -2225,6 +2227,7 @@ exports.handleSurveillanceWebhook = async (req, res) => {
           const cooldownClaim = await claimWebhookViolationCooldown(mappedStudent._id, event_type, cctvCooldownSec);
 
           if (cooldownClaim.claimed) {
+            socketService.emitRoomBroadcast(sessionIdStr, 'proctor:cctv_alert', cctvAlertPayload);
             const noPenaltyTypes = new Set(['POSTURE_HAND_RAISE', 'POSTURE_COLLAPSE']);
             const appliedPenalty = noPenaltyTypes.has(event_type)
               ? 0

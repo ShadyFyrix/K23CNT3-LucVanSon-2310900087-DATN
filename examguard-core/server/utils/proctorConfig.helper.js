@@ -71,6 +71,11 @@ const DEFAULT_PROCTOR_SETTINGS = {
   enableWindowBlurCheck: true,
   windowBlurGraceSeconds: 4,
   kioskFullscreenLock: true,
+  fullscreenGraceSeconds: 5,
+  enableEarphoneDetection: true,
+  exemptEarphoneForAudioExam: true,
+  consecutiveEarphoneLimit: 2,
+  defaultCameraMirror: false,
   tabLeaveLimit: 3,
   enableEarlyEntryLimit: true,
   earlyCheckInMinutes: 30,
@@ -353,6 +358,15 @@ function sanitizeProctorSettingsPayload(raw = {}, base = DEFAULT_PROCTOR_SETTING
       clampNum(src.windowBlurGraceSeconds ?? base.windowBlurGraceSeconds, 1, 30, 4)
     ),
     kioskFullscreenLock: pickBool('kioskFullscreenLock'),
+    fullscreenGraceSeconds: Math.round(
+      clampNum(src.fullscreenGraceSeconds ?? base.fullscreenGraceSeconds, 0, 30, 5)
+    ),
+    enableEarphoneDetection: pickBool('enableEarphoneDetection'),
+    exemptEarphoneForAudioExam: pickBool('exemptEarphoneForAudioExam'),
+    consecutiveEarphoneLimit: Math.round(
+      clampNum(src.consecutiveEarphoneLimit ?? base.consecutiveEarphoneLimit, 1, 10, 2)
+    ),
+    defaultCameraMirror: pickBool('defaultCameraMirror'),
     tabLeaveLimit: Math.round(clampNum(src.tabLeaveLimit ?? base.tabLeaveLimit, 0, 20, 3)),
     enableEarlyEntryLimit: pickBool('enableEarlyEntryLimit'),
     earlyCheckInMinutes: Math.round(clampNum(src.earlyCheckInMinutes ?? base.earlyCheckInMinutes, 0, 240, 30)),

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
 import { toast } from 'react-hot-toast';
 import {
@@ -23,8 +23,12 @@ import { apiClient } from '../../api/apiClient';
 
 interface Question {
   stt: number;
+  type?: string;
   content: string;
   options: string[];
+  blankTemplate?: string;
+  blankCount?: number;
+  blankAnswers?: string[];
   score: number;
   correctAnswer?: number;
   explanation?: string;
@@ -32,6 +36,7 @@ interface Question {
 
 export default function QuizArenaPlayer() {
   const { sessionId } = useParams<{ sessionId: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuth();
 
@@ -58,7 +63,9 @@ export default function QuizArenaPlayer() {
   const [isWrongFlash, setIsWrongFlash] = useState(false);
 
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [pinInput, setPinInput] = useState('');
+  const [pinInput, setPinInput] = useState(() => searchParams.get('pin') || '');
+  const [guestNameInput, setGuestNameInput] = useState(() => searchParams.get('guestName') || '');
+  const [fillAnswerInput, setFillAnswerInput] = useState('');
   const [joiningByPin, setJoiningByPin] = useState(false);
   const { playQuizSound } = useQuizSound(soundEnabled);
 
@@ -75,7 +82,11 @@ export default function QuizArenaPlayer() {
       const resolvedId = res.data?.data?.sessionId;
       if (res.data?.success && resolvedId) {
         toast.success(`Đã tìm thấy phòng đấu: ${res.data.data.title || cleanedPin}`);
-        navigate(`/quiz-arena/play/${resolvedId}`);
+        const qs = new URLSearchParams({ pin: cleanedPin });
+        if (!user && guestNameInput.trim()) {
+          qs.set('guestName', guestNameInput.trim().slice(0, 60));
+        }
+        navigate(`/quiz-arena/play/${resolvedId}?${qs.toString()}`);
       } else {
         toast.error(res.data?.message || 'Không tìm thấy phòng đấu với mã PIN này!');
       }
@@ -102,18 +113,25 @@ export default function QuizArenaPlayer() {
     socketRef.current = socket;
 
     const u = user as any;
+    const urlPin = searchParams.get('pin') || pinInput || '';
+    const urlGuestName = searchParams.get('guestName') || guestNameInput || '';
     const fallbackCandidateCode =
       u?.studentCode ||
       u?.code ||
       (u?.email
         ? String(u.email).split('@')[0].toUpperCase()
-        : `SV-${String(u?._id || u?.id || 'GUEST').slice(-6).toUpperCase()}`);
+        : (u?._id || u?.id ? `SV-${String(u?._id || u?.id).slice(-6).toUpperCase()}` : 'GUEST'));
     socket.emit('arena:join', {
       sessionId,
       role: 'student',
-      studentId: u?._id || u?.id || 'demo_student',
-      studentName: u?.fullName || u?.name || 'Thí sinh',
-      candidateCode: fallbackCandidateCode
+      studentId: u?._id || u?.id || undefined,
+      studentName: u?.fullName || u?.name || urlGuestName.trim() || 'Khách Quiz',
+      candidateCode: fallbackCandidateCode,
+      pin: urlPin.trim() || undefined
+    });
+
+    socket.on('arena:error', (errData) => {
+      if (errData?.message) toast.error(errData.message);
     });
 
     socket.on('arena:sync_state', (data) => {
@@ -137,6 +155,7 @@ export default function QuizArenaPlayer() {
       setCurrentQuestion(data.currentQuestion);
       setTimeRemaining(data.timeRemaining);
       setSelectedOption(null);
+      setFillAnswerInput('');
       setIsAnswered(false);
       setAnswerFeedback(null);
       setEliminatedOptions([]);
@@ -178,6 +197,7 @@ export default function QuizArenaPlayer() {
           ? {
               ...prev,
               correctAnswer: data.correctAnswer,
+              blankAnswers: Array.isArray(data.blankAnswers) ? data.blankAnswers : prev.blankAnswers,
               explanation: data.explanation
             }
           : prev
@@ -225,6 +245,29 @@ export default function QuizArenaPlayer() {
       studentId: u?._id || u?.id || 'demo_student',
       questionIndex: currentIdx,
       selectedOption: idx,
+      timeSpentMs
+    });
+  };
+
+  // Submit Fill-in-Blank Answer
+  const handleSubmitFillAnswer = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isAnswered || status !== 'QUESTION_ACTIVE' || isKnockedOut) return;
+    const trimmed = fillAnswerInput.trim();
+    if (!trimmed) {
+      toast.error('Vui lòng nhập đáp án trước khi gửi!');
+      return;
+    }
+
+    setIsAnswered(true);
+    playQuizSoundRef.current('select');
+    const timeSpentMs = Date.now() - questionStartTime;
+    const u = user as any;
+    socketRef.current?.emit('arena:submit_answer', {
+      sessionId,
+      studentId: u?._id || u?.id || undefined,
+      questionIndex: currentIdx,
+      textAnswer: trimmed,
       timeSpentMs
     });
   };
@@ -323,6 +366,17 @@ export default function QuizArenaPlayer() {
               Nhập mã PIN 6 chữ số hiển thị trên màn hình của Giảng viên để vào phòng đấu ngay lập tức.
             </p>
             <form onSubmit={handleJoinByPin} className="w-full space-y-4">
+              {!user && (
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={guestNameInput}
+                  onChange={(e) => setGuestNameInput(e.target.value)}
+                  placeholder="Tên hiển thị của bạn (VD: Nguyễn Văn A)"
+                  aria-label="Tên hiển thị khách tham gia Quiz Arena"
+                  className="w-full text-center text-sm font-semibold py-2.5 px-4 rounded-xl bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                />
+              )}
               <input
                 type="text"
                 inputMode="numeric"
@@ -382,8 +436,8 @@ export default function QuizArenaPlayer() {
               </h2>
             </div>
 
-            {/* Power-up Button */}
-            {!used5050 && (
+            {/* Power-up Button (only for multiple-choice questions) */}
+            {!used5050 && currentQuestion?.type !== 'FILL_IN_BLANK' && (
               <div className="flex justify-end">
                 <button
                   type="button"
@@ -395,35 +449,73 @@ export default function QuizArenaPlayer() {
               </div>
             )}
 
-            {/* 4 Large Vibrant Answer Cards (Gameshow style) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {(currentQuestion?.options || ['A', 'B', 'C', 'D']).map((opt, idx) => {
-                const theme = CARD_THEMES[idx % CARD_THEMES.length];
-                const isSelected = selectedOption === idx;
-                const isEliminated = eliminatedOptions.includes(idx);
-
-                return (
+            {/* Answer Area: FILL_IN_BLANK vs 4 Vibrant MCQ Cards */}
+            {currentQuestion?.type === 'FILL_IN_BLANK' ? (
+              <form
+                onSubmit={handleSubmitFillAnswer}
+                className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
+              >
+                {currentQuestion.blankTemplate && (
+                  <p className="text-sm text-cyan-300 font-mono bg-slate-950/80 border border-slate-800 rounded-xl px-4 py-2.5">
+                    {currentQuestion.blankTemplate}
+                  </p>
+                )}
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    id="arena-fill-input"
+                    type="text"
+                    disabled={isAnswered || isKnockedOut}
+                    value={fillAnswerInput}
+                    onChange={(e) => setFillAnswerInput(e.target.value)}
+                    placeholder={
+                      (currentQuestion.blankCount || 1) > 1
+                        ? `Nhập ${currentQuestion.blankCount} từ khóa cách nhau bởi dấu phẩy...`
+                        : 'Nhập đáp án điền khuyết của bạn...'
+                    }
+                    aria-label="Nhập đáp án điền khuyết"
+                    className="flex-1 px-4 py-3.5 rounded-xl bg-slate-950 border-2 border-slate-700 text-white text-base font-semibold placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 disabled:opacity-60"
+                  />
                   <button
-                    key={idx}
-                    type="button"
-                    disabled={isAnswered || isEliminated || isKnockedOut}
-                    onClick={() => handleSelectOption(idx)}
-                    className={`p-6 rounded-2xl border-2 text-left font-bold text-lg md:text-xl transition-all transform active:scale-95 flex items-center gap-4 shadow-xl cursor-pointer ${
-                      isEliminated
-                        ? 'opacity-20 pointer-events-none bg-slate-900 border-slate-800 text-slate-500'
-                        : isSelected
-                        ? `${theme.activeBg} scale-[1.02] shadow-2xl`
-                        : `${theme.bg}`
-                    }`}
+                    type="submit"
+                    disabled={isAnswered || isKnockedOut || !fillAnswerInput.trim()}
+                    className="px-6 py-3.5 rounded-xl eg-btn-gradient text-white font-black text-sm shadow-lg disabled:opacity-50 cursor-pointer shrink-0"
                   >
-                    <span className="w-10 h-10 rounded-xl bg-black/20 flex items-center justify-center font-black text-xl shrink-0">
-                      {theme.shape}
-                    </span>
-                    <span className="flex-1">{opt}</span>
+                    {isAnswered ? 'Đã gửi đáp án' : 'Gửi đáp án'}
                   </button>
-                );
-              })}
-            </div>
+                </div>
+              </form>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {(currentQuestion?.options && currentQuestion.options.length > 0
+                  ? currentQuestion.options
+                  : ['A', 'B', 'C', 'D']).map((opt, idx) => {
+                  const theme = CARD_THEMES[idx % CARD_THEMES.length];
+                  const isSelected = selectedOption === idx;
+                  const isEliminated = eliminatedOptions.includes(idx);
+
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      disabled={isAnswered || isEliminated || isKnockedOut}
+                      onClick={() => handleSelectOption(idx)}
+                      className={`p-6 rounded-2xl border-2 text-left font-bold text-lg md:text-xl transition-all transform active:scale-95 flex items-center gap-4 shadow-xl cursor-pointer ${
+                        isEliminated
+                          ? 'opacity-20 pointer-events-none bg-slate-900 border-slate-800 text-slate-500'
+                          : isSelected
+                          ? `${theme.activeBg} scale-[1.02] shadow-2xl`
+                          : `${theme.bg}`
+                      }`}
+                    >
+                      <span className="w-10 h-10 rounded-xl bg-black/20 flex items-center justify-center font-black text-xl shrink-0">
+                        {theme.shape}
+                      </span>
+                      <span className="flex-1">{opt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Answered State Notice */}
             {isAnswered && (
@@ -468,6 +560,14 @@ export default function QuizArenaPlayer() {
                 </div>
                 <h2 className="text-3xl font-black text-amber-400">HẾT GIỜ!</h2>
                 <span className="text-xs text-slate-400 mt-1">Bạn chưa kịp chọn đáp án cho câu hỏi này.</span>
+              </div>
+            )}
+
+            {/* Revealed Fill-in-Blank Correct Answers */}
+            {currentQuestion?.type === 'FILL_IN_BLANK' && Array.isArray(currentQuestion.blankAnswers) && currentQuestion.blankAnswers.length > 0 && (
+              <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl px-5 py-3 text-sm text-emerald-300 max-w-lg w-full mb-4">
+                <span className="font-bold">Đáp án đúng: </span>
+                <span className="font-mono font-black text-white">{currentQuestion.blankAnswers.join(' , ')}</span>
               </div>
             )}
 

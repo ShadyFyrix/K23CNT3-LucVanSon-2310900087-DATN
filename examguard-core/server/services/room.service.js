@@ -30,32 +30,26 @@ exports.createRoom = async (rawData = {}) => {
   const cols = Number(data.cols) || 8;
   const capacity = Number(data.capacity) || (rows * cols);
 
-  // Tạo ExamRoom phục vụ trực tiếp cho Khảo thí và Giám sát AI
+  // Tạo ExamRoom phục vụ trực tiếp cho Khảo thí và Giám sát AI (từ chối 409 nếu trùng mã phòng)
   let examRoom = await ExamRoom.findOne({ code });
-  if (!examRoom) {
-    examRoom = await ExamRoom.create({
-      code,
-      name: data.name,
-      campus: data.campus,
-      rows,
-      cols,
-      capacity,
-      roomType: data.type === 'Lab' ? 'LAB_PC' : (data.roomType || 'ONLINE_QUIZ'),
-      layoutConfig: {
-        aisles: data.aisles || [Math.floor(cols / 2)],
-        entrancePosition: data.entrancePosition || 'TOP_LEFT',
-        podiumPosition: data.podiumPosition || 'TOP_CENTER',
-        disabledSeats: []
-      }
-    });
-  } else {
-    examRoom.campus = data.campus;
-    examRoom.name = data.name;
-    examRoom.capacity = capacity;
-    examRoom.rows = rows;
-    examRoom.cols = cols;
-    await examRoom.save();
+  if (examRoom) {
+    throw createHttpError(409, `Mã phòng thi "${code}" đã tồn tại trong hệ thống!`, 'DUPLICATE_ROOM_CODE');
   }
+  examRoom = await ExamRoom.create({
+    code,
+    name: data.name,
+    campus: data.campus,
+    rows,
+    cols,
+    capacity,
+    roomType: data.type === 'Lab' ? 'LAB_PC' : (data.roomType || 'ONLINE_QUIZ'),
+    layoutConfig: {
+      aisles: data.aisles || [Math.floor(cols / 2)],
+      entrancePosition: data.entrancePosition || 'TOP_LEFT',
+      podiumPosition: data.podiumPosition || 'TOP_CENTER',
+      disabledSeats: []
+    }
+  });
 
   // Lưu record vào Room model
   try {

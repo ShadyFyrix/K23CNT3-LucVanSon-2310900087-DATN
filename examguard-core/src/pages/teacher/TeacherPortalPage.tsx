@@ -16,7 +16,7 @@ import { apiClient } from '../../api/apiClient';
 import { Tabs as AceternityTabs } from '@/components/ui/tabs';
 
 export default function TeacherPortalPage() {
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<'SHIFTS' | 'GRADING' | 'PAPERS' | 'PROFILE'>('SHIFTS');
@@ -25,16 +25,20 @@ export default function TeacherPortalPage() {
   const [sessions, setSessions] = useState<any[]>([]);
   const [papers, setPapers] = useState<any[]>([]);
 
+  const shouldFetchTeacherProfile =
+    hasRole('teacher') || hasRole('lecturer') || hasRole('proctor') ||
+    (!hasRole('admin') && !hasRole('superadmin'));
+
   const fetchTeacherData = useCallback(async () => {
     try {
       setLoading(true);
       const [profileRes, sessionsRes, papersRes] = await Promise.allSettled([
-        apiClient.get('/teachers/me'),
+        shouldFetchTeacherProfile ? apiClient.get('/teachers/me') : Promise.resolve(null),
         apiClient.get('/exams/sessions?assignedToMe=1'),
         apiClient.get('/exams/papers')
       ]);
 
-      if (profileRes.status === 'fulfilled' && profileRes.value.data?.success) {
+      if (profileRes.status === 'fulfilled' && profileRes.value?.data?.success) {
         setTeacherProfile(profileRes.value.data.data);
       }
 
@@ -50,7 +54,7 @@ export default function TeacherPortalPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [shouldFetchTeacherProfile]);
 
   useEffect(() => {
     fetchTeacherData();

@@ -5891,6 +5891,15 @@ export default function TakeExam() {
                             )}
                           </div>
                         </div>
+                        {['javascript', 'js', 'node'].includes(String(currentQ.codeLanguage || '').toLowerCase()) && (
+                          <div className="px-4 py-2 bg-cyan-950/70 border-b border-cyan-500/30 text-[11px] font-sans text-cyan-200 leading-relaxed">
+                            <strong className="text-cyan-300">Hướng dẫn đọc stdin (JavaScript Sandbox):</strong>{' '}
+                            Dùng <code className="px-1 py-0.5 rounded bg-slate-900 text-cyan-300">readline()</code> /{' '}
+                            <code className="px-1 py-0.5 rounded bg-slate-900 text-cyan-300">input()</code>,{' '}
+                            <code className="px-1 py-0.5 rounded bg-slate-900 text-cyan-300">process.stdin</code>, hoặc viết hàm nhận tham số trực tiếp (không dùng{' '}
+                            <code className="px-1 py-0.5 rounded bg-slate-900 text-rose-300">require(&apos;fs&apos;)</code>).
+                          </div>
+                        )}
                         <textarea
                           id={`code-sandbox-${qId}`}
                           rows={9}

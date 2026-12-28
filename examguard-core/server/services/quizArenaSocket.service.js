@@ -88,14 +88,55 @@ async function getOrCreateArena(sessionId) {
 }
 
 /**
+ * Đánh giá câu trả lời điền khuyết (FILL_IN_BLANK) không phân biệt hoa/thường & khoảng trắng thừa
+ */
+function evaluateArenaFillInBlank(q, { textAnswer, blankValues, selectedOption } = {}) {
+  const expectedList = Array.isArray(q?.blankAnswers)
+    ? q.blankAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
+    : [];
+  if (expectedList.length === 0) return false;
+
+  const normalize = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const matchesSlot = (candidate, expectedPattern) => {
+    const normCand = normalize(candidate);
+    if (!normCand) return false;
+    const accepted = String(expectedPattern || '')
+      .split('|')
+      .map((alt) => normalize(alt))
+      .filter(Boolean);
+    return accepted.includes(normCand);
+  };
+
+  if (Array.isArray(blankValues) && blankValues.length > 0) {
+    if (blankValues.length < expectedList.length) return false;
+    return expectedList.every((exp, i) => matchesSlot(blankValues[i], exp));
+  }
+
+  const rawText =
+    typeof textAnswer === 'string'
+      ? textAnswer
+      : typeof selectedOption === 'string'
+      ? selectedOption
+      : '';
+  if (!rawText.trim()) return false;
+
+  if (expectedList.length === 1) {
+    return matchesSlot(rawText, expectedList[0]);
+  }
+  const parts = rawText.split(/[,;\n]+/).map((p) => p.trim());
+  if (parts.length < expectedList.length) return false;
+  return expectedList.every((exp, i) => matchesSlot(parts[i], exp));
+}
+
+/**
  * Đăng ký các sự kiện Socket cho Quiz Arena
  */
 function registerQuizArenaHandlers(io, socket) {
-  // 1. Tham gia phòng đấu trường
-  socket.on('arena:join', async ({ sessionId, role, studentId, studentName, candidateCode, pin }) => {
+  // 1. Tham gia phòng đấu trường (hỗ trợ cả người dùng đăng nhập và Khách nhập đúng mã PIN 6 số)
+  socket.on('arena:join', async ({ sessionId, role, studentId, studentName, candidateCode, pin } = {}) => {
     try {
-      if (!sessionId || !socket.isAuthenticated) {
-        socket.emit('arena:error', { message: 'Vui lòng đăng nhập để tham gia Đấu trường Quiz!' });
+      if (!sessionId) {
+        socket.emit('arena:error', { message: 'Thiếu mã phòng đấu trường Quiz!' });
         return;
       }
       const arena = await getOrCreateArena(sessionId);
@@ -104,17 +145,38 @@ function registerQuizArenaHandlers(io, socket) {
         return;
       }
 
-      const effectiveRole = role === 'host' && socket.isStaff ? 'host' : 'student';
-      if (effectiveRole === 'student' && pin && String(pin).trim() !== String(arena.pin)) {
-        socket.emit('arena:error', { message: 'Mã PIN phòng đấu không chính xác!' });
+      const wantsHost = role === 'host';
+      if (wantsHost && (!socket.isAuthenticated || !socket.isStaff)) {
+        socket.emit('arena:error', { message: 'Chỉ Giảng viên/Quản trị viên đã đăng nhập mới có quyền điều khiển Host!' });
         return;
       }
 
-      // Luôn gắn định danh người chơi theo socket.userId đã xác thực (ngăn mạo danh/đánh rớt tim đối thủ)
+      const effectiveRole = wantsHost && socket.isStaff ? 'host' : 'student';
+      const isPinGuest = !socket.isAuthenticated;
+
+      if (effectiveRole === 'student') {
+        const providedPin = String(pin || '').trim();
+        if (isPinGuest) {
+          if (!providedPin || providedPin !== String(arena.pin)) {
+            socket.emit('arena:error', { message: 'Khách tham gia bắt buộc nhập đúng mã PIN phòng đấu 6 chữ số!' });
+            return;
+          }
+        } else if (providedPin && providedPin !== String(arena.pin)) {
+          socket.emit('arena:error', { message: 'Mã PIN phòng đấu không chính xác!' });
+          return;
+        }
+      }
+
+      // Gắn định danh đã xác thực (User._id nếu đăng nhập, hoặc guest_<socket.id> duy nhất nếu khách PIN)
       const verifiedStudentId = effectiveRole === 'student'
-        ? String(socket.userId || socket.user?._id || '')
+        ? (socket.isAuthenticated
+            ? String(socket.userId || socket.user?._id || '')
+            : `guest_${String(socket.id || Date.now())}`)
         : null;
-      const verifiedName = socket.user?.fullName || studentName || 'Thí sinh';
+      const cleanGuestName = String(studentName || '').trim().slice(0, 60);
+      const verifiedName = socket.isAuthenticated
+        ? (socket.user?.fullName || cleanGuestName || 'Thí sinh')
+        : (cleanGuestName || `Khách #${String(socket.id || '').slice(-4).toUpperCase()}`);
 
       const room = `arena_${sessionId}`;
       socket.join(room);
@@ -126,11 +188,12 @@ function registerQuizArenaHandlers(io, socket) {
         if (!arena.participants.has(verifiedStudentId)) {
           arena.participants.set(verifiedStudentId, {
             studentId: verifiedStudentId,
-            userId: verifiedStudentId,
-            email: socket.user?.email || '',
+            userId: socket.isAuthenticated ? verifiedStudentId : null,
+            isGuest: isPinGuest,
+            email: socket.isAuthenticated ? (socket.user?.email || '') : '',
             socketId: socket.id,
             name: verifiedName,
-            candidateCode: candidateCode || 'SBD-001',
+            candidateCode: candidateCode || (isPinGuest ? 'GUEST' : 'SBD-001'),
             score: 0,
             streak: 0,
             maxStreak: 0,
@@ -209,10 +272,10 @@ function registerQuizArenaHandlers(io, socket) {
     }
   });
 
-  // 3. Thí sinh nộp đáp án cho câu hỏi hiện tại
-  socket.on('arena:submit_answer', async ({ sessionId, questionIndex, selectedOption }) => {
+  // 3. Thí sinh (đăng nhập hoặc khách PIN đã xác thực arena:join) nộp đáp án cho câu hỏi hiện tại
+  socket.on('arena:submit_answer', async ({ sessionId, questionIndex, selectedOption, textAnswer, blankValues } = {}) => {
     try {
-      if (!socket.isAuthenticated || !socket.arenaStudentId) return;
+      if (!socket.arenaStudentId) return;
       const targetSessionId = socket.arenaSessionId || sessionId;
       const arena = activeArenas.get(targetSessionId);
       if (!arena || arena.status !== 'QUESTION_ACTIVE') return;
@@ -224,14 +287,19 @@ function registerQuizArenaHandlers(io, socket) {
       participant.answeredCurrent = true;
 
       const q = arena.questions[arena.currentQuestionIndex];
-      const correctAnswers = arena.validOptions.length > 0
-        ? arena.validOptions
-        : [q.correctAnswer];
-
-      const isCorrect = correctAnswers.includes(selectedOption);
-
-      if (arena.distribution[selectedOption] !== undefined) {
-        arena.distribution[selectedOption]++;
+      let isCorrect = false;
+      if (q && q.type === 'FILL_IN_BLANK') {
+        isCorrect = evaluateArenaFillInBlank(q, { textAnswer, blankValues, selectedOption });
+      } else {
+        const correctAnswers = arena.validOptions.length > 0
+          ? arena.validOptions
+          : (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+              ? q.correctAnswers
+              : [q.correctAnswer]);
+        isCorrect = correctAnswers.includes(selectedOption);
+        if (arena.distribution[selectedOption] !== undefined) {
+          arena.distribution[selectedOption]++;
+        }
       }
 
       // Tính thời gian trả lời thuần túy phía máy chủ (chống gian lận timeSpentMs âm)
@@ -463,6 +531,7 @@ function startQuestionTimer(io, arena) {
       const q = arena.questions[arena.currentQuestionIndex];
       io.to(`arena_${arena.sessionId}`).emit('arena:question_timeup', {
         correctAnswer: q.correctAnswer,
+        blankAnswers: Array.isArray(q.blankAnswers) ? q.blankAnswers : [],
         explanation: q.explanation || '',
         distribution: arena.distribution,
         leaderboard: getLeaderboardData(arena)
@@ -481,12 +550,15 @@ function sanitizeArenaQuestion(q, revealAnswer = false) {
     type: q.type,
     content: q.content,
     options: q.options || [],
+    blankTemplate: q.blankTemplate || '',
+    blankCount: Array.isArray(q.blankAnswers) ? q.blankAnswers.length : 0,
     score: q.score || 0.5,
     imageUrl: q.imageUrl || null
   };
 
   if (revealAnswer) {
     base.correctAnswer = q.correctAnswer;
+    base.blankAnswers = Array.isArray(q.blankAnswers) ? q.blankAnswers : [];
     base.explanation = q.explanation;
   }
   return base;
@@ -541,5 +613,7 @@ function getPodiumData(arena) {
 module.exports = {
   registerQuizArenaHandlers,
   getOrCreateArena,
-  activeArenas
+  activeArenas,
+  evaluateArenaFillInBlank,
+  sanitizeArenaQuestion
 };

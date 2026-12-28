@@ -306,7 +306,16 @@ class GradingService {
         });
 
         const ratio = mostChosenCount / subCount;
-        if (mostChosenKey !== null && official !== '' && mostChosenKey !== official && ratio >= 0.70) {
+        const officialSet = new Set(
+          String(official || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        );
+        const alreadyAcceptedOfficial =
+          mostChosenKey === official ||
+          (officialSet.size > 0 && officialSet.has(String(mostChosenKey || '').trim()));
+        if (mostChosenKey !== null && official !== '' && !alreadyAcceptedOfficial && ratio >= 0.70) {
           const letter = formatChoiceKeyLabel(mostChosenKey);
           const officialLetter = formatChoiceKeyLabel(official);
           questionAlerts.push({

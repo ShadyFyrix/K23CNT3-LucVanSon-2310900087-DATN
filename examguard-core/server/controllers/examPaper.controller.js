@@ -146,6 +146,21 @@ exports.uploadPaperFile = async (req, res) => {
         message: 'Tệp tải lên rỗng (0 byte). Vui lòng chọn tệp đề thi hợp lệ!'
       });
     }
+    const { validateUploadedFileMagicSync } = require('../utils/submissionFile.helper');
+    const paperMagic = validateUploadedFileMagicSync(req.file.path, req.file.originalname);
+    if (!paperMagic.valid) {
+      try {
+        if (req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+      const isFakePdf =
+        paperMagic.code === 'INVALID_FILE_SIGNATURE' &&
+        path.extname(String(req.file.originalname || '')).toLowerCase() === '.pdf';
+      return res.status(422).json({
+        success: false,
+        code: isFakePdf ? 'INVALID_PDF_FILE' : (paperMagic.code || 'INVALID_FILE_SIGNATURE'),
+        message: paperMagic.message || 'Tệp đề thi có chữ ký không hợp lệ!'
+      });
+    }
     const fileUrl = `/uploads/exam-papers/${req.file.filename}`;
 
     let parsedData = null;
@@ -242,6 +257,18 @@ exports.uploadQuestionMedia = async (req, res) => {
         message: 'Tệp tải lên rỗng (0 byte). Vui lòng chọn tệp media hợp lệ!'
       });
     }
+    const { validateUploadedFileMagicSync } = require('../utils/submissionFile.helper');
+    const mediaMagic = validateUploadedFileMagicSync(req.file.path, req.file.originalname);
+    if (!mediaMagic.valid) {
+      try {
+        if (req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+      return res.status(422).json({
+        success: false,
+        code: mediaMagic.code || 'INVALID_FILE_SIGNATURE',
+        message: mediaMagic.message || 'Tệp media có chữ ký không hợp lệ!'
+      });
+    }
     return res.json({
       success: true,
       message: 'Tải lên tệp media thành công!',
@@ -278,20 +305,19 @@ exports.uploadQuestionAttachment = async (req, res) => {
       });
     }
 
-    // Kiểm tra Magic Bytes đầu tệp để chặn mã thực thi PE/Windows (.exe/.dll) đổi đuôi giả mạo
+    // Kiểm tra Magic Bytes đầu tệp để chặn mã thực thi PE/ELF và HTML/SVG đội lốt định dạng ảnh/tài liệu
     if (req.file.path && fs.existsSync(req.file.path)) {
-      const fd = fs.openSync(req.file.path, 'r');
-      const headBuf = Buffer.alloc(4);
-      const bytesRead = fs.readSync(fd, headBuf, 0, 4, 0);
-      fs.closeSync(fd);
-      if (bytesRead >= 2 && headBuf[0] === 0x4d && headBuf[1] === 0x5a) {
+      const { validateUploadedFileMagicSync } = require('../utils/submissionFile.helper');
+      const attMagic = validateUploadedFileMagicSync(req.file.path, req.file.originalname);
+      if (!attMagic.valid) {
         try {
           fs.unlinkSync(req.file.path);
         } catch (_) {}
-        return res.status(400).json({
+        const isExec = attMagic.code === 'EXECUTABLE_SIGNATURE_BLOCKED';
+        return res.status(isExec ? 400 : 422).json({
           success: false,
-          code: 'EXECUTABLE_DISGUISED',
-          message: 'Từ chối tệp thực thi nhị phân (PE/MZ) giả mạo phần mở rộng!'
+          code: isExec ? 'EXECUTABLE_DISGUISED' : (attMagic.code || 'INVALID_FILE_SIGNATURE'),
+          message: attMagic.message || 'Từ chối tệp có chữ ký giả mạo phần mở rộng!'
         });
       }
     }

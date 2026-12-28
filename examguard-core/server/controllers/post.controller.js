@@ -378,6 +378,19 @@ exports.uploadPostAttachment = async (req, res) => {
       });
     }
 
+    const { validateUploadedFileMagicSync } = require('../utils/submissionFile.helper');
+    const magicRes = validateUploadedFileMagicSync(req.file.path, req.file.originalname);
+    if (!magicRes.valid) {
+      try {
+        if (req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+      return res.status(422).json({
+        success: false,
+        code: magicRes.code || 'INVALID_FILE_SIGNATURE',
+        message: magicRes.message || 'Tệp tải lên có chữ ký không hợp lệ!'
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Đã tải lên tệp đính kèm thành công!',

@@ -228,6 +228,23 @@ async function runJsTestCases(code, testCases) {
     err.code = 'ERR_SANDBOX_BLOCKED';
     throw err;
   };
+  try {
+    if (require && require.cache) {
+      for (const k of Object.keys(require.cache)) { delete require.cache[k]; }
+      Object.defineProperty(require, 'cache', {
+        value: Object.freeze(Object.create(null)),
+        configurable: false,
+        writable: false
+      });
+    }
+  } catch {}
+  try {
+    Object.defineProperty(Error, 'prepareStackTrace', {
+      value: undefined,
+      configurable: false,
+      writable: false
+    });
+  } catch {}
   for (const g of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest', 'BroadcastChannel', 'Worker']) {
     try { delete globalThis[g]; } catch {}
   }
@@ -309,7 +326,14 @@ if (!__egHasOutput && ${JSON.stringify(fnName || '')}) {
         tmpDir
       );
 
-      const actual = (runRes.stdout || '').trim();
+      const rawActual = (runRes.stdout || '').trim();
+      const actual = rawActual
+        ? sanitizeSandboxStderr(rawActual, {
+            tmpDir,
+            filePath: scriptPath,
+            replacement: '<solution.js>'
+          }).trim()
+        : '';
       let error = null;
       if (runRes.timedOut) {
         error = 'Quá thời gian thực thi (Time Limit Exceeded > 2s)';
@@ -385,7 +409,7 @@ async function runPythonTestCases(code, testCases) {
         '    _eg_nc = _eg_os.path.normcase',
         '    _eg_sep = _eg_os.sep',
         '    _eg_std = tuple(_eg_nc(_eg_abs(p)) + _eg_sep for p in {_eg_sys.prefix, _eg_sys.base_prefix, _eg_sys.exec_prefix, _eg_sys.base_exec_prefix} if p)',
-        '    for _m in ("winreg", "_winapi", "msvcrt", "_posixsubprocess", "subprocess", "socket", "_socket", "ssl", "_ssl", "ctypes", "_ctypes", "urllib", "http", "shutil", "webbrowser", "sqlite3", "_sqlite3", "mmap", "multiprocessing", "_multiprocessing", "_overlapped"):',
+        '    for _m in ("winreg", "_winapi", "msvcrt", "_posixsubprocess", "subprocess", "socket", "_socket", "ssl", "_ssl", "ctypes", "_ctypes", "urllib", "http", "shutil", "webbrowser", "sqlite3", "_sqlite3", "mmap", "multiprocessing", "_multiprocessing", "_overlapped", "_imp"):',
         '        _eg_sys.modules.pop(_m, None)',
         '    def _eg_in_std(p):',
         '        if not isinstance(p, str): return False',
@@ -396,7 +420,7 @@ async function runPythonTestCases(code, testCases) {
         '            return False',
         '        return True',
         '    _eg_blocked_mods = frozenset({',
-        '        "_winapi", "winreg", "msvcrt", "_posixsubprocess", "subprocess",',
+        '        "_winapi", "winreg", "msvcrt", "_posixsubprocess", "subprocess", "_imp",',
         '        "socket", "_socket", "ssl", "_ssl", "ctypes", "_ctypes",',
         '        "urllib", "http", "ftplib", "poplib", "imaplib", "smtplib",',
         '        "telnetlib", "xmlrpc", "webbrowser", "sqlite3", "_sqlite3",',
@@ -440,7 +464,14 @@ async function runPythonTestCases(code, testCases) {
       fs.writeFileSync(scriptPath, pySandboxBootstrap, 'utf-8');
       const runRes = await runProcessWithTimeout(pyCmd, ['-I', '-B', scriptPath], stdinToSend, EXECUTION_TIMEOUT_MS, tmpDir);
 
-      const actual = (runRes.stdout || '').trim();
+      const rawActual = (runRes.stdout || '').trim();
+      const actual = rawActual
+        ? sanitizeSandboxStderr(rawActual, {
+            tmpDir,
+            filePath: scriptPath,
+            replacement: '<solution.py>'
+          }).trim()
+        : '';
       let error = null;
       if (runRes.timedOut) {
         error = 'Quá thời gian thực thi (Time Limit Exceeded > 2s)';
@@ -477,23 +508,33 @@ const BLOCKED_CPP_INCLUDE_PREFIXES = new Set([
 ]);
 
 function validateSafeCppOrCSource(code = '') {
-  const src = String(code || '');
-  if (/^\s*#\s*embed\b/m.test(src)) {
+  // 1. Nối dòng backslash-newline, loại bỏ chú thích /* ... */ và // ... trước khi quét tiền xử lý
+  //    và chuẩn hóa digraph %: -> # (chống lách qua /*c*/ #include, #\\\ninclude, %:include)
+  const normalized = String(code || '')
+    .replace(/\\\r?\n/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/%:/g, '#');
+
+  if (/^\s*#\s*(?:embed|import|include_next)\b/m.test(normalized)) {
     return {
       safe: false,
-      reason: 'PermissionError: Chỉ thị #embed bị chặn trong môi trường Sandbox khảo thí!'
+      reason: 'PermissionError: Chỉ thị tiền xử lý #embed / #import / #include_next bị chặn trong môi trường Sandbox khảo thí!'
     };
   }
-  if (/^\s*#\s*include\s*"[^"]*"/m.test(src)) {
-    return {
-      safe: false,
-      reason: 'PermissionError: Chỉ thị #include "..." (tệp cục bộ) bị chặn trong môi trường Sandbox khảo thí!'
-    };
-  }
-  const angleIncludeRe = /^\s*#\s*include\s*<([^>]+)>/gm;
+
+  const includeLineRe = /^\s*#\s*include\b([^\n]*)/gm;
   let m;
-  while ((m = angleIncludeRe.exec(src)) !== null) {
-    const hdr = String(m[1] || '').trim();
+  while ((m = includeLineRe.exec(normalized)) !== null) {
+    const arg = String(m[1] || '').trim();
+    const angleMatch = arg.match(/^<([^>]+)>$/);
+    if (!angleMatch) {
+      return {
+        safe: false,
+        reason: `PermissionError: Chỉ thị #include "${arg}" (tệp cục bộ hoặc macro) bị chặn trong môi trường Sandbox khảo thí!`
+      };
+    }
+    const hdr = String(angleMatch[1] || '').trim();
     if (
       !hdr ||
       hdr.startsWith('/') ||
@@ -588,7 +629,14 @@ async function runCppOrCTestCases(code, lang, testCases) {
         : rawInput;
 
       const runRes = await runProcessWithTimeout(exePath, [], stdinVal, EXECUTION_TIMEOUT_MS, tmpDir);
-      const actual = (runRes.stdout || '').trim();
+      const rawActual = (runRes.stdout || '').trim();
+      const actual = rawActual
+        ? sanitizeSandboxStderr(rawActual, {
+            tmpDir,
+            filePath: exePath,
+            replacement
+          }).trim()
+        : '';
       let error = null;
       if (runRes.timedOut) {
         error = 'Quá thời gian thực thi (> 2s)';

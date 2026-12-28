@@ -248,6 +248,15 @@ function validateMagicBytes(ext, headBuf) {
     if (!isWebp) {
       return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .webp không đúng chữ ký hình ảnh WEBP!' };
     }
+  } else if (e === '.gif') {
+    const sig = headBuf.subarray(0, 6).toString('ascii');
+    if (sig !== 'GIF87a' && sig !== 'GIF89a') {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .gif không đúng chữ ký hình ảnh GIF!' };
+    }
+  } else if (e === '.bmp') {
+    if (headBuf.length < 2 || headBuf[0] !== 0x42 || headBuf[1] !== 0x4d) {
+      return { valid: false, code: 'INVALID_FILE_SIGNATURE', message: 'Tệp .bmp không đúng chữ ký hình ảnh BMP!' };
+    }
   } else if (e === '.rar') {
     const isRar = headBuf.length >= 6 && headBuf.subarray(0, 4).toString('ascii') === 'Rar!';
     if (!isRar) {
@@ -262,6 +271,40 @@ function validateMagicBytes(ext, headBuf) {
   }
 
   return { valid: true };
+}
+
+/**
+ * Kiểm tra đồng bộ chữ ký Magic Bytes cho các tệp tải lên của giảng viên / thông báo / đề thi / media.
+ * Chặn tuyệt đối PE/ELF giả mạo và kiểm định đúng chữ ký đầu tệp cho ảnh (.png/.jpg/.webp/.gif/.bmp), PDF, ZIP/OOXML.
+ */
+function validateUploadedFileMagicSync(filePath, originalName = '') {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { valid: true };
+  }
+  const ext = path.extname(String(originalName || filePath)).toLowerCase();
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const headBuf = Buffer.alloc(64);
+    const bytesRead = fs.readSync(fd, headBuf, 0, 64, 0);
+    const slice = headBuf.subarray(0, bytesRead);
+    const magicCheck = validateMagicBytes(ext, slice);
+    if (!magicCheck.valid) return magicCheck;
+
+    // Chặn nội dung HTML/SVG độc hại đội lốt tệp nhị phân/media (VD: .mp3/.wav/.doc)
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.mp3', '.wav', '.ogg', '.m4a', '.pdf', '.docx', '.xlsx', '.pptx', '.zip'].includes(ext)) {
+      const headText = slice.toString('utf8').trimStart().toLowerCase();
+      if (/^(?:<svg\b|<!doctype\s+html|<html\b|<script\b|<\?xml[\s\S]*<svg\b)/i.test(headText)) {
+        return {
+          valid: false,
+          code: 'INVALID_FILE_SIGNATURE',
+          message: `Phát hiện nội dung HTML/SVG giả mạo tệp ${ext} — hệ thống từ chối!`
+        };
+      }
+    }
+    return { valid: true };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
@@ -1046,6 +1089,7 @@ module.exports = {
   isAllowedExtension,
   computeFileSha256,
   validateMagicBytes,
+  validateUploadedFileMagicSync,
   inspectUploadedSubmissionFile,
   validateSafeCustomRegex,
   validateFilenameRule,

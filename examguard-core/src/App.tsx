@@ -118,10 +118,10 @@ export default function App() {
                   <Route path="/exam-result/:sessionStudentId" element={<ProtectedRoute><ExamResult /></ProtectedRoute>} />
                   <Route path="/exam-result" element={<ProtectedRoute><ExamResult /></ProtectedRoute>} />
 
-                  {/* Đấu trường Quiz Gamification — Host & Player */}
+                  {/* Đấu trường Quiz Gamification — Host & Player (hỗ trợ cả sinh viên đăng nhập & khách PIN) */}
                   <Route path="/quiz-arena/host/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><QuizArenaHost /></ProtectedRoute>} />
-                  <Route path="/quiz-arena/play/:sessionId" element={<ProtectedRoute><QuizArenaPlayer /></ProtectedRoute>} />
-                  <Route path="/quiz-arena/play" element={<ProtectedRoute><QuizArenaPlayer /></ProtectedRoute>} />
+                  <Route path="/quiz-arena/play/:sessionId" element={<QuizArenaPlayer />} />
+                  <Route path="/quiz-arena/play" element={<QuizArenaPlayer />} />
 
                   <Route
                     path="/*"
@@ -133,7 +133,7 @@ export default function App() {
 
                             {/* Khảo thí & Giám sát ExamGuard AI */}
                             <Route path="/exam-sessions" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><ExamSessions /></ProtectedRoute>} />
-                            <Route path="/exam-papers" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><ExamPapers /></ProtectedRoute>} />
+                            <Route path="/exam-papers" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']} requiredPermission={['papers.view', 'papers.manage']} matchMode="any"><ExamPapers /></ProtectedRoute>} />
                             <Route path="/live-proctor/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><LiveProctor /></ProtectedRoute>} />
                             <Route path="/live-proctor" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><LiveProctor /></ProtectedRoute>} />
                             <Route path="/grading-review/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><GradingReview /></ProtectedRoute>} />

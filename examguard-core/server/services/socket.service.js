@@ -173,7 +173,9 @@ function initSocket(server, corsOptions) {
 
       const userId = decoded?.id || decoded?.userId || decoded?._id;
       if (tokenUsed) {
-        const tokenIssuedAt = decoded?.iat ? new Date(decoded.iat * 1000) : new Date(0);
+        const tokenIssuedAt = decoded?.iatMs
+          ? new Date(decoded.iatMs)
+          : (decoded?.iat ? new Date(decoded.iat * 1000) : new Date(0));
         const orConds = [{ token: tokenUsed }];
         if (userId) {
           orConds.push({ userId, invalidatedBefore: { $gt: tokenIssuedAt } });
