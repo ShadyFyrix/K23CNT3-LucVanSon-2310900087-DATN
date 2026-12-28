@@ -252,7 +252,7 @@ export default function ExamTimelinePage() {
             {connected ? 'Realtime' : 'Đang kết nối lại...'}
           </span>
 
-          {!(hasRole('inspector') && !hasRole('admin') && !hasRole('superadmin') && !hasRole('academic') && !hasRole('teacher') && !hasRole('proctor')) && (
+          {!((hasRole('inspector') || hasRole('thanh_tra')) && !hasRole('admin') && !hasRole('superadmin') && !hasRole('academic') && !hasRole('teacher') && !hasRole('proctor')) && (
             <button
               onClick={() => navigate('/consolidated-reports')}
               className="px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-xs font-semibold flex items-center gap-1.5"
@@ -271,7 +271,7 @@ export default function ExamTimelinePage() {
             Xuất Excel xem trước
           </button>
 
-          {!(hasRole('inspector') && !hasRole('admin') && !hasRole('superadmin') && !hasRole('academic') && !hasRole('teacher') && !hasRole('proctor')) && (
+          {!((hasRole('inspector') || hasRole('thanh_tra')) && !hasRole('admin') && !hasRole('superadmin') && !hasRole('academic') && !hasRole('teacher') && !hasRole('proctor')) && (
             <button
               onClick={() => setSigningModalOpen(true)}
               disabled={!selectedSessionId || Boolean(timelineError)}
@@ -286,8 +286,8 @@ export default function ExamTimelinePage() {
 
       {/* Session selector & Proctor Readiness Banner */}
       <div className="p-3.5 rounded-xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="timeline-session-select" className="text-xs font-semibold text-[var(--color-muted)]">Chọn ca thi:</label>
+        <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
+          <label htmlFor="timeline-session-select" className="text-xs font-semibold text-[var(--color-muted)] shrink-0">Chọn ca thi:</label>
           <select
             id="timeline-session-select"
             value={sessionsList.some((s) => s._id === selectedSessionId) ? selectedSessionId : ''}
@@ -299,7 +299,7 @@ export default function ExamTimelinePage() {
                 navigate(`/exam-timeline/${nextId}`, { replace: true });
               }
             }}
-            className="px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-xs font-medium min-w-[260px]"
+            className="px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-xs font-medium w-full max-w-full min-w-0 sm:w-auto sm:min-w-[260px]"
           >
             {!sessionsList.some((s) => s._id === selectedSessionId) && (
               <option value="" disabled>
@@ -315,13 +315,15 @@ export default function ExamTimelinePage() {
 
           <button
             onClick={() => fetchCanonicalTimeline(selectedSessionId)}
-            className="p-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:bg-[var(--color-paper-2)]"
+            className="p-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:bg-[var(--color-paper-2)] shrink-0"
             title="Đồng bộ lại dữ liệu gốc"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
 
-          {currentSchedule && ['SCHEDULED', 'CHECKING_IN'].includes(currentSchedule.status) && (
+          {!((hasRole('inspector') || hasRole('thanh_tra')) && !hasRole('admin') && !hasRole('superadmin') && !hasRole('academic') && !hasRole('teacher') && !hasRole('proctor')) &&
+            currentSchedule &&
+            ['SCHEDULED', 'CHECKING_IN'].includes(currentSchedule.status) && (
             <button
               onClick={handleManualOpenSession}
               className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5"

@@ -508,13 +508,16 @@ const BLOCKED_CPP_INCLUDE_PREFIXES = new Set([
 ]);
 
 function validateSafeCppOrCSource(code = '') {
-  // 1. Nối dòng backslash-newline, loại bỏ chú thích /* ... */ và // ... trước khi quét tiền xử lý
-  //    và chuẩn hóa digraph %: & trigraph ??= -> # (chống lách qua /*c*/ #include, #\\\ninclude, %:include, ??=include)
+  // 1. Quy đổi trigraph (??= -> #, ??/ -> \, ...) TRƯỚC khi nối dòng backslash-newline,
+  //    sau đó loại bỏ chú thích /* ... */ và // ..., chuẩn hóa digraph %: -> #
+  //    (chống lách qua #??/\ninclude, ??=??/\ninclude, /*c*/ #include, %:include)
   const normalized = String(code || '')
+    .replace(/\?\?=/g, '#')
+    .replace(/\?\?\//g, '\\')
     .replace(/\\\r?\n/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .replace(/\/\/[^\n]*/g, '')
-    .replace(/(?:%:|\?\?=)/g, '#');
+    .replace(/%:/g, '#');
 
   if (/^\s*#\s*(?:embed|import|include_next)\b/m.test(normalized)) {
     return {

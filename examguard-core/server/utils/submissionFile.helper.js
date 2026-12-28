@@ -284,19 +284,55 @@ function validateUploadedFileMagicSync(filePath, originalName = '') {
   const ext = path.extname(String(originalName || filePath)).toLowerCase();
   const fd = fs.openSync(filePath, 'r');
   try {
-    // Đọc tối đa 4096 byte đầu để chống vượt rào bằng comment padding (VD: <?xml ...><!-- 80B --><svg>)
-    const headBuf = Buffer.alloc(4096);
-    const bytesRead = fs.readSync(fd, headBuf, 0, 4096, 0);
+    // Đọc tối đa 16KB đầu để chống vượt rào bằng comment padding >4KB (VD: <?xml ...><!-- 5KB --><svg>)
+    const headBuf = Buffer.alloc(16384);
+    const bytesRead = fs.readSync(fd, headBuf, 0, 16384, 0);
     const slice = headBuf.subarray(0, bytesRead);
     const magicCheck = validateMagicBytes(ext, slice);
     if (!magicCheck.valid) return magicCheck;
 
-    // Chặn nội dung HTML/SVG/XML độc hại đội lốt tệp nhị phân/media/tài liệu (gồm cả .doc, .xls, .ppt, .mp3...)
+    // Kiểm tra chữ ký nhị phân chuẩn cho các định dạng Office cổ điển (.doc/.xls/.ppt) & audio (.mp3/.wav)
+    if (['.doc', '.xls', '.ppt'].includes(ext)) {
+      const isOle2 = slice.length >= 8 &&
+        slice[0] === 0xd0 && slice[1] === 0xcf && slice[2] === 0x11 && slice[3] === 0xe0;
+      const isRtf = ext === '.doc' && slice.subarray(0, 5).toString('ascii') === '{\\rtf';
+      const isPkZip = slice.length >= 4 && slice[0] === 0x50 && slice[1] === 0x4b;
+      if (!isOle2 && !isRtf && !isPkZip) {
+        return {
+          valid: false,
+          code: 'INVALID_FILE_SIGNATURE',
+          message: `Tệp ${ext} không đúng chữ ký định dạng Microsoft Office hợp lệ!`
+        };
+      }
+    } else if (ext === '.mp3') {
+      const isId3 = slice.length >= 3 && slice.subarray(0, 3).toString('ascii') === 'ID3';
+      const isMpegFrame = slice.length >= 2 && slice[0] === 0xff && (slice[1] & 0xe0) === 0xe0;
+      if (!isId3 && !isMpegFrame) {
+        return {
+          valid: false,
+          code: 'INVALID_FILE_SIGNATURE',
+          message: 'Tệp .mp3 không đúng chữ ký âm thanh MP3 hợp lệ!'
+        };
+      }
+    } else if (ext === '.wav') {
+      const isWav = slice.length >= 12 &&
+        slice.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        slice.subarray(8, 12).toString('ascii') === 'WAVE';
+      if (!isWav) {
+        return {
+          valid: false,
+          code: 'INVALID_FILE_SIGNATURE',
+          message: 'Tệp .wav không đúng chữ ký âm thanh WAV hợp lệ!'
+        };
+      }
+    }
+
+    // Chặn nội dung HTML/SVG/XML độc hại đội lốt tệp nhị phân/media/tài liệu/văn bản
     if (
       [
         '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
         '.mp3', '.wav', '.ogg', '.m4a',
-        '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip'
+        '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip', '.txt'
       ].includes(ext)
     ) {
       const headText = slice.toString('utf8').replace(/^\uFEFF/, '').trimStart().toLowerCase();
@@ -306,20 +342,6 @@ function validateUploadedFileMagicSync(filePath, originalName = '') {
           code: 'INVALID_FILE_SIGNATURE',
           message: `Phát hiện nội dung HTML/SVG giả mạo tệp ${ext} — hệ thống từ chối!`
         };
-      }
-      // Với tệp .doc (OLE2 Compound Document) hoặc RTF: bắt buộc chữ ký nhị phân OLE2 hoặc {\rtf
-      if (ext === '.doc') {
-        const isOle2 = slice.length >= 8 &&
-          slice[0] === 0xd0 && slice[1] === 0xcf && slice[2] === 0x11 && slice[3] === 0xe0;
-        const isRtf = slice.subarray(0, 5).toString('ascii') === '{\\rtf';
-        const isPkZip = slice.length >= 4 && slice[0] === 0x50 && slice[1] === 0x4b;
-        if (!isOle2 && !isRtf && !isPkZip) {
-          return {
-            valid: false,
-            code: 'INVALID_FILE_SIGNATURE',
-            message: 'Tệp .doc không đúng chữ ký định dạng Microsoft Word hợp lệ!'
-          };
-        }
       }
     }
     return { valid: true };

@@ -57,10 +57,11 @@ exports.detectPose = async (req, res) => {
       imageBuffer = Buffer.from(b64, 'base64');
     }
 
-    if (!imageBuffer) {
+    if (!imageBuffer || imageBuffer.length === 0) {
       return res.status(400).json({
         face_detected: false,
-        message: 'Không tìm thấy dữ liệu ảnh frame.',
+        code: 'EMPTY_IMAGE',
+        message: 'Không tìm thấy dữ liệu ảnh frame hợp lệ (hoặc tệp 0 byte).',
       });
     }
 
@@ -71,7 +72,7 @@ exports.detectPose = async (req, res) => {
     const statusCode =
       upstreamStatus >= 400 && upstreamStatus < 500
         ? upstreamStatus
-        : (/invalid image|corrupt|decode|không thể đọc ảnh/i.test(String(err?.message || '')) ? 400 : 500);
+        : (/invalid image|corrupt|decode|không thể đọc.*ảnh|định dạng ảnh/i.test(String(err?.message || '')) ? 400 : 500);
     const detailMsg =
       err?.response?.data?.detail ||
       err?.response?.data?.message ||

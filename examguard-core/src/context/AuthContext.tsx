@@ -81,11 +81,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // ── Bootstrap: Khôi phục phiên làm việc khi app load ──
   const bootstrap = useCallback(async () => {
     const pathname = window.location.pathname;
-    const isPublicVerifyGuest =
-      pathname.startsWith('/verify-report') && !hasLocalSessionHint();
+    const isPublicGuestRoute =
+      (pathname.startsWith('/verify-report') || pathname.startsWith('/quiz-arena/play')) &&
+      !hasLocalSessionHint();
 
-    // Đang ở trang login hoặc trang công khai /verify-report ở chế độ Guest → không gọi /auth/refresh
-    if (pathname === '/login' || isPublicVerifyGuest) {
+    // Đang ở trang login hoặc trang công khai (/verify-report, /quiz-arena/play) ở chế độ Guest → không gọi /auth/refresh
+    if (pathname === '/login' || isPublicGuestRoute) {
       useAuthStore.setState({ loading: false, isInitialized: true });
       return;
     }

@@ -1933,9 +1933,10 @@ export default function ExamResult() {
                       q.correctAnswer !== '' &&
                       !Array.isArray(q.correctAnswer)
                     ) {
-                      officialDisplay = !Number.isNaN(Number(q.correctAnswer))
-                        ? String.fromCharCode(65 + Number(q.correctAnswer))
-                        : String(q.correctAnswer);
+                      officialDisplay =
+                        hasOptions && !Number.isNaN(Number(q.correctAnswer))
+                          ? String.fromCharCode(65 + Number(q.correctAnswer))
+                          : String(q.correctAnswer);
                     }
 
                     return (

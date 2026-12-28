@@ -138,8 +138,8 @@ export default function App() {
                             <Route path="/live-proctor" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer']}><LiveProctor /></ProtectedRoute>} />
                             <Route path="/grading-review/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><GradingReview /></ProtectedRoute>} />
                             <Route path="/grading-review" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'academic', 'lecturer']}><GradingReview /></ProtectedRoute>} />
-                            <Route path="/exam-timeline/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer', 'inspector']}><ExamTimelinePage /></ProtectedRoute>} />
-                            <Route path="/exam-timeline" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer', 'inspector']}><ExamTimelinePage /></ProtectedRoute>} />
+                            <Route path="/exam-timeline/:sessionId" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer', 'inspector', 'thanh_tra']}><ExamTimelinePage /></ProtectedRoute>} />
+                            <Route path="/exam-timeline" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'teacher', 'proctor', 'academic', 'lecturer', 'inspector', 'thanh_tra']}><ExamTimelinePage /></ProtectedRoute>} />
                             <Route path="/consolidated-reports" element={<ProtectedRoute allowedRoles={['admin', 'superadmin', 'academic', 'giao_vu', 'academic_staff']}><ConsolidatedReportsPage /></ProtectedRoute>} />
 
                             {/* Cổng Cá nhân Chuyên biệt Sinh viên & Giảng viên */}

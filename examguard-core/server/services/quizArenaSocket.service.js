@@ -489,22 +489,30 @@ function registerQuizArenaHandlers(io, socket) {
   socket.on('arena:use_powerup', ({ sessionId, powerUpType } = {}) => {
     if (!socket.arenaStudentId) return;
     const arena = activeArenas.get(socket.arenaSessionId || sessionId);
-    if (!arena || !arena.rules.enablePowerUps) return;
+    if (!arena || !arena.rules.enablePowerUps || arena.status !== 'QUESTION_ACTIVE') return;
 
     const p = arena.participants.get(socket.arenaStudentId);
     if (!p || p.usedPowerUps.includes(powerUpType)) return;
 
-    p.usedPowerUps.push(powerUpType);
+    const q = arena.questions[arena.currentQuestionIndex];
+    if (!q) return;
 
     if (powerUpType === '50_50') {
-      const q = arena.questions[arena.currentQuestionIndex];
-      const correctIdx = q.correctAnswer;
-      // Chọn 2 đáp án sai ngẫu nhiên để loại
-      const wrongOptions = [0, 1, 2, 3].filter(idx => idx !== correctIdx);
-      const eliminated = wrongOptions.sort(() => 0.5 - Math.random()).slice(0, 2);
-
+      if (q.type === 'FILL_IN_BLANK') return;
+      const optCount = Array.isArray(q.options) && q.options.length > 0 ? q.options.length : 4;
+      const correctSet = new Set(
+        arena.validOptions.length > 0
+          ? arena.validOptions.map(Number)
+          : (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+              ? q.correctAnswers.map(Number)
+              : [Number(q.correctAnswer)])
+      );
+      const wrongOptions = Array.from({ length: optCount }, (_, idx) => idx).filter((idx) => !correctSet.has(idx));
+      const eliminated = wrongOptions.sort(() => 0.5 - Math.random()).slice(0, Math.min(2, wrongOptions.length));
+      p.usedPowerUps.push(powerUpType);
       socket.emit('arena:powerup_50_50_result', { eliminated });
     } else if (powerUpType === 'TIME_FREEZE') {
+      p.usedPowerUps.push(powerUpType);
       socket.emit('arena:powerup_freeze_result', { extraSeconds: 10 });
     }
   });

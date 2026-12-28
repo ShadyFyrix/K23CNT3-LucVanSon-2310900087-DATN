@@ -463,16 +463,16 @@ class ExamService {
           : { ...submission.answers })
       : {};
 
-    let submittedAnswers = answers;
     const hasIncomingAnswers =
-      submittedAnswers &&
-      typeof submittedAnswers === 'object' &&
-      !Array.isArray(submittedAnswers) &&
-      Object.keys(submittedAnswers).length > 0;
-    if (!hasIncomingAnswers && Object.keys(existingServerAnswers).length > 0) {
-      submittedAnswers = { ...existingServerAnswers };
-    }
-    submittedAnswers = submittedAnswers && typeof submittedAnswers === 'object' ? { ...submittedAnswers } : {};
+      answers &&
+      typeof answers === 'object' &&
+      !Array.isArray(answers) &&
+      Object.keys(answers).length > 0;
+    // Hợp nhất đáp án đã lưu qua save-progress với đáp án gửi lên lúc nộp (tránh mất câu cũ khi client gửi cục bộ)
+    const submittedAnswers = {
+      ...existingServerAnswers,
+      ...(hasIncomingAnswers ? answers : {}),
+    };
 
     // Bảo toàn tuyệt đối metadata tệp đã niêm phong trên server (storageName, sha256, blindFileName, files[]...)
     // tránh việc client gửi lại answers lúc submit ghi đè mất storageName dẫn tới lỗi 404 khi tải tệp chấm bài!

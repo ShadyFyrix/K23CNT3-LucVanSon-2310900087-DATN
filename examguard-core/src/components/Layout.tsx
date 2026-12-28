@@ -137,6 +137,7 @@ const getRoleDisplayName = (user: any): string => {
       case 'giáo vụ':
         return 'Giáo vụ Đào tạo';
       case 'inspector':
+      case 'thanh_tra':
       case 'thanh tra':
         return 'Thanh tra Khảo thí';
       default:
@@ -222,7 +223,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
   // Xác định danh sách menu theo vai trò người dùng
   const isAdmin = hasRole('admin') || hasRole('superadmin');
-  const isInspector = hasRole('inspector') && !isAdmin && !hasRole('academic');
+  const isInspector = (hasRole('inspector') || hasRole('thanh_tra')) && !isAdmin && !hasRole('academic');
 
   const roleNavGroups = useMemo<NavGroup[]>(() => {
     if (loading || !user) return [];

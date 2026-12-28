@@ -302,6 +302,6 @@ test('UX-GAP-R15-01..03: Settings renders consecutiveEarphoneLimit input, Builde
   assert.match(builderSrc, /<option value="sql">SQL \(SQL Sandbox\)<\/option>/);
 
   const timelineSrc = fs.readFileSync(path.join(CORE_ROOT, 'src/pages/exam/ExamTimelinePage.tsx'), 'utf8');
-  const inspectorGuards = timelineSrc.match(/!\(hasRole\('inspector'\)/g) || [];
+  const inspectorGuards = timelineSrc.match(/!\(\(?hasRole\('inspector'\)/g) || [];
   assert.ok(inspectorGuards.length >= 2, 'ExamTimelinePage must hide both consolidated-reports and signing buttons for inspector');
 });

@@ -79,7 +79,9 @@ async function detectPose(imageBuffer, filename = 'frame.jpg') {
 
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`Face AI detect-pose failed: ${res.status} ${errText}`);
+    const err = new Error(`Face AI detect-pose failed: ${res.status} ${errText}`);
+    err.status = res.status;
+    throw err;
   }
 
   return await res.json();
