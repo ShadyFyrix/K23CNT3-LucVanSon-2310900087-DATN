@@ -138,6 +138,10 @@ class GradingService {
               ? null
               : q.type === 'FILL_IN_BLANK'
               ? q.blankAnswers
+              : q.type === 'GEOMETRY_CANVAS' && (!Array.isArray(q.options) || q.options.length === 0)
+              ? (q.geometryData?.expectedAnswer ?? null)
+              : q.type === 'CODE_DEBUG' && (!Array.isArray(q.options) || q.options.length === 0)
+              ? (q.fixedCode || null)
               : Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
               ? q.correctAnswers
               : q.correctAnswer,

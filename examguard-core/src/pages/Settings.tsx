@@ -1934,6 +1934,21 @@ export default function Settings() {
                           />
                         </div>
                         <div className="space-y-1">
+                          <label htmlFor="ai-earphone-limit" className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                            Ngưỡng liên tiếp tai nghe (lần)
+                          </label>
+                          <input
+                            id="ai-earphone-limit"
+                            type="number"
+                            min={1}
+                            max={10}
+                            disabled={!isAdmin}
+                            value={aiConfig.consecutiveEarphoneLimit}
+                            onChange={(e) => setAiConfig((p) => ({ ...p, consecutiveEarphoneLimit: Math.max(1, Math.min(10, Number(e.target.value) || 1)) }))}
+                            className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded-xl text-xs font-mono font-bold text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <div className="space-y-1">
                           <label htmlFor="ai-blur-grace" className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
                             Độ trễ mất tiêu điểm (giây)
                           </label>

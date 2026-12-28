@@ -7,6 +7,7 @@ const ExamStudent = require('../models/examStudent.model');
 const TokenBlacklist = require('../models/tokenBlacklist.model');
 const {
   isStaffOrAdminUser,
+  isWritableStaffOrAdminUser,
   isExamOfficeUser,
   isUserAssignedToSession,
   verifyCandidateOwnership,
@@ -34,6 +35,7 @@ const activeSeatWatchers = new Map();
 function revokeProctorPrivilegesFromSocket(socket, reason = 'ROLE_DOWNGRADED') {
   if (!socket) return;
   socket.isStaff = false;
+  socket.isWritableStaff = false;
   if (socket.userRole && socket.userRole !== 'student') {
     socket.userRole = 'student';
   }
@@ -75,8 +77,10 @@ async function refreshSocketAuthState(socket) {
       (mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById);
     if (!canQueryUser) {
       const currentIsStaff = isStaffOrAdminUser(socket.user);
+      const currentIsWritable = isWritableStaffOrAdminUser(socket.user);
       socket.isStaff = currentIsStaff;
-      return { ok: Boolean(socket.user), isStaff: currentIsStaff, user: socket.user };
+      socket.isWritableStaff = currentIsWritable;
+      return { ok: Boolean(socket.user), isStaff: currentIsStaff, isWritableStaff: currentIsWritable, user: socket.user };
     }
 
     let query = User.findById(socket.userId);
@@ -95,18 +99,20 @@ async function refreshSocketAuthState(socket) {
       if (typeof socket.disconnect === 'function') {
         socket.disconnect(true);
       }
-      return { ok: false, isStaff: false, user: null };
+      return { ok: false, isStaff: false, isWritableStaff: false, user: null };
     }
 
     const freshIsStaff = isStaffOrAdminUser(freshUser);
+    const freshIsWritable = isWritableStaffOrAdminUser(freshUser);
     socket.user = freshUser;
     if (!freshIsStaff && socket.isStaff) {
       revokeProctorPrivilegesFromSocket(socket, 'ROLE_DOWNGRADED');
     }
     socket.isStaff = freshIsStaff;
-    return { ok: true, isStaff: freshIsStaff, user: freshUser };
+    socket.isWritableStaff = freshIsWritable;
+    return { ok: true, isStaff: freshIsStaff, isWritableStaff: freshIsWritable, user: freshUser };
   } catch (_) {
-    return { ok: false, isStaff: false, user: null };
+    return { ok: false, isStaff: false, isWritableStaff: false, user: null };
   }
 }
 
@@ -198,6 +204,7 @@ function initSocket(server, corsOptions) {
       socket.user = user;
       socket.userId = String(user._id);
       socket.isStaff = isStaffOrAdminUser(user);
+      socket.isWritableStaff = isWritableStaffOrAdminUser(user);
       return next();
     } catch (err) {
       return next(new Error('Unauthorized: Invalid socket token'));
@@ -344,14 +351,16 @@ function initSocket(server, corsOptions) {
       });
     });
 
-    // 3. Giám thị gửi cảnh báo trực tiếp đến thí sinh (Chỉ Staff/Admin được phân công, gửi đích danh room thí sinh)
+    // 3. Giám thị gửi cảnh báo trực tiếp đến thí sinh (Chỉ Staff/Admin có quyền ghi, chặn Thanh tra chỉ-đọc)
     socket.on('proctor:send_warning', async ({ sessionId, studentId, examStudentId, message, penalty } = {}) => {
       if (!sessionId || !socket.isAuthenticated) return;
       const auth = await refreshSocketAuthState(socket);
-      if (!auth.ok || !auth.isStaff) {
+      if (!auth.ok || !auth.isWritableStaff) {
         socket.emit('proctor:error', {
-          code: 'FORBIDDEN_ROLE',
-          message: 'Truy cập bị từ chối: Quyền giám thị của bạn đã thay đổi hoặc không hợp lệ!',
+          code: auth.isStaff ? 'INSPECTOR_READ_ONLY' : 'FORBIDDEN_ROLE',
+          message: auth.isStaff
+            ? 'Vai trò Thanh tra Khảo thí chỉ có quyền giám sát đọc, không được phép gửi cảnh báo!'
+            : 'Truy cập bị từ chối: Quyền giám thị của bạn đã thay đổi hoặc không hợp lệ!',
         });
         return;
       }
@@ -373,14 +382,16 @@ function initSocket(server, corsOptions) {
       });
     });
 
-    // 3b. Giám thị bật/tắt luồng webcam trực tiếp theo yêu cầu (Chỉ Staff/Admin được phân công, gửi riêng room thí sinh)
+    // 3b. Giám thị bật/tắt luồng webcam trực tiếp theo yêu cầu (Chỉ Staff/Admin có quyền ghi, chặn Thanh tra chỉ-đọc)
     socket.on('proctor:watch_student', async ({ sessionId, studentId, examStudentId } = {}) => {
       if (!sessionId || !socket.isAuthenticated) return;
       const auth = await refreshSocketAuthState(socket);
-      if (!auth.ok || !auth.isStaff) {
+      if (!auth.ok || !auth.isWritableStaff) {
         socket.emit('proctor:error', {
-          code: 'FORBIDDEN_ROLE',
-          message: 'Truy cập bị từ chối: Quyền giám thị của bạn đã thay đổi hoặc không hợp lệ!',
+          code: auth.isStaff ? 'INSPECTOR_READ_ONLY' : 'FORBIDDEN_ROLE',
+          message: auth.isStaff
+            ? 'Vai trò Thanh tra Khảo thí chỉ có quyền giám sát đọc, không được phép kích hoạt luồng soi trực tiếp!'
+            : 'Truy cập bị từ chối: Quyền giám thị của bạn đã thay đổi hoặc không hợp lệ!',
         });
         return;
       }

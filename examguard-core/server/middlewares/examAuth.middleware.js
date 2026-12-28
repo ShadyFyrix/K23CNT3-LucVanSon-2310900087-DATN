@@ -4,7 +4,8 @@ const ExamStudent = require('../models/examStudent.model');
 const ExamViolation = require('../models/examViolation.model');
 
 const ADMIN_ROLES = new Set(['admin', 'superadmin', 'system_admin', 'administrator']);
-const STAFF_OR_ADMIN_ROLES = new Set([
+const INSPECTOR_ROLES = new Set(['inspector', 'thanh_tra']);
+const WRITABLE_STAFF_OR_ADMIN_ROLES = new Set([
   'admin',
   'superadmin',
   'system_admin',
@@ -18,11 +19,13 @@ const STAFF_OR_ADMIN_ROLES = new Set([
   'academic',
   'giao_vu',
   'academic_staff',
-  'inspector',
-  'thanh_tra',
   'dean',
   'department_head',
   'truong_khoa',
+]);
+const STAFF_OR_ADMIN_ROLES = new Set([
+  ...WRITABLE_STAFF_OR_ADMIN_ROLES,
+  ...INSPECTOR_ROLES,
 ]);
 
 function extractUserRoles(user) {
@@ -50,8 +53,23 @@ function isStaffOrAdminUser(user) {
   return roles.some((r) => STAFF_OR_ADMIN_ROLES.has(r));
 }
 
+function isWritableStaffOrAdminUser(user) {
+  const roles = extractUserRoles(user);
+  return roles.some((r) => WRITABLE_STAFF_OR_ADMIN_ROLES.has(r));
+}
+
+function isInspectorOnlyUser(user) {
+  const roles = extractUserRoles(user);
+  return roles.some((r) => INSPECTOR_ROLES.has(r)) && !roles.some((r) => WRITABLE_STAFF_OR_ADMIN_ROLES.has(r));
+}
+
+function isReadOnlyHttpMethod(method) {
+  return ['GET', 'HEAD', 'OPTIONS'].includes(String(method || 'GET').toUpperCase());
+}
+
 /**
  * RBAC Guard: Chặn thí sinh / người dùng không phải Cán bộ, Giảng viên hoặc Admin.
+ * Riêng vai trò Thanh tra (inspector) chỉ được phép đọc (GET/HEAD/OPTIONS), bị chặn 403 trên mọi endpoint ghi.
  */
 function requireStaffOrAdmin(req, res, next) {
   if (!req.user) {
@@ -67,6 +85,13 @@ function requireStaffOrAdmin(req, res, next) {
       message: 'Truy cập bị từ chối: Chỉ Giảng viên, Giám thị hoặc Quản trị viên mới có quyền thực hiện.'
     });
   }
+  if (!isReadOnlyHttpMethod(req.method) && isInspectorOnlyUser(req.user)) {
+    return res.status(403).json({
+      success: false,
+      code: 'INSPECTOR_READ_ONLY',
+      message: 'Vai trò Thanh tra Khảo thí chỉ có quyền giám sát đọc, không được phép thực hiện thao tác ghi hoặc can thiệp!'
+    });
+  }
   return next();
 }
 
@@ -78,6 +103,13 @@ async function enforceProctorTimeWindow(req, res, next) {
   try {
     if (!req.user) {
       return res.status(401).json({ success: false, message: 'Chưa xác thực tài khoản.' });
+    }
+    if (isInspectorOnlyUser(req.user)) {
+      return res.status(403).json({
+        success: false,
+        code: 'INSPECTOR_READ_ONLY',
+        message: 'Vai trò Thanh tra Khảo thí chỉ có quyền giám sát đọc, không được phép can thiệp phòng thi!'
+      });
     }
     if (isAdminUser(req.user)) {
       return next();
@@ -355,6 +387,13 @@ async function requireAssignedOrExamOffice(req, res, next) {
         message: 'Truy cập bị từ chối: Chỉ Cán bộ coi thi được phân công hoặc Phòng khảo thí mới có quyền truy cập.',
       });
     }
+    if (!isReadOnlyHttpMethod(req.method) && isInspectorOnlyUser(req.user)) {
+      return res.status(403).json({
+        success: false,
+        code: 'INSPECTOR_READ_ONLY',
+        message: 'Vai trò Thanh tra Khảo thí chỉ có quyền xem dữ liệu, không được phép mở ca thi hoặc tạo biên bản.',
+      });
+    }
     const sessionId = req.params?.sessionId || req.params?.id || req.query?.sessionId || req.body?.sessionId;
     if (sessionId !== undefined && sessionId !== null && String(sessionId).trim() !== '' && !mongoose.Types.ObjectId.isValid(String(sessionId))) {
       return res.status(400).json({
@@ -404,6 +443,8 @@ async function requireAssignedOrExamOffice(req, res, next) {
 module.exports = {
   isAdminUser,
   isStaffOrAdminUser,
+  isWritableStaffOrAdminUser,
+  isInspectorOnlyUser,
   isExamOfficeUser,
   isUserAssignedToSession,
   requireStaffOrAdmin,

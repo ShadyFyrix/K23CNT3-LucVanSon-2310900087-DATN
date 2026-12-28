@@ -132,18 +132,41 @@ class ExamService {
 
     if (Array.isArray(questions) && questions.length > 0) {
       finalQuestions = questions.map((q, idx) => {
-        const isEssay = q.type === 'ESSAY' || q.type === 'CODING_PROBLEM';
-        const corrAns = isEssay ? null : (q.correctAnswer !== undefined ? q.correctAnswer : 0);
-        const corrList = Array.isArray(corrAns)
-          ? corrAns.map(Number)
-          : (corrAns !== null && corrAns !== undefined ? [Number(corrAns)] : []);
+        const qType = q.type || 'MULTIPLE_CHOICE';
+        const isNoOption = ['ESSAY', 'CODING_PROBLEM', 'FILL_IN_BLANK'].includes(qType);
+        const rawOpts = Array.isArray(q.options) ? q.options : [];
+        const hasOpts = rawOpts.some((o) => String(o || '').trim() !== '');
+        const isOptionlessSpecialized =
+          (qType === 'GEOMETRY_CANVAS' || qType === 'CODE_DEBUG') && !hasOpts;
+        const options = isNoOption
+          ? []
+          : (qType === 'GEOMETRY_CANVAS' || qType === 'CODE_DEBUG')
+          ? (hasOpts ? rawOpts : [])
+          : (rawOpts.length >= 2 ? rawOpts : ['A', 'B', 'C', 'D']);
+
+        const rawCorr = Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+          ? q.correctAnswers
+          : q.correctAnswer;
+        const corrList = (isNoOption || isOptionlessSpecialized)
+          ? []
+          : Array.isArray(rawCorr)
+          ? rawCorr.map(Number).filter((n) => Number.isInteger(n) && n >= 0)
+          : (rawCorr !== null && rawCorr !== undefined && rawCorr !== '' && !Number.isNaN(Number(rawCorr))
+              ? [Number(rawCorr)]
+              : []);
+        const corrAns = (isNoOption || isOptionlessSpecialized)
+          ? null
+          : corrList.length > 1
+          ? corrList
+          : (corrList.length === 1 ? corrList[0] : 0);
 
         return {
           stt: q.stt || (idx + 1),
-          type: q.type || 'MULTIPLE_CHOICE',
-          content: q.content || `Câu ${idx + 1}`,
-          image: q.image || null,
-          options: isEssay ? [] : (q.options || ['A', 'B', 'C', 'D']),
+          type: qType,
+          content: q.content || q.prompt || `Câu ${idx + 1}`,
+          image: q.image || q.imageUrl || null,
+          imageCaption: q.imageCaption || '',
+          options,
           correctAnswer: corrAns,
           correctAnswers: corrList,
           selectionMode: q.selectionMode || (corrList.length > 1 ? 'MULTIPLE' : 'SINGLE'),
@@ -151,9 +174,9 @@ class ExamService {
             ? q.scoringMode
             : 'ALL_OR_NOTHING',
           score: Number(q.score) > 0 ? Number(q.score) : 0.5,
-          minWords: q.minWords || 0,
-          submissionMethod: q.submissionMethod || 'TEXT_EDITOR',
-          allowAttachment: Boolean(q.allowAttachment),
+          minWords: Number(q.minWords) || 0,
+          submissionMethod: q.submissionMethod || (qType === 'ESSAY' ? 'TEXT_EDITOR' : 'AUTO'),
+          allowAttachment: q.allowAttachment !== undefined ? Boolean(q.allowAttachment) : true,
           attachments: Array.isArray(q.attachments)
             ? q.attachments
                 .filter((att) => att && att.fileUrl && att.fileName)
@@ -165,8 +188,27 @@ class ExamService {
                   mimeType: String(att.mimeType || '').trim()
                 }))
             : [],
+          difficulty: ['EASY', 'MEDIUM', 'HARD'].includes(String(q.difficulty || '').trim().toUpperCase())
+            ? String(q.difficulty).trim().toUpperCase()
+            : 'MEDIUM',
+          chapter: typeof q.chapter === 'string' ? q.chapter.trim().slice(0, 160) : '',
+          tags: Array.isArray(q.tags)
+            ? [...new Set(q.tags.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 15)
+            : [],
+          gradingGuide: q.gradingGuide || '',
           timeLimitSeconds: q.timeLimitSeconds ? Number(q.timeLimitSeconds) : 20,
-          explanation: q.explanation || (isEssay ? 'Câu hỏi tự luận' : `Đáp án câu số ${idx + 1}`)
+          blankTemplate: q.blankTemplate || '',
+          blankAnswers: Array.isArray(q.blankAnswers) ? q.blankAnswers : [],
+          audioUrl: q.audioUrl || null,
+          audioName: q.audioName || null,
+          playLimit: Number(q.playLimit) > 0 ? Number(q.playLimit) : 2,
+          geometryData: q.geometryData || null,
+          buggyCode: q.buggyCode || '',
+          fixedCode: q.fixedCode || '',
+          codeLanguage: q.codeLanguage || 'cpp',
+          starterCode: q.starterCode || '',
+          testCases: Array.isArray(q.testCases) ? q.testCases : [],
+          explanation: q.explanation || (isNoOption ? '' : `Đáp án câu số ${idx + 1}`)
         };
       });
     } else if (paperType === 'FILE_ATTACHED' && Number(totalQuestions) > 0) {
@@ -422,7 +464,12 @@ class ExamService {
       : {};
 
     let submittedAnswers = answers;
-    if ((!submittedAnswers || Object.keys(submittedAnswers).length === 0) && bypassWindow && submission?.answers) {
+    const hasIncomingAnswers =
+      submittedAnswers &&
+      typeof submittedAnswers === 'object' &&
+      !Array.isArray(submittedAnswers) &&
+      Object.keys(submittedAnswers).length > 0;
+    if (!hasIncomingAnswers && Object.keys(existingServerAnswers).length > 0) {
       submittedAnswers = { ...existingServerAnswers };
     }
     submittedAnswers = submittedAnswers && typeof submittedAnswers === 'object' ? { ...submittedAnswers } : {};
@@ -515,6 +562,12 @@ class ExamService {
             ? null
             : q.type === 'FILL_IN_BLANK'
             ? q.blankAnswers
+            : q.type === 'GEOMETRY_CANVAS' && (!Array.isArray(q.options) || q.options.length === 0)
+            ? (q.geometryData?.expectedAnswer ?? null)
+            : q.type === 'CODE_DEBUG' && (!Array.isArray(q.options) || q.options.length === 0)
+            ? (q.fixedCode || null)
+            : Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+            ? q.correctAnswers
             : q.correctAnswer,
         isCorrect: evalResult.isCorrect,
         scoreEarned: evalResult.scoreEarned,

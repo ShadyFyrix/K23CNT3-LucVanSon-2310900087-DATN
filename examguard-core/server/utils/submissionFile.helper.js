@@ -284,21 +284,42 @@ function validateUploadedFileMagicSync(filePath, originalName = '') {
   const ext = path.extname(String(originalName || filePath)).toLowerCase();
   const fd = fs.openSync(filePath, 'r');
   try {
-    const headBuf = Buffer.alloc(64);
-    const bytesRead = fs.readSync(fd, headBuf, 0, 64, 0);
+    // Đọc tối đa 4096 byte đầu để chống vượt rào bằng comment padding (VD: <?xml ...><!-- 80B --><svg>)
+    const headBuf = Buffer.alloc(4096);
+    const bytesRead = fs.readSync(fd, headBuf, 0, 4096, 0);
     const slice = headBuf.subarray(0, bytesRead);
     const magicCheck = validateMagicBytes(ext, slice);
     if (!magicCheck.valid) return magicCheck;
 
-    // Chặn nội dung HTML/SVG độc hại đội lốt tệp nhị phân/media (VD: .mp3/.wav/.doc)
-    if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.mp3', '.wav', '.ogg', '.m4a', '.pdf', '.docx', '.xlsx', '.pptx', '.zip'].includes(ext)) {
-      const headText = slice.toString('utf8').trimStart().toLowerCase();
-      if (/^(?:<svg\b|<!doctype\s+html|<html\b|<script\b|<\?xml[\s\S]*<svg\b)/i.test(headText)) {
+    // Chặn nội dung HTML/SVG/XML độc hại đội lốt tệp nhị phân/media/tài liệu (gồm cả .doc, .xls, .ppt, .mp3...)
+    if (
+      [
+        '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
+        '.mp3', '.wav', '.ogg', '.m4a',
+        '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip'
+      ].includes(ext)
+    ) {
+      const headText = slice.toString('utf8').replace(/^\uFEFF/, '').trimStart().toLowerCase();
+      if (/(?:<svg\b|<!doctype\s+html|<html\b|<script\b|on(?:load|error|click)\s*=)/i.test(headText)) {
         return {
           valid: false,
           code: 'INVALID_FILE_SIGNATURE',
           message: `Phát hiện nội dung HTML/SVG giả mạo tệp ${ext} — hệ thống từ chối!`
         };
+      }
+      // Với tệp .doc (OLE2 Compound Document) hoặc RTF: bắt buộc chữ ký nhị phân OLE2 hoặc {\rtf
+      if (ext === '.doc') {
+        const isOle2 = slice.length >= 8 &&
+          slice[0] === 0xd0 && slice[1] === 0xcf && slice[2] === 0x11 && slice[3] === 0xe0;
+        const isRtf = slice.subarray(0, 5).toString('ascii') === '{\\rtf';
+        const isPkZip = slice.length >= 4 && slice[0] === 0x50 && slice[1] === 0x4b;
+        if (!isOle2 && !isRtf && !isPkZip) {
+          return {
+            valid: false,
+            code: 'INVALID_FILE_SIGNATURE',
+            message: 'Tệp .doc không đúng chữ ký định dạng Microsoft Word hợp lệ!'
+          };
+        }
       }
     }
     return { valid: true };

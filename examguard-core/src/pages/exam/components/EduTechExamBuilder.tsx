@@ -3713,6 +3713,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                             <option value="javascript">JavaScript (Chấm trực tiếp)</option>
                             <option value="cpp">C++ 17</option>
                             <option value="c">C</option>
+                            <option value="sql">SQL (SQL Sandbox)</option>
                           </select>
                           <button
                             type="button"

@@ -14,6 +14,26 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024 }, // 5MB per image
 });
 
+const wrapFaceUploadSingle = (fieldName) => (req, res, next) => {
+  upload.single(fieldName)(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({
+        success: false,
+        face_detected: false,
+        code: 'LIMIT_FILE_SIZE',
+        message: 'Dung lượng ảnh vượt quá giới hạn tối đa 5MB!'
+      });
+    }
+    return res.status(400).json({
+      success: false,
+      face_detected: false,
+      code: err.code || 'UPLOAD_ERROR',
+      message: err.message || 'Tệp ảnh không hợp lệ!'
+    });
+  });
+};
+
 // Endpoint kiểm tra sức khoẻ dịch vụ Face AI
 router.get('/health', faceController.getHealth);
 
@@ -22,7 +42,7 @@ router.get('/registration-status', faceController.getRegistrationStatus);
 router.get('/registration-status/:employeeId', faceController.getRegistrationStatus);
 
 // Endpoint nhận diện tư thế đầu 3D & toạ độ khuôn mặt realtime
-router.post('/detect-pose', upload.single('image'), faceController.detectPose);
+router.post('/detect-pose', wrapFaceUploadSingle('image'), faceController.detectPose);
 
 // Endpoint đăng ký 5 góc khuôn mặt
 router.post(

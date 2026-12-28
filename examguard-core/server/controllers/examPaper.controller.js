@@ -64,7 +64,10 @@ function normalizeIncomingQuestion(q, idx) {
     }
   }
 
-  const corrValue = isNoOptionType
+  const isOptionlessSpecialized =
+    (qType === 'GEOMETRY_CANVAS' || qType === 'CODE_DEBUG') && !hasOptions;
+
+  const corrValue = isNoOptionType || isOptionlessSpecialized
     ? null
     : corrList.length > 1
     ? corrList

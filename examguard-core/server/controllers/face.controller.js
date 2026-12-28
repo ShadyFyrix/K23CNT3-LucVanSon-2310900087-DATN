@@ -67,10 +67,19 @@ exports.detectPose = async (req, res) => {
     const result = await faceAiService.detectPose(imageBuffer, 'frame.jpg');
     return res.json(result);
   } catch (err) {
-    console.error('detectPose error:', err.message);
-    return res.status(500).json({
+    const upstreamStatus = Number(err?.response?.status || err?.status || 0);
+    const statusCode =
+      upstreamStatus >= 400 && upstreamStatus < 500
+        ? upstreamStatus
+        : (/invalid image|corrupt|decode|không thể đọc ảnh/i.test(String(err?.message || '')) ? 400 : 500);
+    const detailMsg =
+      err?.response?.data?.detail ||
+      err?.response?.data?.message ||
+      err.message;
+    console.error('detectPose error:', detailMsg);
+    return res.status(statusCode).json({
       face_detected: false,
-      error: err.message,
+      error: detailMsg,
     });
   }
 };

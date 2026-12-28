@@ -252,13 +252,15 @@ export default function ExamTimelinePage() {
             {connected ? 'Realtime' : 'Đang kết nối lại...'}
           </span>
 
-          <button
-            onClick={() => navigate('/consolidated-reports')}
-            className="px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-xs font-semibold flex items-center gap-1.5"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Báo cáo tổng hợp nhiều ca
-          </button>
+          {!(hasRole('inspector') && !hasRole('admin') && !hasRole('superadmin') && !hasRole('academic') && !hasRole('teacher') && !hasRole('proctor')) && (
+            <button
+              onClick={() => navigate('/consolidated-reports')}
+              className="px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Báo cáo tổng hợp nhiều ca
+            </button>
+          )}
 
           <button
             onClick={handleDownloadPreview}
@@ -269,14 +271,16 @@ export default function ExamTimelinePage() {
             Xuất Excel xem trước
           </button>
 
-          <button
-            onClick={() => setSigningModalOpen(true)}
-            disabled={!selectedSessionId || Boolean(timelineError)}
-            className="px-3.5 py-1.5 rounded-lg bg-[var(--color-accent)] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Biên bản & Ký số 3 cấp
-          </button>
+          {!(hasRole('inspector') && !hasRole('admin') && !hasRole('superadmin') && !hasRole('academic') && !hasRole('teacher') && !hasRole('proctor')) && (
+            <button
+              onClick={() => setSigningModalOpen(true)}
+              disabled={!selectedSessionId || Boolean(timelineError)}
+              className="px-3.5 py-1.5 rounded-lg bg-[var(--color-accent)] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Biên bản & Ký số 3 cấp
+            </button>
+          )}
         </div>
       </div>
 
