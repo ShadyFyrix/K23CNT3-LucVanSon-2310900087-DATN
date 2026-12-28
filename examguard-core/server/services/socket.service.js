@@ -2,11 +2,113 @@ const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
 const User = require('../models/user.model');
+const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
 const TokenBlacklist = require('../models/tokenBlacklist.model');
-const { isStaffOrAdminUser, verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
+const {
+  isStaffOrAdminUser,
+  isExamOfficeUser,
+  isUserAssignedToSession,
+  verifyCandidateOwnership,
+} = require('../middlewares/examAuth.middleware');
+
+async function canStaffAccessSession(user, sessionId) {
+  if (!user || !isStaffOrAdminUser(user)) return false;
+  if (isExamOfficeUser(user)) return true;
+  if (!sessionId || !mongoose.Types.ObjectId.isValid(String(sessionId))) return false;
+  try {
+    const sess = await ExamSession.findById(sessionId)
+      .select('proctor1 proctor2 inspector')
+      .lean();
+    if (!sess) return false;
+    return await isUserAssignedToSession(user, sess);
+  } catch (_) {
+    return false;
+  }
+}
 
 let io = null;
+// Theo dõi các bàn thi đang được Giám thị mở soi camera trực tiếp: key = `${sessionId}:${examStudentId}`
+const activeSeatWatchers = new Map();
+
+function revokeProctorPrivilegesFromSocket(socket, reason = 'ROLE_DOWNGRADED') {
+  if (!socket) return;
+  socket.isStaff = false;
+  if (socket.userRole && socket.userRole !== 'student') {
+    socket.userRole = 'student';
+  }
+  if (socket.rooms && typeof socket.leave === 'function') {
+    for (const room of Array.from(socket.rooms)) {
+      if (String(room).startsWith('proctors_')) {
+        socket.leave(room);
+      }
+    }
+  }
+  for (const [key, watchers] of activeSeatWatchers.entries()) {
+    if (watchers.delete(socket.id) && watchers.size === 0) {
+      activeSeatWatchers.delete(key);
+      const [sId, exId] = key.split(':');
+      if (io && sId && exId) {
+        io.to(`student_${exId}`).emit('student:live_feed_request', {
+          enabled: false,
+          examStudentId: exId,
+        });
+      }
+    }
+  }
+  if (typeof socket.emit === 'function') {
+    socket.emit('auth:role_changed', {
+      reason,
+      isStaff: false,
+      timestamp: new Date(),
+    });
+  }
+}
+
+async function refreshSocketAuthState(socket) {
+  if (!socket || !socket.isAuthenticated || !socket.userId) {
+    return { ok: false, isStaff: false, user: null };
+  }
+  try {
+    const canQueryUser =
+      typeof User.findById === 'function' &&
+      (mongoose.connection.readyState === 1 || User.findById !== mongoose.Model.findById);
+    if (!canQueryUser) {
+      const currentIsStaff = isStaffOrAdminUser(socket.user);
+      socket.isStaff = currentIsStaff;
+      return { ok: Boolean(socket.user), isStaff: currentIsStaff, user: socket.user };
+    }
+
+    let query = User.findById(socket.userId);
+    if (query && typeof query.populate === 'function') {
+      query = query.populate('role');
+      if (query && typeof query.populate === 'function') {
+        query = query.populate('roles');
+      }
+    }
+    const freshUser = await query;
+    if (!freshUser || freshUser.status !== 'active') {
+      revokeProctorPrivilegesFromSocket(socket, 'ACCOUNT_INACTIVE');
+      if (typeof socket.emit === 'function') {
+        socket.emit('auth:force_logout', { reason: 'ACCOUNT_INACTIVE' });
+      }
+      if (typeof socket.disconnect === 'function') {
+        socket.disconnect(true);
+      }
+      return { ok: false, isStaff: false, user: null };
+    }
+
+    const freshIsStaff = isStaffOrAdminUser(freshUser);
+    socket.user = freshUser;
+    if (!freshIsStaff && socket.isStaff) {
+      revokeProctorPrivilegesFromSocket(socket, 'ROLE_DOWNGRADED');
+    }
+    socket.isStaff = freshIsStaff;
+    return { ok: true, isStaff: freshIsStaff, user: freshUser };
+  } catch (_) {
+    return { ok: false, isStaff: false, user: null };
+  }
+}
 
 function parseSocketCookie(cookieHeader = '', name = 'accessToken') {
   const parts = String(cookieHeader || '').split(';');
@@ -101,8 +203,6 @@ function initSocket(server, corsOptions) {
   });
 
   const { registerQuizArenaHandlers } = require('./quizArenaSocket.service');
-  // Theo dõi các bàn thi đang được Giám thị mở soi camera trực tiếp: key = `${sessionId}:${examStudentId}`
-  const activeSeatWatchers = new Map();
   // Theo dõi thí sinh đang trực tuyến theo ca thi: sessionId -> Map<examStudentId, Set<socketId>>
   const onlineStudentsBySession = new Map();
 
@@ -139,7 +239,9 @@ function initSocket(server, corsOptions) {
     // 1. Thí sinh hoặc Giám thị tham gia vào phòng thi (phân tách room Giám thị & phòng chung)
     socket.on('join_session', async ({ sessionId, role, studentId, examStudentId, candidateCode } = {}) => {
       if (!sessionId || !socket.isAuthenticated) return;
-      const effectiveRole = socket.isStaff && role !== 'student' ? (role || 'proctor') : 'student';
+      const auth = await refreshSocketAuthState(socket);
+      if (!auth.ok) return;
+      const effectiveRole = auth.isStaff && role !== 'student' ? (role || 'proctor') : 'student';
 
       let verifiedExamStudentId = null;
       let verifiedStudentId = null;
@@ -164,6 +266,14 @@ function initSocket(server, corsOptions) {
           return;
         }
       } else {
+        const staffAllowed = await canStaffAccessSession(socket.user, sessionId);
+        if (!staffAllowed) {
+          socket.emit('proctor:error', {
+            code: 'PROCTOR_NOT_ASSIGNED',
+            message: 'Truy cập bị từ chối: Bạn không được phân công coi thi cho ca thi này!',
+          });
+          return;
+        }
         verifiedExamStudentId = examStudentId ? String(examStudentId) : null;
         verifiedStudentId = studentId ? String(studentId) : null;
       }
@@ -232,9 +342,24 @@ function initSocket(server, corsOptions) {
       });
     });
 
-    // 3. Giám thị gửi cảnh báo trực tiếp đến thí sinh (Chỉ Staff/Admin, gửi đích danh room thí sinh)
-    socket.on('proctor:send_warning', ({ sessionId, studentId, examStudentId, message, penalty } = {}) => {
-      if (!sessionId || !socket.isStaff) return;
+    // 3. Giám thị gửi cảnh báo trực tiếp đến thí sinh (Chỉ Staff/Admin được phân công, gửi đích danh room thí sinh)
+    socket.on('proctor:send_warning', async ({ sessionId, studentId, examStudentId, message, penalty } = {}) => {
+      if (!sessionId || !socket.isAuthenticated) return;
+      const auth = await refreshSocketAuthState(socket);
+      if (!auth.ok || !auth.isStaff) {
+        socket.emit('proctor:error', {
+          code: 'FORBIDDEN_ROLE',
+          message: 'Truy cập bị từ chối: Quyền giám thị của bạn đã thay đổi hoặc không hợp lệ!',
+        });
+        return;
+      }
+      if (!(await canStaffAccessSession(auth.user, sessionId))) {
+        socket.emit('proctor:error', {
+          code: 'PROCTOR_NOT_ASSIGNED',
+          message: 'Truy cập bị từ chối: Bạn không được phân công coi thi cho ca thi này!',
+        });
+        return;
+      }
       const targetRoom = examStudentId
         ? `student_${String(examStudentId)}`
         : (studentId ? `student_uid_${String(studentId)}` : null);
@@ -246,9 +371,24 @@ function initSocket(server, corsOptions) {
       });
     });
 
-    // 3b. Giám thị bật/tắt luồng webcam trực tiếp theo yêu cầu (Chỉ Staff/Admin, gửi riêng room thí sinh)
-    socket.on('proctor:watch_student', ({ sessionId, studentId, examStudentId } = {}) => {
-      if (!sessionId || !socket.isStaff) return;
+    // 3b. Giám thị bật/tắt luồng webcam trực tiếp theo yêu cầu (Chỉ Staff/Admin được phân công, gửi riêng room thí sinh)
+    socket.on('proctor:watch_student', async ({ sessionId, studentId, examStudentId } = {}) => {
+      if (!sessionId || !socket.isAuthenticated) return;
+      const auth = await refreshSocketAuthState(socket);
+      if (!auth.ok || !auth.isStaff) {
+        socket.emit('proctor:error', {
+          code: 'FORBIDDEN_ROLE',
+          message: 'Truy cập bị từ chối: Quyền giám thị của bạn đã thay đổi hoặc không hợp lệ!',
+        });
+        return;
+      }
+      if (!(await canStaffAccessSession(auth.user, sessionId))) {
+        socket.emit('proctor:error', {
+          code: 'PROCTOR_NOT_ASSIGNED',
+          message: 'Truy cập bị từ chối: Bạn không được phân công coi thi cho ca thi này!',
+        });
+        return;
+      }
       socket.join(`session_${sessionId}`);
       socket.join(`proctors_${sessionId}`);
       if (examStudentId) {
@@ -266,8 +406,10 @@ function initSocket(server, corsOptions) {
       });
     });
 
-    socket.on('proctor:unwatch_student', ({ sessionId, studentId, examStudentId } = {}) => {
-      if (!sessionId || !socket.isStaff) return;
+    socket.on('proctor:unwatch_student', async ({ sessionId, studentId, examStudentId } = {}) => {
+      if (!sessionId || !socket.isAuthenticated) return;
+      const auth = await refreshSocketAuthState(socket);
+      if (!auth.ok) return;
       let stillWatched = false;
       if (examStudentId) {
         const key = `${sessionId}:${String(examStudentId)}`;
@@ -386,11 +528,61 @@ function emitRoomBroadcast(sessionId, event, data) {
   io.to(`session_${sessionId}`).emit(event, data);
 }
 
+/**
+ * Thu hồi phiên thi trên tab/thiết bị cũ của thí sinh ngay lập tức qua Socket.IO
+ */
+function emitSessionRevoked(examStudentId, payload = {}) {
+  if (!io || !examStudentId) return;
+  io.to(`student_${String(examStudentId)}`).emit('student:session_revoked', {
+    examStudentId: String(examStudentId),
+    timestamp: new Date(),
+    ...payload,
+  });
+}
+
+/**
+ * Đồng bộ ngay quyền/trạng thái của mọi kết nối Socket.IO đang mở của một user sau khi đổi vai trò/khóa tài khoản
+ */
+async function syncUserSockets(userId) {
+  if (!io || !userId) return;
+  const targetId = String(userId);
+  const matching = [];
+  for (const s of io.sockets.sockets.values()) {
+    if (String(s.userId || '') === targetId) {
+      matching.push(s);
+    }
+  }
+  await Promise.all(matching.map((s) => refreshSocketAuthState(s)));
+}
+
+/**
+ * Ngắt kết nối toàn bộ Socket.IO đang mở của một user khi bị buộc đăng xuất / đổi mật khẩu / xóa tài khoản
+ */
+function disconnectUserSockets(userId, reason = 'SESSION_REVOKED') {
+  if (!io || !userId) return;
+  const targetId = String(userId);
+  for (const s of io.sockets.sockets.values()) {
+    if (String(s.userId || '') === targetId) {
+      revokeProctorPrivilegesFromSocket(s, reason);
+      try {
+        s.emit('auth:force_logout', { reason, timestamp: new Date() });
+      } catch (_) {}
+      try {
+        s.disconnect(true);
+      } catch (_) {}
+    }
+  }
+}
+
 module.exports = {
   initSocket,
   getIO,
   emitViolation,
   emitStudentUpdate,
   emitDirectWarning,
-  emitRoomBroadcast
+  emitRoomBroadcast,
+  emitSessionRevoked,
+  syncUserSockets,
+  disconnectUserSockets,
+  refreshSocketAuthState
 };

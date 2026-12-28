@@ -25,10 +25,35 @@ const ClassSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Teacher' // Giảng viên cố vấn học tập
   },
+  teacher: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Teacher' // Giảng viên phụ trách lớp học phần
+  },
   course: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Course'
   },
+  campus: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Campus'
+  },
+  room: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'ExamRoom'
+  },
+  startDate: {
+    type: Date
+  },
+  capacity: {
+    type: Number,
+    default: 40,
+    min: 1
+  },
+  schedule: [{
+    day: { type: Number, min: 0, max: 6 },
+    startTime: { type: String, trim: true },
+    endTime: { type: String, trim: true }
+  }],
   students: [{
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Student'

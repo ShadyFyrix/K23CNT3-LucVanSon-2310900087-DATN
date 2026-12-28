@@ -122,6 +122,39 @@ function parseRowsToEntries(rawRows) {
   const hasExplicitStudentOrEmailCol =
     colIndexMap.studentCode !== undefined || colIndexMap.email !== undefined;
 
+  // Nếu hàng đầu được nhận diện là tiêu đề nhưng thiếu hoàn toàn cột MSSV và Email
+  if (startIndex === 1 && !hasExplicitStudentOrEmailCol) {
+    return {
+      isValid: false,
+      errorCode: 'MISSING_STUDENT_IDENTIFIER_COLUMNS',
+      errorMessage:
+        'Tệp danh sách thiếu cột định danh bắt buộc (MSSV hoặc Email). Vui lòng kiểm tra tiêu đề cột hoặc tải tệp mẫu.',
+      entries: [],
+      duplicatesInFile: [],
+      totalDataRows: Math.max(0, rows.length - 1),
+    };
+  }
+
+  // Nếu tệp có từ 2 cột trở lên nhưng hàng đầu không phải tiêu đề nhận diện được
+  // VÀ toàn bộ các ô không chứa chữ số hoặc ký tự '@' (VD: Foo,Bar) -> từ chối lược đồ lạ
+  if (startIndex === 0) {
+    const firstNonEmpty = rows[0].filter(Boolean);
+    if (
+      firstNonEmpty.length >= 2 &&
+      firstNonEmpty.every((cell) => !/\d/.test(cell) && !cell.includes('@'))
+    ) {
+      return {
+        isValid: false,
+        errorCode: 'MISSING_STUDENT_IDENTIFIER_COLUMNS',
+        errorMessage:
+          'Tệp danh sách không đúng định dạng cột bắt buộc (cần cột MSSV hoặc Email). Vui lòng kiểm tra tiêu đề cột hoặc tải tệp mẫu.',
+        entries: [],
+        duplicatesInFile: [],
+        totalDataRows: Math.max(0, rows.length - 1),
+      };
+    }
+  }
+
   const entries = [];
   const duplicatesInFile = [];
   const seenKeys = new Set();

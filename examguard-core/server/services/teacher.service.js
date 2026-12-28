@@ -1,9 +1,21 @@
+const mongoose = require('mongoose');
 const Teacher = require('../models/teacher.model');
 const User = require('../models/user.model');
 const Role = require('../models/role.model');
+const ClassModel = require('../models/class.model');
+const ExamSession = require('../models/examSession.model');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { escapeRegex } = require('../configs/envValidator');
+const { createHttpError } = require('../utils/httpError.helper');
+
+function canQueryModel(Model, method = 'countDocuments') {
+  return Boolean(
+    Model &&
+      typeof Model[method] === 'function' &&
+      (mongoose.connection.readyState === 1 || Model[method] !== mongoose.Model[method])
+  );
+}
 
 const ADMIN_ROLE_NAMES = new Set(['admin', 'superadmin', 'system_admin', 'administrator']);
 async function isPrivilegedUser(userDoc) {
@@ -15,15 +27,34 @@ async function isPrivilegedUser(userDoc) {
   return ADMIN_ROLE_NAMES.has(rName) || (populated?.role?.permissions || []).includes('all');
 }
 
-exports.createTeacher = async (data) => {
-  const payload = { ...data };
+exports.createTeacher = async (rawData = {}) => {
+  const payload = { ...(rawData || {}) };
 
-  // Xóa các trường rỗng để tránh lỗi duplicate key (teacherCode) và CastError (birthday)
-  if (!payload.teacherCode || payload.teacherCode.trim() === '') {
-    delete payload.teacherCode;
-  }
+  // Xóa các trường tùy chọn rỗng để tránh CastError (birthday, department)
   if (!payload.birthday || (typeof payload.birthday === 'string' && payload.birthday.trim() === '')) {
     delete payload.birthday;
+  }
+  if (!payload.department || (typeof payload.department === 'string' && payload.department.trim() === '')) {
+    delete payload.department;
+  }
+
+  // Validate schema Teacher & kiểm tra trùng mã/email TRƯỚC KHI tạo User (tránh User mồ côi & bản ghi trùng)
+  const probePayload = { ...payload };
+  delete probePayload.password;
+  const probeTeacher = new Teacher(probePayload);
+  await probeTeacher.validate();
+
+  if (probeTeacher.teacherCode) {
+    const dupCode = await Teacher.findOne({ teacherCode: probeTeacher.teacherCode });
+    if (dupCode) {
+      throw createHttpError(409, 'Mã giảng viên đã tồn tại trong hệ thống!', 'DUPLICATE_TEACHER_CODE');
+    }
+  }
+  if (probeTeacher.email) {
+    const dupEmail = await Teacher.findOne({ email: probeTeacher.email });
+    if (dupEmail) {
+      throw createHttpError(409, 'Email giảng viên đã tồn tại trong hệ thống!', 'DUPLICATE_TEACHER_EMAIL');
+    }
   }
 
   const teacherEmail = payload.email?.toLowerCase().trim();
@@ -69,8 +100,14 @@ exports.getTeachers = async (query) => {
   const { page = 1, limit = 20, search = '' } = query;
   const filter = {};
 
-  if (search && typeof search === 'string') {
-    filter.fullName = { $regex: escapeRegex(search.trim()), $options: 'i' };
+  if (search && typeof search === 'string' && search.trim()) {
+    const safeRegex = { $regex: escapeRegex(search.trim()), $options: 'i' };
+    filter.$or = [
+      { fullName: safeRegex },
+      { teacherCode: safeRegex },
+      { email: safeRegex },
+      { specialization: safeRegex }
+    ];
   }
 
   const queryBuilder = Teacher.find(filter)
@@ -99,19 +136,35 @@ exports.getTeacherById = async (id) => {
     .populate('department');
 };
 
-exports.updateTeacher = async (id, data) => {
-  const payload = { ...data };
+exports.updateTeacher = async (id, rawData = {}) => {
+  const payload = { ...(rawData || {}) };
 
-  if (payload.teacherCode === '') {
+  if (payload.teacherCode === '' || (typeof payload.teacherCode === 'string' && payload.teacherCode.trim() === '')) {
     delete payload.teacherCode;
   }
-  if (payload.birthday === '') {
+  if (payload.birthday === '' || (typeof payload.birthday === 'string' && payload.birthday.trim() === '')) {
     delete payload.birthday;
+  }
+  if (payload.department === '' || (typeof payload.department === 'string' && payload.department.trim() === '')) {
+    delete payload.department;
   }
 
   const teacher = await Teacher.findById(id);
   if (!teacher) {
-    throw new Error('Không tìm thấy giảng viên');
+    throw createHttpError(404, 'Không tìm thấy giảng viên!', 'TEACHER_NOT_FOUND');
+  }
+
+  if (payload.teacherCode) {
+    const dupCode = await Teacher.findOne({ teacherCode: String(payload.teacherCode).trim(), _id: { $ne: id } });
+    if (dupCode) {
+      throw createHttpError(409, 'Mã giảng viên đã tồn tại trong hệ thống!', 'DUPLICATE_TEACHER_CODE');
+    }
+  }
+  if (payload.email) {
+    const dupEmail = await Teacher.findOne({ email: String(payload.email).trim().toLowerCase(), _id: { $ne: id } });
+    if (dupEmail) {
+      throw createHttpError(409, 'Email giảng viên đã tồn tại trong hệ thống!', 'DUPLICATE_TEACHER_EMAIL');
+    }
   }
 
   // Nếu Admin đổi mật khẩu hoặc cấp tài khoản
@@ -158,12 +211,48 @@ exports.updateTeacher = async (id, data) => {
   return await Teacher.findByIdAndUpdate(
     id,
     payload,
-    { returnDocument: 'after' }
+    { returnDocument: 'after', runValidators: true }
   );
 };
 
 exports.deleteTeacher = async (id) => {
-  return await Teacher.findByIdAndDelete(id);
+  const teacher = canQueryModel(Teacher, 'findById') ? await Teacher.findById(id) : null;
+  if (canQueryModel(Teacher, 'findById') && !teacher) {
+    throw createHttpError(404, 'Không tìm thấy giảng viên!', 'TEACHER_NOT_FOUND');
+  }
+
+  const refIds = [teacher?._id || id, teacher?.userId].filter(Boolean);
+  const [classCount, sessionCount] = await Promise.all([
+    canQueryModel(ClassModel, 'countDocuments')
+      ? ClassModel.countDocuments({ $or: [{ teacher: { $in: refIds } }, { advisor: { $in: refIds } }] })
+      : 0,
+    canQueryModel(ExamSession, 'countDocuments')
+      ? ExamSession.countDocuments({
+          $or: [
+            { proctor1: { $in: refIds } },
+            { proctor2: { $in: refIds } },
+            { inspector: { $in: refIds } }
+          ]
+        })
+      : 0,
+  ]);
+
+  const reasons = [];
+  if (classCount > 0) reasons.push(`${classCount} lớp học`);
+  if (sessionCount > 0) reasons.push(`${sessionCount} ca thi`);
+  if (reasons.length > 0) {
+    throw createHttpError(
+      409,
+      `Không thể xóa giảng viên đang phụ trách hoặc được phân công trong ${reasons.join(' và ')}!`,
+      'TEACHER_IN_USE'
+    );
+  }
+
+  const deleted = await Teacher.findByIdAndDelete(id);
+  if (!deleted) {
+    throw createHttpError(404, 'Không tìm thấy giảng viên!', 'TEACHER_NOT_FOUND');
+  }
+  return deleted;
 };
 
 exports.bulkCreateTeacherAccounts = async () => {

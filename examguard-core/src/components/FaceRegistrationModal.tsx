@@ -189,12 +189,14 @@ const INITIAL_LIVE_METRICS: LiveMetrics = {
   blockerText: '',
 };
 
+export type FaceModalSuccessAction = 'register' | 'delete';
+
 interface FaceRegistrationModalProps {
   isOpen: boolean;
   onClose: () => void;
   user?: any;
   employee?: any;
-  onSuccess: () => void;
+  onSuccess: (action?: FaceModalSuccessAction) => void;
 }
 
 export function FaceRegistrationModal({
@@ -1083,7 +1085,7 @@ export function FaceRegistrationModal({
         toast.success(`Đã lưu vector khuôn mặt cho ${currentEmployee.fullName}!`);
         setTimeout(() => {
           stopCamera();
-          if (onSuccess) onSuccess();
+          if (onSuccess) onSuccess('register');
           onClose();
         }, 1200);
       } else {
@@ -1114,21 +1116,26 @@ export function FaceRegistrationModal({
   };
 
   const executeDeleteFace = async () => {
-    if (!currentEmployee?._id) return;
+    const targetId =
+      (currentEmployee as any)?.userId?._id ||
+      (currentEmployee as any)?.userId ||
+      currentEmployee?._id;
+    if (!targetId) return;
     try {
       setDeleting(true);
-      const res = await apiClient.delete(`/users/${currentEmployee._id}/face`);
+      const res = await apiClient.delete(`/users/${targetId}/face`);
       try {
-        await apiClient.delete(`/face/faces/${currentEmployee._id}`);
+        await apiClient.delete(`/face/faces/${targetId}`);
       } catch {
         // ignore fallback vector cleanup
       }
 
       if (res.data?.success) {
+        setCapturedImages({ straight: null, left: null, right: null, up: null, down: null });
         toast.success(`Đã xóa dữ liệu khuôn mặt của ${currentEmployee.fullName}`);
         setIsDeleteConfirmOpen(false);
         stopCamera();
-        onSuccess();
+        if (onSuccess) onSuccess('delete');
         onClose();
       }
     } catch (err: any) {
@@ -1145,7 +1152,11 @@ export function FaceRegistrationModal({
   const meetsSaveRequirement =
     capturedCount >= kycPolicy.minRequiredAngles && (!kycPolicy.requireStraightAngle || hasStraightCaptured);
   const isAlreadyRegistered = Boolean(
-    currentEmployee.isFaceRegistered || currentEmployee.isFaceKyc || currentEmployee.facePhoto
+    currentEmployee.isFaceRegistered ||
+      currentEmployee.isFaceKyc ||
+      currentEmployee.facePhoto ||
+      currentEmployee.userId?.isFaceRegistered ||
+      (Array.isArray(currentEmployee.faceEmbedding) && currentEmployee.faceEmbedding.length > 0)
   );
   const effectiveConsentAccepted = isAlreadyRegistered || biometricConsentAccepted;
   const canSubmitProfile = meetsSaveRequirement && effectiveConsentAccepted;

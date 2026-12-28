@@ -62,12 +62,31 @@ interface AuthState {
 
 // ─── Session storage helpers (chỉ user info, không chứa token) ────
 const SESSION_KEY = 'examguard_session_user';
+export const SESSION_HINT_KEY = 'examguard_has_session';
+
+export const setSessionHint = (hasSession: boolean) => {
+  try {
+    if (hasSession) {
+      localStorage.setItem(SESSION_HINT_KEY, '1');
+    } else {
+      localStorage.removeItem(SESSION_HINT_KEY);
+    }
+  } catch (_) {}
+};
+
+export const hasLocalSessionHint = (): boolean => {
+  try {
+    return localStorage.getItem(SESSION_HINT_KEY) === '1' || Boolean(sessionStorage.getItem(SESSION_KEY));
+  } catch {
+    return false;
+  }
+};
 
 const saveSessionUser = (user: AuthUser | null) => {
   if (user) {
     try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(user)); } catch (_) {}
   } else {
-    sessionStorage.removeItem(SESSION_KEY);
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
   }
 };
 
@@ -92,6 +111,7 @@ export const useAuthStore = create<AuthState>()(
 
     // ── Setters ──
     setAccessToken: (token) => {
+      if (token) setSessionHint(true);
       set({
         accessToken: token,
         isAuthenticated: !!(token && get().user)
@@ -112,6 +132,7 @@ export const useAuthStore = create<AuthState>()(
 
     clearSession: () => {
       saveSessionUser(null);
+      setSessionHint(false);
       set({
         user: null,
         accessToken: null,

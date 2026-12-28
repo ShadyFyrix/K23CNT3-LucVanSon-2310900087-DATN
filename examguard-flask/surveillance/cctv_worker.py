@@ -77,6 +77,49 @@ def _mask_stream_url(url: str) -> str:
     return re.sub(r"(?i)^((?:rtsps?|https?)://)([^:@/\s]+):([^@/\s]+)@", r"\1***:***@", url)
 
 
+def _is_obfuscated_ip_host(host: str) -> bool:
+    """Phát hiện địa chỉ IP viết dạng số nguyên thập phân (2130706433), hex (0x7f000001), bát phân (0177.0.0.1) hoặc rút gọn (127.1)."""
+    h = str(host or "").strip().strip("[]").lower()
+    if not h:
+        return True
+    if ":" in h:
+        try:
+            ipaddress.IPv6Address(h.split("%", 1)[0])
+            return False
+        except ValueError:
+            return True
+
+    labels = h.split(".")
+    if h.isdigit() or h.startswith("0x") or all(re.match(r"^(?:0x[0-9a-f]+|\d+)$", lbl) for lbl in labels):
+        if len(labels) != 4:
+            return True
+        for lbl in labels:
+            if not re.match(r"^(?:0|[1-9]\d{0,2})$", lbl):
+                return True
+            if int(lbl) > 255:
+                return True
+        return False
+
+    try:
+        packed = socket.inet_aton(h)
+        if str(ipaddress.IPv4Address(packed)) != h:
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _assert_safe_cctv_ip(ip_str: str) -> None:
+    clean_ip = str(ip_str or "").strip().strip("[]").split("%", 1)[0]
+    ip_obj = ipaddress.ip_address(clean_ip)
+    candidates = [ip_obj]
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        candidates.append(ip_obj.ipv4_mapped)
+    for cand in candidates:
+        if cand.is_loopback or cand.is_link_local or cand.is_unspecified or cand.is_multicast or cand.is_reserved:
+            raise ValueError(f"Địa chỉ IP '{ip_str}' không được phép sử dụng cho luồng CCTV.")
+
+
 def validate_stream_url(stream_url: str) -> Tuple[Any, str]:
     """
     Validates CCTV stream URL against SSRF, local file read, and unauthorized host webcam access.
@@ -103,26 +146,29 @@ def validate_stream_url(stream_url: str) -> Tuple[Any, str]:
         raise ValueError("Địa chỉ streamUrl thiếu hostname hợp lệ.")
 
     if not allow_local:
-        if host in _BLOCKED_INTERNAL_HOSTS:
+        if host in _BLOCKED_INTERNAL_HOSTS or host.endswith((".localhost", ".internal", ".localdomain", ".invalid")):
             raise ValueError(f"Không được phép kết nối CCTV tới máy chủ nội bộ '{host}'.")
+        if _is_obfuscated_ip_host(host):
+            raise ValueError(f"Địa chỉ IP không chuẩn hoặc bị che giấu '{host}' không được phép sử dụng cho luồng CCTV.")
+
+        # Nếu là IP literal hợp lệ (IPv4/IPv6), kiểm tra trực tiếp trước khi phân giải
+        try:
+            ipaddress.ip_address(host.split("%", 1)[0])
+            _assert_safe_cctv_ip(host)
+            return source, source_type
+        except ValueError as ve:
+            if "không được phép" in str(ve):
+                raise
+
         try:
             infos = socket.getaddrinfo(host, parsed.port or 554, proto=socket.IPPROTO_TCP)
-            for info in infos:
-                ip_str = info[4][0]
-                ip_obj = ipaddress.ip_address(ip_str)
-                if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
-                    raise ValueError(f"Địa chỉ IP '{ip_str}' không được phép sử dụng cho luồng CCTV.")
-        except ValueError:
-            raise
-        except Exception:
-            # Unresolvable LAN hostname will fail cleanly during connect; only block literal bad IPs
-            try:
-                ip_obj = ipaddress.ip_address(host)
-                if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified:
-                    raise ValueError(f"Địa chỉ IP '{host}' không được phép sử dụng cho luồng CCTV.")
-            except ValueError as ve:
-                if "không được phép" in str(ve):
-                    raise
+        except OSError:
+            raise ValueError(f"Không thể phân giải hoặc xác minh an toàn địa chỉ máy chủ CCTV '{host}'.")
+
+        if not infos:
+            raise ValueError(f"Không thể phân giải hoặc xác minh an toàn địa chỉ máy chủ CCTV '{host}'.")
+        for info in infos:
+            _assert_safe_cctv_ip(info[4][0])
 
     return source, source_type
 

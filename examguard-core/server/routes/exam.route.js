@@ -17,9 +17,29 @@ const examSessionController = require('../controllers/examSession.controller');
 const examSubmissionController = require('../controllers/examSubmission.controller');
 const proctorController = require('../controllers/proctor.controller');
 const authMiddleware = require('../middlewares/authMiddleware');
-const { requireStaffOrAdmin, enforceProctorTimeWindow, requireAssignedOrExamOffice } = require('../middlewares/examAuth.middleware');
-const { checkPermission } = require('../middlewares/permission.middleware');
+const { requireStaffOrAdmin, isStaffOrAdminUser, enforceProctorTimeWindow, requireAssignedOrExamOffice } = require('../middlewares/examAuth.middleware');
+const { checkPermission, collectUserPermissions } = require('../middlewares/permission.middleware');
 const { PERMISSIONS } = require('../constants/permissions');
+
+const requireStaffOrPaperAccess = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ success: false, message: 'Yêu cầu xác thực danh tính.' });
+  }
+  const perms = collectUserPermissions(req.user);
+  if (
+    isStaffOrAdminUser(req.user) ||
+    perms.has(PERMISSIONS.SUPER_ADMIN) ||
+    perms.has(PERMISSIONS.PAPERS.VIEW) ||
+    perms.has(PERMISSIONS.PAPERS.MANAGE)
+  ) {
+    return next();
+  }
+  return res.status(403).json({
+    success: false,
+    code: 'FORBIDDEN_ROLE',
+    message: 'Truy cập bị từ chối: Bạn không có quyền xem ngân hàng đề thi.'
+  });
+};
 
 const examComputeLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -122,6 +142,11 @@ if (!fs.existsSync(mediaUploadDir)) {
   fs.mkdirSync(mediaUploadDir, { recursive: true });
 }
 
+const questionAttachmentDir = path.join(__dirname, '..', '..', 'uploads', 'question-attachments');
+if (!fs.existsSync(questionAttachmentDir)) {
+  fs.mkdirSync(questionAttachmentDir, { recursive: true });
+}
+
 const studentImportDir = path.join(__dirname, '..', '..', 'uploads', 'student-imports');
 if (!fs.existsSync(studentImportDir)) {
   fs.mkdirSync(studentImportDir, { recursive: true });
@@ -178,6 +203,38 @@ const mediaUpload = multer({
       cb(null, true);
     } else {
       cb(new Error('Chỉ chấp nhận tệp hình ảnh (.png, .jpg, .webp, .gif) hoặc âm thanh (.mp3, .wav, .ogg, .m4a).'));
+    }
+  }
+});
+
+const questionAttachmentStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, questionAttachmentDir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const cleanName = path.basename(file.originalname, path.extname(file.originalname)).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+    cb(null, `qatt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${cleanName || 'asset'}${ext}`);
+  }
+});
+
+const ALLOWED_QUESTION_ATTACHMENT_EXTS = new Set([
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.csv', '.txt', '.md', '.json', '.xml', '.sql', '.vpp',
+  '.zip', '.rar', '.7z',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif',
+  '.py', '.cpp', '.c', '.h', '.java', '.cs'
+]);
+
+const questionAttachmentUpload = multer({
+  storage: questionAttachmentStorage,
+  limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (ALLOWED_QUESTION_ATTACHMENT_EXTS.has(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Định dạng tệp tài liệu câu hỏi không được phép! Chấp nhận Office, PDF, Ảnh, ZIP/RAR/7Z, SQL, CSV, JSON, VPP hoặc mã nguồn (.py, .cpp, .c, .java, .cs).'));
     }
   }
 });
@@ -260,12 +317,14 @@ router.post('/generate-quiz-from-document', authMiddleware, requireStaffOrAdmin,
 router.get('/knowledge-documents', authMiddleware, requireStaffOrAdmin, examPaperController.getKnowledgeDocuments);
 router.post('/extract-scan-paper', authMiddleware, requireStaffOrAdmin, examComputeLimiter, wrapMulterSingle(aiDocUpload), examPaperController.extractScanPaperWithAi);
 router.post('/upload-question-media', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(mediaUpload), examPaperController.uploadQuestionMedia);
+router.post('/upload-question-attachment', authMiddleware, requireStaffOrAdmin, wrapMulterSingle(questionAttachmentUpload, 50), examPaperController.uploadQuestionAttachment);
+router.get('/question-attachment/:filename', authMiddleware, examPaperController.downloadQuestionAttachment);
 router.post('/run-code-tests', authMiddleware, examComputeLimiter, examPaperController.runCodeTests);
-router.post('/papers', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.createExamPaper);
-router.get('/papers', authMiddleware, requireStaffOrAdmin, examPaperController.getExamPapers);
-router.get('/papers/:id', authMiddleware, requireStaffOrAdmin, examPaperController.getExamPaperDetail);
-router.put('/papers/:id', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.updateExamPaper);
-router.delete('/papers/:id', authMiddleware, requireStaffOrAdmin, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.deleteExamPaper);
+router.post('/papers', authMiddleware, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.createExamPaper);
+router.get('/papers', authMiddleware, requireStaffOrPaperAccess, examPaperController.getExamPapers);
+router.get('/papers/:id', authMiddleware, requireStaffOrPaperAccess, examPaperController.getExamPaperDetail);
+router.put('/papers/:id', authMiddleware, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.updateExamPaper);
+router.delete('/papers/:id', authMiddleware, checkPermission(PERMISSIONS.PAPERS.MANAGE), examPaperController.deleteExamPaper);
 
 // ==============================
 // 2. PHÒNG THI (EXAM ROOMS)

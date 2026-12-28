@@ -30,16 +30,16 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
     id: 'claret',
     name: 'Đỏ Rượu Học Thuật',
     primary: '#8c1d35',
-    darkPrimary: '#c8284b',
+    darkPrimary: '#fb7185',
     royal: '#681326',
-    azure: '#f06a84',
+    azure: '#fda4af',
     colorSwatch: '#8c1d35'
   },
   {
     id: 'ntu',
     name: 'Xanh Chàm Nguyễn Trãi',
     primary: '#1b3a6b',
-    darkPrimary: '#5c8af0',
+    darkPrimary: '#7aa2f7',
     royal: '#12284d',
     azure: '#2f5899',
     colorSwatch: '#1b3a6b'
@@ -48,7 +48,7 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
     id: 'pine',
     name: 'Xanh Thông Học Thuật',
     primary: '#195442',
-    darkPrimary: '#34a885',
+    darkPrimary: '#4ade9d',
     royal: '#113a2e',
     azure: '#23785f',
     colorSwatch: '#195442'
@@ -65,17 +65,17 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
   {
     id: 'ochre',
     name: 'Hổ Phách Lưu Trữ',
-    primary: '#b45309',
-    darkPrimary: '#f59e0b',
+    primary: '#9a3412',
+    darkPrimary: '#fbbf24',
     royal: '#92400e',
     azure: '#d97706',
-    colorSwatch: '#b45309'
+    colorSwatch: '#9a3412'
   },
   {
     id: 'slate',
     name: 'Than Đá Tối Giản',
     primary: '#334155',
-    darkPrimary: '#94a3b8',
+    darkPrimary: '#cbd5e1',
     royal: '#1e293b',
     azure: '#475569',
     colorSwatch: '#334155'
@@ -176,7 +176,15 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const normalizedId = LEGACY_ACCENT_MAP[accentTheme] || accentTheme;
     const selected = ACCENT_THEMES.find((t) => t.id === normalizedId) || ACCENT_THEMES[0];
     const activePrimary = isDark ? selected.darkPrimary : selected.primary;
-    const activeRoyal = isDark ? (selected.id === 'claret' ? '#a61c3a' : selected.royal) : selected.royal;
+    const DARK_ROYAL_MAP: Record<string, string> = {
+      claret: '#9f1239',
+      ntu: '#1d4ed8',
+      pine: '#195442',
+      cobalt: '#1d4ed8',
+      ochre: '#92400e',
+      slate: '#334155',
+    };
+    const activeRoyal = isDark ? (DARK_ROYAL_MAP[selected.id] || selected.royal) : selected.royal;
 
     root.setAttribute('data-accent-theme', selected.id);
     root.style.setProperty('--color-electric', activePrimary);

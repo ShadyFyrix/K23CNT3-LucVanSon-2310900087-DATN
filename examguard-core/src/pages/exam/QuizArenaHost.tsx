@@ -137,13 +137,12 @@ export default function QuizArenaHost() {
 
     socket.emit('arena:join', {
       sessionId,
-      role: 'teacher',
-      studentName: 'Giảng viên Chủ toạ'
+      role: 'host',
     });
 
     socket.on('arena:sync_state', (data) => {
       setStatus(data.status);
-      setPin(data.pin);
+      if (data.pin) setPin(data.pin);
       setCurrentIdx(data.currentQuestionIndex);
       setTotalQ(data.totalQuestions);
       setTimeRemaining(data.timeRemaining);

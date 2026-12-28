@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
 const ExamViolation = require('../models/examViolation.model');
@@ -197,6 +198,13 @@ async function enforceProctorTimeWindow(req, res, next) {
 
     return next();
   } catch (err) {
+    if (err && err.name === 'CastError') {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_SESSION_ID',
+        message: 'Mã định danh ca thi không hợp lệ!',
+      });
+    }
     return res.status(500).json({
       success: false,
       message: 'Lỗi kiểm tra khung giờ coi thi.'
@@ -347,11 +355,18 @@ async function requireAssignedOrExamOffice(req, res, next) {
         message: 'Truy cập bị từ chối: Chỉ Cán bộ coi thi được phân công hoặc Phòng khảo thí mới có quyền truy cập.',
       });
     }
+    const sessionId = req.params?.sessionId || req.params?.id || req.query?.sessionId || req.body?.sessionId;
+    if (sessionId !== undefined && sessionId !== null && String(sessionId).trim() !== '' && !mongoose.Types.ObjectId.isValid(String(sessionId))) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_SESSION_ID',
+        message: 'Mã định danh ca thi không hợp lệ!',
+      });
+    }
     if (isExamOfficeUser(req.user)) {
       return next();
     }
 
-    const sessionId = req.params?.sessionId || req.params?.id || req.query?.sessionId || req.body?.sessionId;
     if (!sessionId) {
       return res.status(400).json({
         success: false,

@@ -343,6 +343,26 @@ async function inspectUploadedSubmissionFile(filePath, ext, { rejectBuildJunkInZ
       }
 
       const normEntry = String(entryName || '').replace(/\\/g, '/');
+      if (
+        normEntry.startsWith('/') ||
+        /^[A-Za-z]:\//.test(normEntry) ||
+        normEntry.includes('\0') ||
+        normEntry.split('/').some((seg) => seg === '..')
+      ) {
+        return {
+          ok: false,
+          code: 'ZIP_PATH_TRAVERSAL',
+          message: 'Tệp .zip chứa đường dẫn vượt cấp (../) hoặc đường dẫn tuyệt đối không an toàn!',
+        };
+      }
+      if (typeof entry.unixPermissions === 'number' && (entry.unixPermissions & 0o170000) === 0o120000) {
+        return {
+          ok: false,
+          code: 'ZIP_SYMLINK_BLOCKED',
+          message: 'Tệp .zip chứa liên kết tượng trưng (symlink) không được phép nộp!',
+        };
+      }
+
       for (const jp of ZIP_BUILD_JUNK_PATTERNS) {
         if (jp.regex.test(normEntry)) {
           junkFoundSet.add(jp.name);
@@ -426,9 +446,161 @@ async function inspectUploadedSubmissionFile(filePath, ext, { rejectBuildJunkInZ
  * - MSSV_UNDERSCORE: <MSSV>_<noi_dung>.<ext> (không dấu, không khoảng trắng)
  * - CUSTOM_REGEX: Biểu thức chính quy do giảng viên nhập (hỗ trợ placeholder {MSSV})
  */
+/**
+ * Kiểm định biểu thức chính quy tùy chỉnh (CUSTOM_REGEX) chống ReDoS (Catastrophic Backtracking).
+ * Chặn các mẫu star-height > 1 (VD: ^([a-zA-Z0-9]+)+!$, (a*)*, ([a-z]+){2,}),
+ * backreference (\1), lookaround có lặp, và nhánh alternation lặp chồng lấn.
+ */
+function validateSafeCustomRegex(rawPattern) {
+  const pattern = String(rawPattern || '').trim();
+  if (!pattern) return { safe: true };
+  if (pattern.length > 120) {
+    return {
+      safe: false,
+      code: 'UNSAFE_CUSTOM_REGEX',
+      reason: 'Biểu thức chính quy quá dài (tối đa 120 ký tự).',
+    };
+  }
+
+  try {
+    // Kiểm tra cú pháp RegExp trước (thay placeholder {MSSV} bằng mẫu chữ số hợp lệ)
+    const testSyntax = pattern.replace(/\{MSSV\}/gi, 'SV001');
+    // eslint-disable-next-line no-new
+    new RegExp(testSyntax);
+  } catch {
+    return {
+      safe: false,
+      code: 'UNSAFE_CUSTOM_REGEX',
+      reason: 'Biểu thức chính quy sai cú pháp.',
+    };
+  }
+
+  const normalized = pattern.replace(/\{MSSV\}/gi, 'SV001');
+
+  // Chặn backreference (\1..\9, \k<...>) và lookaround chứa bộ lặp
+  if (/\\(?:[1-9]|k<[^>]+>)/.test(normalized)) {
+    return {
+      safe: false,
+      code: 'UNSAFE_CUSTOM_REGEX',
+      reason: 'Không cho phép dùng backreference trong quy tắc tên tệp.',
+    };
+  }
+  if (/\(\?(?:=|!|<=|<!)[^)]*[+*{]/.test(normalized)) {
+    return {
+      safe: false,
+      code: 'UNSAFE_CUSTOM_REGEX',
+      reason: 'Không cho phép bộ lặp bên trong lookahead/lookbehind.',
+    };
+  }
+
+  // Kiểm tra star-height > 1 (nhóm có lặp lồng trong nhóm lặp) và alternation lặp nguy hiểm
+  const stack = [{ hasInnerQuantifier: false, hasAlternation: false, branchStartIdx: 0, branches: [] }];
+  let inCharClass = false;
+
+  const parseQuantifierAt = (str, idx) => {
+    const ch = str[idx];
+    if (ch === '+' || ch === '*') {
+      const next = str[idx + 1] === '?' ? idx + 2 : idx + 1;
+      return { isRepeating: true, endIdx: next };
+    }
+    if (ch === '?') {
+      const next = str[idx + 1] === '?' ? idx + 2 : idx + 1;
+      return { isRepeating: false, endIdx: next };
+    }
+    if (ch === '{') {
+      const m = str.slice(idx).match(/^\{(\d+)(?:,(\d*))?\}\??/);
+      if (m) {
+        const min = Number(m[1]);
+        const max = m[2] === undefined ? min : m[2] === '' ? Infinity : Number(m[2]);
+        return { isRepeating: max > 1, endIdx: idx + m[0].length };
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      stack.push({ hasInnerQuantifier: false, hasAlternation: false, branchStartIdx: i + 1, branches: [] });
+      continue;
+    }
+    if (ch === '|') {
+      const top = stack[stack.length - 1];
+      top.hasAlternation = true;
+      top.branches.push(normalized.slice(top.branchStartIdx, i));
+      top.branchStartIdx = i + 1;
+      continue;
+    }
+    if (ch === ')') {
+      if (stack.length <= 1) continue;
+      const group = stack.pop();
+      group.branches.push(normalized.slice(group.branchStartIdx, i));
+      const quant = parseQuantifierAt(normalized, i + 1);
+      if (quant && quant.isRepeating) {
+        if (group.hasInnerQuantifier) {
+          return {
+            safe: false,
+            code: 'UNSAFE_CUSTOM_REGEX',
+            reason: 'Biểu thức chính quy chứa bộ lặp lồng nhau (nguy cơ treo máy chủ ReDoS)!',
+          };
+        }
+        if (group.hasAlternation) {
+          const hasRiskyBranch =
+            group.branches.some((b) => /[+*?{]|\\[wdsWDS]|\./.test(b)) ||
+            group.branches.some((a, ai) =>
+              group.branches.some((b, bi) => ai !== bi && a && b && (b.startsWith(a) || a.startsWith(b)))
+            );
+          if (hasRiskyBranch) {
+            return {
+              safe: false,
+              code: 'UNSAFE_CUSTOM_REGEX',
+              reason: 'Biểu thức chính quy chứa nhánh lặp chồng lấn (nguy cơ ReDoS)!',
+            };
+          }
+        }
+        stack[stack.length - 1].hasInnerQuantifier = true;
+        i = quant.endIdx - 1;
+      } else if (group.hasInnerQuantifier) {
+        stack[stack.length - 1].hasInnerQuantifier = true;
+      }
+      continue;
+    }
+
+    const quant = parseQuantifierAt(normalized, i);
+    if (quant && quant.isRepeating) {
+      stack[stack.length - 1].hasInnerQuantifier = true;
+      i = quant.endIdx - 1;
+    }
+  }
+
+  // Chặn 2 wildcard lặp liền nhau không có dấu phân cách (VD: .*.*, .+.+)
+  if (/(?:\.\*|\.\+){2,}/.test(normalized)) {
+    return {
+      safe: false,
+      code: 'UNSAFE_CUSTOM_REGEX',
+      reason: 'Biểu thức chính quy chứa wildcard lặp liền kề (nguy cơ ReDoS)!',
+    };
+  }
+
+  return { safe: true };
+}
+
 function validateFilenameRule({ originalName, studentCode = '', filenameRule = 'NONE', customFilenameRegex = '' }) {
   const rule = String(filenameRule || 'NONE').trim().toUpperCase();
-  const baseName = path.basename(String(originalName || ''), path.extname(String(originalName || '')));
+  const rawOriginalName = String(originalName || '');
+  const baseName = path.basename(rawOriginalName, path.extname(rawOriginalName));
   const cleanMssv = String(studentCode || '').trim();
 
   if (!rule || rule === 'NONE') {
@@ -461,18 +633,34 @@ function validateFilenameRule({ originalName, studentCode = '', filenameRule = '
   }
 
   if (rule === 'CUSTOM_REGEX' && customFilenameRegex) {
+    const safety = validateSafeCustomRegex(customFilenameRegex);
+    if (!safety.safe) {
+      return {
+        matched: false,
+        unsafeRegex: true,
+        rule,
+        expectedHint: `Quy tắc tên tệp tùy chỉnh không an toàn (ReDoS): ${safety.reason}`,
+      };
+    }
+    if (baseName.length > 160 || rawOriginalName.length > 200) {
+      return {
+        matched: false,
+        rule,
+        expectedHint: 'Tên tệp quá dài (tối đa 160 ký tự) để đối chiếu mẫu quy định.',
+      };
+    }
     try {
       const escapedMssv = cleanMssv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const compiledStr = String(customFilenameRegex).replace(/\{MSSV\}/gi, escapedMssv);
       const regex = new RegExp(compiledStr);
-      const matched = regex.test(baseName) || regex.test(String(originalName || ''));
+      const matched = regex.test(baseName) || regex.test(rawOriginalName);
       return {
         matched,
         rule,
         expectedHint: `Tên tệp phải khớp mẫu quy định: ${customFilenameRegex}`,
       };
     } catch {
-      return { matched: true, rule, expectedHint: '' };
+      return { matched: false, unsafeRegex: true, rule, expectedHint: 'Biểu thức quy tắc tên tệp không hợp lệ.' };
     }
   }
 
@@ -859,6 +1047,7 @@ module.exports = {
   computeFileSha256,
   validateMagicBytes,
   inspectUploadedSubmissionFile,
+  validateSafeCustomRegex,
   validateFilenameRule,
   buildBlindFileName,
   maskSubmissionAnswerForRole,

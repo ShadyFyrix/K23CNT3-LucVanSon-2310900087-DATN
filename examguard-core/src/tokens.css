@@ -112,9 +112,9 @@
   --color-muted: #98a0ab;
   --color-rule: rgba(244, 243, 239, 0.12);
   --color-rule-strong: rgba(244, 243, 239, 0.24);
-  --color-accent: var(--color-electric, #c8284b);
+  --color-accent: var(--color-electric, #fb7185);
   --color-accent-ink: #ffffff;
-  --color-focus: var(--color-azure, #f06a84);
+  --color-focus: var(--color-azure, #fda4af);
   --color-error: #f87171;
   --color-success: #4ade80;
   --color-warning: #fbbf24;

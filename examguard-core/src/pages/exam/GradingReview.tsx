@@ -169,7 +169,8 @@ export default function GradingReview() {
     try {
       const res = await apiClient.post(`/api/grading/recalculate/${data.session.id}`);
       if (res.data && res.data.success) {
-        toast.success(`Chấm lại thành công ${res.data.updatedCount} bài thi trong ${res.data.processingTimeMs}ms!`);
+        const elapsedMs = res.data.durationMs ?? res.data.processingTimeMs ?? 0;
+        toast.success(`Chấm lại thành công ${res.data.updatedCount} bài thi trong ${elapsedMs}ms!`);
         await fetchWorkspace();
       }
     } catch (err: any) {
@@ -241,7 +242,13 @@ export default function GradingReview() {
         appealDays: 7
       });
       if (res.data && res.data.success) {
-        toast.success(`Đã công bố điểm và giải thích đáp án cho ${res.data.studentCount} sinh viên!`);
+        const publishedCount =
+          res.data.studentCount ??
+          res.data.totalStudentsPublished ??
+          data.students?.length ??
+          data.session?.totalStudents ??
+          0;
+        toast.success(`Đã công bố điểm và giải thích đáp án cho ${publishedCount} sinh viên!`);
         setConfirmAction(null);
         fetchWorkspace();
       }
@@ -454,9 +461,9 @@ export default function GradingReview() {
                   <AlertTriangle className="w-5 h-5" aria-hidden="true" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-amber-800 dark:text-amber-300 uppercase tracking-wide">
+                  <h2 className="text-sm font-bold text-amber-800 dark:text-amber-300 uppercase tracking-wide">
                     Phát hiện bất thường của đề thi ({abnormalQuestionAlerts.length} câu cần rà soát)
-                  </h3>
+                  </h2>
                   <p className="text-xs text-[var(--color-ink-2)] mt-1 max-w-2xl leading-relaxed">
                     Động cơ AI phân tích độ khó phát hiện tỷ lệ thí sinh chọn đáp án lệch bất thường so với đáp án gốc trong file đề.
                   </p>
@@ -504,10 +511,10 @@ export default function GradingReview() {
         <div className="eg-cyber-card overflow-hidden">
           <div className="p-5 border-b border-[var(--color-rule)] flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-              <h3 className="text-base font-bold text-[var(--color-ink)] flex items-center space-x-2">
+              <h2 className="text-base font-bold text-[var(--color-ink)] flex items-center space-x-2">
                 <span>Bảng Điểm Rọc Phách Ẩn Danh</span>
                 <span className="text-xs text-[var(--color-muted)] font-mono tabular-nums">({filteredStudents.length} bài thi)</span>
-              </h3>
+              </h2>
               <p className="text-xs text-[var(--color-muted)] mt-0.5">Giảng viên chấm rà soát dựa trên Mã phách độc lập nhằm đảm bảo công bằng tuyệt đối</p>
             </div>
 
@@ -876,7 +883,7 @@ export default function GradingReview() {
                         </span>
                       )}
                     </div>
-                    <h4 className="font-bold text-sm text-[var(--color-ink)]">{s.title}</h4>
+                    <h3 className="font-bold text-sm text-[var(--color-ink)]">{s.title}</h3>
                     <p className="text-xs text-[var(--color-ink-2)] flex flex-wrap items-center gap-x-2">
                       <span>Phòng: <b className="text-[var(--color-ink)]">{s.room?.name || 'Chưa gán phòng'}</b></span>
                       <span>•</span>

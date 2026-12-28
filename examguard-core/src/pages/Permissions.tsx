@@ -44,11 +44,7 @@ export default function Permissions() {
       setLoading(true);
       const res = await apiClient.get('/roles');
       if (res.data.success) {
-        const BLUEPRINT_ROLES = ['admin', 'academic', 'teacher', 'student'];
-        const rawList = res.data.data || [];
-        const rolesList = rawList.filter((r: any) =>
-          BLUEPRINT_ROLES.includes(String(r.name).toLowerCase().trim())
-        );
+        const rolesList = res.data.data || [];
         setRoles(rolesList);
 
         setSelectedRole((prev: any) => {
@@ -171,12 +167,12 @@ export default function Permissions() {
     try {
       const res = await apiClient.delete(`/roles/${selectedRole._id}`);
       if (res.data.success) {
-        toast.success("Đã xóa vai trò");
+        toast.success(res.data.message || "Đã xóa vai trò");
         setSelectedRole(null);
         fetchRoles();
       }
-    } catch (error) {
-      toast.error("Lỗi khi xóa vai trò");
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || "Lỗi khi xóa vai trò");
     } finally {
       setIsDeleteConfirmOpen(false);
     }
@@ -244,6 +240,7 @@ export default function Permissions() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* LEFT COLUMN: ROLES LIST */}
         <div className="lg:col-span-4 space-y-4">
+          <h2 className="sr-only">Danh sách vai trò hệ thống</h2>
           <div className="relative rounded-full">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input

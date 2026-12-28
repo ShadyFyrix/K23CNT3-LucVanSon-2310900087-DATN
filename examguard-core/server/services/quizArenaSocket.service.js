@@ -126,6 +126,8 @@ function registerQuizArenaHandlers(io, socket) {
         if (!arena.participants.has(verifiedStudentId)) {
           arena.participants.set(verifiedStudentId, {
             studentId: verifiedStudentId,
+            userId: verifiedStudentId,
+            email: socket.user?.email || '',
             socketId: socket.id,
             name: verifiedName,
             candidateCode: candidateCode || 'SBD-001',
@@ -141,6 +143,7 @@ function registerQuizArenaHandlers(io, socket) {
         } else {
           const p = arena.participants.get(verifiedStudentId);
           p.socketId = socket.id;
+          if (!p.email && socket.user?.email) p.email = socket.user.email;
         }
 
         io.to(room).emit('arena:participant_joined', {

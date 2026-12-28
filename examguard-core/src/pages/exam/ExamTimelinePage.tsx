@@ -20,7 +20,9 @@ import { toast } from 'react-hot-toast';
 import { io, Socket } from 'socket.io-client';
 import { apiClient } from '../../api/apiClient';
 import { useAuthStore } from '../../store/useAuthStore';
+import { useAuth } from '../../context/AuthContext';
 import { ReportSigningModal } from '../../components/exam/ReportSigningModal';
+import { Modal } from '../../components/Modal';
 
 type TabKey = 'schedule' | 'events' | 'students';
 
@@ -28,12 +30,14 @@ export default function ExamTimelinePage() {
   const { sessionId: routeSessionId } = useParams();
   const navigate = useNavigate();
   const { accessToken } = useAuthStore();
+  const { hasRole } = useAuth();
 
   const [sessionsList, setSessionsList] = useState<any[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>(routeSessionId || '');
   const [activeTab, setActiveTab] = useState<TabKey>('events');
   const [loading, setLoading] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
 
   const [scheduleRows, setScheduleRows] = useState<any[]>([]);
   const [eventRows, setEventRows] = useState<any[]>([]);
@@ -50,10 +54,21 @@ export default function ExamTimelinePage() {
 
   const socketRef = useRef<Socket | null>(null);
 
+  // Sync route param changes into selectedSessionId
+  useEffect(() => {
+    if (routeSessionId) {
+      setSelectedSessionId(routeSessionId);
+    }
+  }, [routeSessionId]);
+
+  const isExamOffice =
+    hasRole('admin') || hasRole('superadmin') || hasRole('academic') || hasRole('giao_vu') || hasRole('academic_staff');
+
   // Load accessible sessions for selector
   useEffect(() => {
+    const endpoint = isExamOffice ? '/exam/sessions' : '/exam/sessions?assignedToMe=1';
     apiClient
-      .get('/exam/sessions')
+      .get(endpoint)
       .then((res) => {
         const list = res.data?.data || [];
         setSessionsList(list);
@@ -62,20 +77,28 @@ export default function ExamTimelinePage() {
         }
       })
       .catch(() => {});
-  }, [routeSessionId, selectedSessionId]);
+  }, [routeSessionId, selectedSessionId, isExamOffice]);
 
   const fetchCanonicalTimeline = useCallback(async (sid: string) => {
     if (!sid) return;
     setLoading(true);
+    setTimelineError(null);
     try {
-      const res = await apiClient.get(`/reports/timeline?sessionId=${sid}`);
+      const res = await apiClient.get(`/reports/timeline?sessionId=${encodeURIComponent(sid)}`);
       const payload = res.data?.data || {};
       setScheduleRows(payload.scheduleRows || []);
       setEventRows(payload.eventRows || []);
       setStudentRows(payload.studentTrackingRows || []);
       setReadinessBySession(payload.readinessBySession || {});
     } catch (err: any) {
-      toast.error(err?.response?.data?.message || 'Không có quyền hoặc không tải được dữ liệu Timeline');
+      const msg =
+        err?.response?.data?.message ||
+        'Không tìm thấy ca thi hoặc bạn không có quyền xem dữ liệu Timeline này.';
+      setTimelineError(msg);
+      setScheduleRows([]);
+      setEventRows([]);
+      setStudentRows([]);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
@@ -87,9 +110,12 @@ export default function ExamTimelinePage() {
     }
   }, [selectedSessionId, fetchCanonicalTimeline]);
 
-  // Real-time Socket.IO sync + full re-sync on reconnect
+  // Real-time Socket.IO sync + full re-sync on reconnect (chỉ mở socket với ObjectId hợp lệ)
   useEffect(() => {
-    if (!selectedSessionId) return;
+    if (!selectedSessionId || !/^[0-9a-fA-F]{24}$/.test(selectedSessionId)) {
+      setConnected(false);
+      return;
+    }
     const socket = io(window.location.origin, {
       auth: { token: accessToken },
       withCredentials: true,
@@ -236,7 +262,7 @@ export default function ExamTimelinePage() {
 
           <button
             onClick={handleDownloadPreview}
-            disabled={!selectedSessionId}
+            disabled={!selectedSessionId || Boolean(timelineError)}
             className="px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
           >
             <Download className="w-3.5 h-3.5" />
@@ -245,7 +271,7 @@ export default function ExamTimelinePage() {
 
           <button
             onClick={() => setSigningModalOpen(true)}
-            disabled={!selectedSessionId}
+            disabled={!selectedSessionId || Boolean(timelineError)}
             className="px-3.5 py-1.5 rounded-lg bg-[var(--color-accent)] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
@@ -257,12 +283,25 @@ export default function ExamTimelinePage() {
       {/* Session selector & Proctor Readiness Banner */}
       <div className="p-3.5 rounded-xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <label className="text-xs font-semibold text-[var(--color-muted)]">Chọn ca thi:</label>
+          <label htmlFor="timeline-session-select" className="text-xs font-semibold text-[var(--color-muted)]">Chọn ca thi:</label>
           <select
-            value={selectedSessionId}
-            onChange={(e) => setSelectedSessionId(e.target.value)}
+            id="timeline-session-select"
+            value={sessionsList.some((s) => s._id === selectedSessionId) ? selectedSessionId : ''}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              setTimelineError(null);
+              setSelectedSessionId(nextId);
+              if (routeSessionId && nextId) {
+                navigate(`/exam-timeline/${nextId}`, { replace: true });
+              }
+            }}
             className="px-3 py-1.5 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-xs font-medium min-w-[260px]"
           >
+            {!sessionsList.some((s) => s._id === selectedSessionId) && (
+              <option value="" disabled>
+                -- Chọn ca thi hợp lệ --
+              </option>
+            )}
             {sessionsList.map((s) => (
               <option key={s._id} value={s._id}>
                 {s.code} — {s.title} ({s.status})
@@ -347,7 +386,53 @@ export default function ExamTimelinePage() {
         </div>
       )}
 
-      {/* 3 Excel-like Tabs */}
+      {/* 3 Excel-like Tabs or Error State */}
+      {timelineError ? (
+        <div
+          role="alert"
+          className="p-8 rounded-2xl bg-[var(--color-paper-2)] border border-rose-500/30 text-center space-y-4"
+        >
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+            <AlertTriangle className="w-6 h-6" aria-hidden="true" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-[var(--color-ink)]">
+              Không tìm thấy dữ liệu Timeline của ca thi
+            </h2>
+            <p className="text-xs text-[var(--color-ink-2)] max-w-md mx-auto">
+              {timelineError}
+            </p>
+            {selectedSessionId && (
+              <p className="text-[11px] font-mono text-[var(--color-muted)] pt-1 break-all">
+                Mã tham chiếu: {selectedSessionId}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => navigate('/exam-sessions')}
+              className="px-4 py-2 rounded-lg bg-[var(--color-accent)] text-white text-xs font-semibold cursor-pointer"
+            >
+              Quay lại Lịch thi &amp; Ca thi
+            </button>
+            {sessionsList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const firstId = sessionsList[0]._id;
+                  setTimelineError(null);
+                  setSelectedSessionId(firstId);
+                  navigate(`/exam-timeline/${firstId}`, { replace: true });
+                }}
+                className="px-4 py-2 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-xs font-semibold text-[var(--color-ink)] cursor-pointer"
+              >
+                Chuyển sang ca thi hợp lệ ({sessionsList[0].code})
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
       <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-[var(--color-rule)] px-3 pt-2 bg-[var(--color-paper)]">
           <div className="flex gap-1">
@@ -495,21 +580,21 @@ export default function ExamTimelinePage() {
           )}
         </div>
       </div>
+      )}
 
       {/* Event detail modal */}
-      {selectedEventDetail && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
-          onClick={() => setSelectedEventDetail(null)}
-        >
-          <div
-            className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl max-w-lg w-full p-4 space-y-2 text-xs"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between font-bold text-sm">
-              <span>Chi tiết sự kiện · {selectedEventDetail.eventType}</span>
-              <button onClick={() => setSelectedEventDetail(null)} className="text-[var(--color-muted)]">✕</button>
-            </div>
+      <Modal
+        isOpen={Boolean(selectedEventDetail)}
+        onClose={() => setSelectedEventDetail(null)}
+        title={
+          selectedEventDetail
+            ? `Chi tiết sự kiện · ${selectedEventDetail.eventType}`
+            : 'Chi tiết sự kiện'
+        }
+        maxWidth="max-w-lg"
+      >
+        {selectedEventDetail && (
+          <div className="space-y-2 text-xs text-[var(--color-ink)]">
             <div><strong>Mã ca:</strong> {selectedEventDetail.sessionCode}</div>
             <div><strong>Thời điểm (VN):</strong> {selectedEventDetail.occurredAtVn}</div>
             <div><strong>Thí sinh:</strong> {selectedEventDetail.studentCode || '—'} {selectedEventDetail.studentName}</div>
@@ -518,13 +603,13 @@ export default function ExamTimelinePage() {
             {selectedEventDetail.snapshotUrl && (
               <img
                 src={selectedEventDetail.snapshotUrl}
-                alt="Evidence"
+                alt="Ảnh bằng chứng sự kiện"
                 className="w-full max-h-56 object-contain rounded-lg border border-[var(--color-rule)] mt-2"
               />
             )}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* 3-level Signing Modal */}
       {selectedSessionId && (

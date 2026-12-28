@@ -1,3 +1,5 @@
+const fs = require('fs');
+const mongoose = require('mongoose');
 const Post = require('../models/post.model');
 const { getUserRoleNames, userHasAnyRole } = require('../utils/roleHelper');
 const { escapeRegex } = require('../configs/envValidator');
@@ -107,7 +109,7 @@ exports.createPost = async (req, res) => {
       actionLink = '',
       actionText = '',
       examSessionCode = ''
-    } = req.body;
+    } = req.body || {};
 
     if (!title || !content) {
       return res.status(400).json({
@@ -160,6 +162,10 @@ exports.createPost = async (req, res) => {
 exports.updatePost = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(String(id))) {
+      return res.status(400).json({ success: false, message: 'ID bài viết không hợp lệ!' });
+    }
+    const body = req.body || {};
     const post = await Post.findById(id);
 
     if (!post) {
@@ -183,13 +189,13 @@ exports.updatePost = async (req, res) => {
     ];
     const updatePayload = {};
     for (const k of allowedFields) {
-      if (req.body[k] !== undefined) updatePayload[k] = req.body[k];
+      if (body[k] !== undefined) updatePayload[k] = body[k];
     }
-    if (req.body.actionLink !== undefined) {
-      updatePayload.actionLink = sanitizeSafeUrl(req.body.actionLink);
+    if (body.actionLink !== undefined) {
+      updatePayload.actionLink = sanitizeSafeUrl(body.actionLink);
     }
-    if (Array.isArray(req.body.attachments)) {
-      updatePayload.attachments = req.body.attachments
+    if (Array.isArray(body.attachments)) {
+      updatePayload.attachments = body.attachments
         .map((a) => (typeof a === 'string' ? sanitizeSafeUrl(a) : ''))
         .filter(Boolean);
     }
@@ -217,6 +223,9 @@ exports.updatePost = async (req, res) => {
 exports.deletePost = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(String(id))) {
+      return res.status(400).json({ success: false, message: 'ID bài viết không hợp lệ!' });
+    }
     const post = await Post.findById(id);
 
     if (!post) {
@@ -255,6 +264,9 @@ exports.deletePost = async (req, res) => {
 exports.toggleLike = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(String(id))) {
+      return res.status(400).json({ success: false, message: 'ID bài viết không hợp lệ!' });
+    }
     const userId = req.user._id;
 
     const post = await Post.findById(id);
@@ -295,7 +307,10 @@ exports.toggleLike = async (req, res) => {
 exports.addComment = async (req, res) => {
   try {
     const { id } = req.params;
-    const { content } = req.body;
+    if (!mongoose.Types.ObjectId.isValid(String(id))) {
+      return res.status(400).json({ success: false, message: 'ID bài viết không hợp lệ!' });
+    }
+    const { content } = req.body || {};
 
     if (!content || !content.trim()) {
       return res.status(400).json({
@@ -333,6 +348,50 @@ exports.addComment = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Lỗi thêm bình luận',
+      error: error.message
+    });
+  }
+};
+
+// 7. Tải lên tệp đính kèm trực tiếp cho thông báo bản tin (chặn tệp 0 byte)
+exports.uploadPostAttachment = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_ATTACHMENT_FILE',
+        message: 'Chưa có tệp đính kèm nào được tải lên!'
+      });
+    }
+    const diskSize =
+      req.file.path && fs.existsSync(req.file.path)
+        ? fs.statSync(req.file.path).size
+        : req.file.size;
+    if (!diskSize || diskSize <= 0) {
+      try {
+        if (req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+      return res.status(422).json({
+        success: false,
+        code: 'EMPTY_FILE',
+        message: 'Tệp đính kèm rỗng (0 byte). Vui lòng chọn tệp hợp lệ!'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Đã tải lên tệp đính kèm thành công!',
+      data: {
+        url: `/uploads/post-attachments/${req.file.filename}`,
+        fileName: req.file.originalname,
+        fileSize: diskSize,
+        mimeType: req.file.mimetype
+      }
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Lỗi tải lên tệp đính kèm',
       error: error.message
     });
   }

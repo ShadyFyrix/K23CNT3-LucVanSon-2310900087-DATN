@@ -396,6 +396,59 @@ async function parseExamFile(filePath, originalName = '') {
   let rawText = '';
   let htmlText = '';
 
+  // Kiểm tra tồn tại, kích thước 0-byte và chữ ký định dạng PDF trước khi phân tích
+  if (!filePath || !fs.existsSync(filePath)) {
+    return {
+      canParseText: false,
+      isValidExam: false,
+      isScanOrImage: false,
+      documentKind: 'FILE_NOT_FOUND',
+      validationError: 'Không tìm thấy tệp đề thi tải lên trên máy chủ!'
+    };
+  }
+
+  let stat = null;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (_) {}
+
+  if (!stat || stat.size <= 0) {
+    return {
+      canParseText: false,
+      isValidExam: false,
+      isScanOrImage: false,
+      documentKind: 'EMPTY_FILE',
+      validationError: 'Tệp tải lên rỗng (0 byte). Vui lòng chọn tệp đề thi hợp lệ!'
+    };
+  }
+
+  if (ext === '.pdf') {
+    try {
+      const fd = fs.openSync(filePath, 'r');
+      const headerLen = Math.min(1024, stat.size);
+      const headerBuf = Buffer.alloc(headerLen);
+      fs.readSync(fd, headerBuf, 0, headerLen, 0);
+      fs.closeSync(fd);
+      if (headerBuf.indexOf('%PDF-') === -1) {
+        return {
+          canParseText: false,
+          isValidExam: false,
+          isScanOrImage: false,
+          documentKind: 'INVALID_PDF_FILE',
+          validationError: 'Tệp PDF bị hỏng hoặc không đúng định dạng chuẩn (%PDF-)!'
+        };
+      }
+    } catch (_) {
+      return {
+        canParseText: false,
+        isValidExam: false,
+        isScanOrImage: false,
+        documentKind: 'INVALID_PDF_FILE',
+        validationError: 'Không thể đọc tiêu đề tệp PDF. Vui lòng kiểm tra lại tệp!'
+      };
+    }
+  }
+
   try {
     if (ext === '.docx' || ext === '.doc') {
       try {

@@ -139,8 +139,16 @@ export default function FaceKyc() {
 
   const handleOpenKyc = (item: any) => {
     const isKyc = Boolean(item.isFaceKyc || item.userId?.isFaceRegistered || (Array.isArray(item.faceEmbedding) && item.faceEmbedding.length > 0));
+    const linkedUserId =
+      typeof item.userId === 'object' && item.userId?._id
+        ? item.userId._id
+        : typeof item.userId === 'string'
+        ? item.userId
+        : undefined;
     setSelectedPerson({
       _id: item._id,
+      userId: linkedUserId,
+      entityType: activeTab,
       fullName: item.fullName || item.name,
       email: item.email,
       department: activeTab === 'STUDENT' ? (item.class?.name || 'Sinh viên') : (item.department?.name || 'Giảng viên'),
@@ -155,11 +163,15 @@ export default function FaceKyc() {
     if (!currentUser) return;
     const u = currentUser as any;
     const isKyc = Boolean(u.isFaceKyc || u.isFaceRegistered || u.facePhoto);
+    const roleLabel =
+      typeof u.role === 'string'
+        ? u.role
+        : (u.role?.displayName || u.role?.name || 'Cán bộ / Thí sinh');
     setSelectedPerson({
       _id: u._id || u.id,
       fullName: u.fullName || u.name,
       email: u.email,
-      department: u.role || 'Cán bộ / Thí sinh',
+      department: roleLabel,
       code: u.username || u.email,
       isFaceRegistered: isKyc,
       isFaceKyc: isKyc,
@@ -431,9 +443,11 @@ export default function FaceKyc() {
               setSelectedPerson(null);
             }}
             user={selectedPerson}
-            onSuccess={() => {
+            onSuccess={(action) => {
               fetchData();
-              toast.success(`Đã hoàn tất đăng ký khuôn mặt cho ${selectedPerson.fullName}!`);
+              if (action !== 'delete') {
+                toast.success(`Đã hoàn tất đăng ký khuôn mặt cho ${selectedPerson.fullName}!`);
+              }
             }}
           />
         )}

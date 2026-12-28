@@ -30,7 +30,7 @@ export default function TeacherPortalPage() {
       setLoading(true);
       const [profileRes, sessionsRes, papersRes] = await Promise.allSettled([
         apiClient.get('/teachers/me'),
-        apiClient.get('/exams/sessions'),
+        apiClient.get('/exams/sessions?assignedToMe=1'),
         apiClient.get('/exams/papers')
       ]);
 
@@ -167,6 +167,15 @@ export default function TeacherPortalPage() {
       </div>
 
       {/* ── TAB CONTENT ── */}
+      <h2 className="sr-only">
+        {activeTab === 'SHIFTS'
+          ? 'Lịch coi thi được phân công'
+          : activeTab === 'GRADING'
+          ? 'Danh sách ca thi chờ duyệt điểm'
+          : activeTab === 'PAPERS'
+          ? 'Ngân hàng đề thi bộ môn'
+          : 'Thông tin hồ sơ giảng viên'}
+      </h2>
       {/* 1. LỊCH COI THI & BUỒNG GIÁM THỊ 3D */}
       {activeTab === 'SHIFTS' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">

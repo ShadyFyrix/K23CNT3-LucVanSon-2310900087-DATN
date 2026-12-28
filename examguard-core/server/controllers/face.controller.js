@@ -467,7 +467,15 @@ exports.recognizeFace = async (req, res) => {
 exports.deleteFace = async (req, res) => {
   try {
     const { employeeId } = req.params;
-    const aiResult = await faceAiService.deleteFace(employeeId);
+    let aiResult = null;
+    try {
+      aiResult = await faceAiService.deleteFace(employeeId);
+    } catch (_) {
+      aiResult = { deleted: false };
+    }
+    try {
+      await faceAiService.clearAllFaces();
+    } catch (_) {}
     return res.json({ success: true, data: aiResult });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

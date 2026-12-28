@@ -8,7 +8,11 @@ const AuditLogSchema = new mongoose.Schema({
     default: null
   },
   userName: { type: String, default: 'Hệ thống' },
+  userEmail: { type: String, default: '' },
   userRole: { type: String, default: '' },
+  module: { type: String, default: '' },
+  targetId: { type: String, default: '' },
+  ipAddress: { type: String, default: '' },
 
   // Loại hành động
   // ATTENDANCE: điểm danh (có mặt/vắng/đi muộn)
@@ -17,9 +21,19 @@ const AuditLogSchema = new mongoose.Schema({
   // YOUTUBE: thêm/sửa/xóa link YouTube
   // IMAGE: thêm/xóa ảnh học viên
   // UPDATE_FEEDBACK: (legacy - giữ để tương thích với dữ liệu cũ)
+  // FORCE_LOGOUT_USER / FORCE_LOGOUT_ALL: thu hồi phiên đăng nhập từ Admin
   action: {
     type: String,
-    enum: ['ATTENDANCE', 'NOTE', 'FEEDBACK_360', 'YOUTUBE', 'IMAGE', 'UPDATE_FEEDBACK'],
+    enum: [
+      'ATTENDANCE',
+      'NOTE',
+      'FEEDBACK_360',
+      'YOUTUBE',
+      'IMAGE',
+      'UPDATE_FEEDBACK',
+      'FORCE_LOGOUT_USER',
+      'FORCE_LOGOUT_ALL'
+    ],
     required: true
   },
 
@@ -48,8 +62,8 @@ const AuditLogSchema = new mongoose.Schema({
   // Ngày buổi học
   sessionDate: { type: Date, default: null },
 
-  // Mô tả chi tiết thao tác (tóm tắt ngắn gọn)
-  details: { type: String, default: '' }
+  // Mô tả chi tiết thao tác (tóm tắt ngắn gọn hoặc object chi tiết)
+  details: { type: mongoose.Schema.Types.Mixed, default: '' }
 
 }, { timestamps: true });
 

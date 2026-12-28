@@ -1,7 +1,7 @@
 import React, { ReactNode, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 
 interface ModalProps {
   isOpen: boolean;
@@ -41,7 +41,8 @@ export function Modal({ isOpen, onClose, title, children, maxWidth = 'max-w-2xl'
     }, 10);
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || e.key === 'Esc') {
+        e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
         return;
@@ -73,10 +74,10 @@ export function Modal({ isOpen, onClose, title, children, maxWidth = 'max-w-2xl'
       }
     };
 
-    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       window.clearTimeout(focusTimer);
-      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
       document.body.style.overflow = prevOverflow;
       if (previousFocusRef.current && typeof previousFocusRef.current.focus === 'function') {
         previousFocusRef.current.focus();
@@ -84,52 +85,44 @@ export function Modal({ isOpen, onClose, title, children, maxWidth = 'max-w-2xl'
     };
   }, [isOpen]);
 
-  if (typeof document === 'undefined') return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   return createPortal(
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+      <div
+        onClick={onClose}
+        aria-hidden="true"
+        className="absolute inset-0 bg-[#18181B]/65 backdrop-blur-xs"
+      />
+      <motion.div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        initial={{ opacity: 0, scale: 0.98, y: 6 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.12 }}
+        className={`relative w-full ${maxWidth} eg-folio-accent bg-[var(--color-paper-2)] text-[var(--color-ink)] rounded-xl border border-[var(--color-rule)] shadow-xl overflow-hidden z-10 outline-none`}
+      >
+        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-[var(--color-rule)]">
+          <h2 id={titleId} className="text-lg font-bold text-[var(--color-ink)] tracking-tight min-w-0">
+            {title}
+          </h2>
+          <button
+            type="button"
             onClick={onClose}
-            aria-hidden="true"
-            className="absolute inset-0 bg-[#18181B]/65 backdrop-blur-xs"
-          />
-          <motion.div
-            ref={dialogRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={titleId}
-            tabIndex={-1}
-            initial={{ opacity: 0, scale: 0.97, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 8 }}
-            transition={{ duration: 0.16 }}
-            className={`relative w-full ${maxWidth} eg-folio-accent bg-[var(--color-paper-2)] text-[var(--color-ink)] rounded-xl border border-[var(--color-rule)] shadow-xl overflow-hidden z-10 outline-none`}
+            aria-label="Đóng hộp thoại"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-3)] rounded-xl transition-colors cursor-pointer shrink-0"
           >
-            <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-[var(--color-rule)]">
-              <h2 id={titleId} className="text-lg font-bold text-[var(--color-ink)] tracking-tight min-w-0">
-                {title}
-              </h2>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Đóng hộp thoại"
-                className="min-w-[36px] min-h-[36px] flex items-center justify-center text-[var(--color-muted)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-3)] rounded-xl transition-colors cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="p-6 max-h-[80vh] overflow-y-auto text-[var(--color-ink-2)]">
-              {children}
-            </div>
-          </motion.div>
+            <X className="w-5 h-5" />
+          </button>
         </div>
-      )}
-    </AnimatePresence>,
+        <div className="p-6 max-h-[80vh] overflow-y-auto text-[var(--color-ink-2)]">
+          {children}
+        </div>
+      </motion.div>
+    </div>,
     document.body
   );
 }

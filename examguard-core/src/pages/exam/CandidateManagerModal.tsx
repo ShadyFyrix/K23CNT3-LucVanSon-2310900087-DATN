@@ -545,43 +545,43 @@ export function CandidateManagerModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-md">
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="candidate-manager-title"
-        className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+        className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl w-full max-w-6xl h-[90dvh] max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden"
       >
         {/* Modal Header */}
-        <div className="p-6 border-b border-[var(--color-rule)] flex items-center justify-between bg-[var(--color-paper-2)] sticky top-0 z-20">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-ink-2)]">
+        <div className="p-3 sm:p-5 border-b border-[var(--color-rule)] flex items-start sm:items-center justify-between gap-2 bg-[var(--color-paper-2)] shrink-0">
+          <div className="space-y-0.5 sm:space-y-1 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-[var(--color-ink-2)]">
               <span className="font-mono text-blue-700 dark:text-[var(--color-azure)] font-bold bg-[var(--color-electric)]/10 px-2 py-0.5 rounded border border-[var(--color-azure)]/20">
                 {session.code}
               </span>
-              <span>•</span>
+              <span className="hidden sm:inline">•</span>
               <span>
-                Phòng thi: <strong className="text-[var(--color-ink)]">{activeRoom?.code || 'Online'}</strong>{' '}
-                {activeRoom ? `(${effectiveCapacity}/${totalSeats} ghế khả dụng)` : '(Không giới hạn chỗ)'}
+                Phòng: <strong className="text-[var(--color-ink)]">{activeRoom?.code || 'Online'}</strong>{' '}
+                {activeRoom ? `(${effectiveCapacity}/${totalSeats})` : ''}
               </span>
               {disabledSeatsSet.size > 0 && (
                 <>
                   <span>•</span>
                   <span className="text-amber-700 dark:text-amber-400 font-semibold">
-                    {disabledSeatsSet.size} ghế hỏng đã khóa
+                    {disabledSeatsSet.size} ghế hỏng
                   </span>
                 </>
               )}
-              <span>•</span>
-              <span>Thời lượng: {session.durationMinutes || 60} phút</span>
+              <span className="hidden sm:inline">•</span>
+              <span className="hidden sm:inline">Thời lượng: {session.durationMinutes || 60} phút</span>
             </div>
-            <h2 id="candidate-manager-title" className="text-xl font-bold text-[var(--color-ink)] flex items-center space-x-3">
-              <span>Quản lý Thí sinh & Lập Số Báo Danh (SBD)</span>
+            <h2 id="candidate-manager-title" className="text-base sm:text-xl font-bold text-[var(--color-ink)] leading-snug truncate">
+              Quản lý Thí sinh &amp; Lập Số Báo Danh (SBD)
             </h2>
-            <p className="text-xs text-[var(--color-ink-2)]">{session.title}</p>
+            <p className="text-xs text-[var(--color-ink-2)] line-clamp-1">{session.title}</p>
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex items-center space-x-1.5 sm:space-x-3 shrink-0">
             <button
               type="button"
               onClick={fetchSessionDetails}
@@ -595,10 +595,12 @@ export function CandidateManagerModal({
             <button
               type="button"
               onClick={handlePrintList}
-              className="flex items-center space-x-1.5 px-3 py-2 bg-[var(--color-paper)] hover:opacity-90 text-[var(--color-ink)] rounded-xl text-xs font-semibold transition border border-[var(--color-rule)] cursor-pointer"
+              aria-label="In danh sách ca thi"
+              title="In Danh Sách Ca Thi"
+              className="flex items-center space-x-1.5 p-2 sm:px-3 sm:py-2 bg-[var(--color-paper)] hover:opacity-90 text-[var(--color-ink)] rounded-xl text-xs font-semibold transition border border-[var(--color-rule)] cursor-pointer"
             >
-              <Printer className="w-4 h-4 text-[var(--color-ink-2)]" aria-hidden="true" />
-              <span>In Danh Sách Ca Thi</span>
+              <Printer className="w-4 h-4 text-[var(--color-ink-2)] shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">In Danh Sách Ca Thi</span>
             </button>
             <button
               type="button"
@@ -611,47 +613,49 @@ export function CandidateManagerModal({
           </div>
         </div>
 
+        {/* Scrollable Modal Body */}
+        <div data-testid="candidate-modal-scroll" className="flex-1 min-h-[220px] overflow-y-auto">
         {/* Stats Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-[var(--color-paper-2)]/60 border-b border-[var(--color-rule)]">
-          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-3 flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-[var(--color-electric)]/10 flex items-center justify-center text-blue-700 dark:text-[var(--color-azure)]">
+        <div className="grid grid-cols-4 gap-1.5 p-2.5 sm:gap-3 sm:p-4 bg-[var(--color-paper-2)]/60 border-b border-[var(--color-rule)]">
+          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl sm:rounded-2xl p-2 sm:p-3 flex items-center justify-center sm:justify-start sm:space-x-3 text-center sm:text-left">
+            <div className="hidden sm:flex w-10 h-10 rounded-xl bg-[var(--color-electric)]/10 items-center justify-center text-blue-700 dark:text-[var(--color-azure)] shrink-0">
               <Users className="w-5 h-5" aria-hidden="true" />
             </div>
-            <div>
-              <p className="text-[11px] text-[var(--color-ink-2)] font-medium">Tổng Thí Sinh</p>
-              <p className="text-lg font-bold text-[var(--color-ink)]">
-                {totalCount} {effectiveCapacity !== null ? `/ ${effectiveCapacity}` : ''}
+            <div className="min-w-0">
+              <p className="text-[10px] sm:text-[11px] text-[var(--color-ink-2)] font-medium truncate">Tổng TS</p>
+              <p className="text-sm sm:text-lg font-bold text-[var(--color-ink)] font-mono tabular-nums">
+                {totalCount}{effectiveCapacity !== null ? `/${effectiveCapacity}` : ''}
               </p>
             </div>
           </div>
 
-          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-3 flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
+          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl sm:rounded-2xl p-2 sm:p-3 flex items-center justify-center sm:justify-start sm:space-x-3 text-center sm:text-left">
+            <div className="hidden sm:flex w-10 h-10 rounded-xl bg-emerald-500/10 items-center justify-center text-emerald-700 dark:text-emerald-400 shrink-0">
               <ShieldCheck className="w-5 h-5" aria-hidden="true" />
             </div>
-            <div>
-              <p className="text-[11px] text-[var(--color-ink-2)] font-medium">Đã xác thực</p>
-              <p className="text-lg font-bold text-emerald-700 dark:text-emerald-400">{kycCount}</p>
+            <div className="min-w-0">
+              <p className="text-[10px] sm:text-[11px] text-[var(--color-ink-2)] font-medium truncate">Đã KYC</p>
+              <p className="text-sm sm:text-lg font-bold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">{kycCount}</p>
             </div>
           </div>
 
-          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-3 flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/10 flex items-center justify-center text-amber-700 dark:text-amber-400">
+          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl sm:rounded-2xl p-2 sm:p-3 flex items-center justify-center sm:justify-start sm:space-x-3 text-center sm:text-left">
+            <div className="hidden sm:flex w-10 h-10 rounded-xl bg-amber-500/10 items-center justify-center text-amber-700 dark:text-amber-400 shrink-0">
               <AlertTriangle className="w-5 h-5" aria-hidden="true" />
             </div>
-            <div>
-              <p className="text-[11px] text-[var(--color-ink-2)] font-medium">Chưa xác thực</p>
-              <p className="text-lg font-bold text-amber-700 dark:text-amber-400">{notKycCount}</p>
+            <div className="min-w-0">
+              <p className="text-[10px] sm:text-[11px] text-[var(--color-ink-2)] font-medium truncate">Chưa KYC</p>
+              <p className="text-sm sm:text-lg font-bold text-amber-700 dark:text-amber-400 font-mono tabular-nums">{notKycCount}</p>
             </div>
           </div>
 
-          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl p-3 flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-[var(--color-electric)]/10 flex items-center justify-center text-blue-700 dark:text-[var(--color-azure)]">
+          <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl sm:rounded-2xl p-2 sm:p-3 flex items-center justify-center sm:justify-start sm:space-x-3 text-center sm:text-left">
+            <div className="hidden sm:flex w-10 h-10 rounded-xl bg-[var(--color-electric)]/10 items-center justify-center text-blue-700 dark:text-[var(--color-azure)] shrink-0">
               <ShieldCheck className="w-5 h-5" aria-hidden="true" />
             </div>
-            <div>
-              <p className="text-[11px] text-[var(--color-ink-2)] font-medium">Tỷ lệ sẵn sàng</p>
-              <p className="text-lg font-bold text-cyan-700 dark:text-cyan-400">
+            <div className="min-w-0">
+              <p className="text-[10px] sm:text-[11px] text-[var(--color-ink-2)] font-medium truncate">Sẵn sàng</p>
+              <p className="text-sm sm:text-lg font-bold text-cyan-700 dark:text-cyan-400 font-mono tabular-nums">
                 {totalCount > 0 ? Math.round((kycCount / totalCount) * 100) : 0}%
               </p>
             </div>
@@ -659,7 +663,7 @@ export function CandidateManagerModal({
         </div>
 
         {/* Action Controls & Batch Tools */}
-        <div className="p-4 border-b border-[var(--color-rule)] bg-[var(--color-paper)] flex flex-wrap items-center justify-between gap-3">
+        <div className="p-2.5 sm:p-4 border-b border-[var(--color-rule)] bg-[var(--color-paper)] flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[280px]">
             <div className="relative flex-1 max-w-sm">
               <Search className="w-4 h-4 text-[var(--color-ink-2)] absolute left-3 top-2.5 pointer-events-none" aria-hidden="true" />
@@ -1092,6 +1096,11 @@ export function CandidateManagerModal({
                         • {fileParseResult.scheduleConflicts.length} SV trùng lịch thi (bỏ qua)
                       </span>
                     )}
+                    {fileParseResult.duplicatesInFile?.length > 0 && (
+                      <span className="text-amber-700 dark:text-amber-400">
+                        • {fileParseResult.duplicatesInFile.length} dòng trùng trong file (đã bỏ qua bản lặp)
+                      </span>
+                    )}
                     {fileParseResult.notFound?.length > 0 && (
                       <span className="text-rose-700 dark:text-rose-400">
                         • {fileParseResult.notFound.length} dòng chưa có trong DB (bỏ qua)
@@ -1131,6 +1140,17 @@ export function CandidateManagerModal({
                   </div>
                 )}
 
+                {fileParseResult.duplicatesInFile?.length > 0 && (
+                  <div className="max-h-24 overflow-y-auto p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-800 dark:text-amber-300 space-y-0.5">
+                    <div className="font-bold">Các dòng bị trùng lặp ngay trong file tải lên (đã giữ bản đầu tiên):</div>
+                    {fileParseResult.duplicatesInFile.map((dup: any, i: number) => (
+                      <div key={i}>
+                        Dòng {dup.rowNumber}: {dup.studentCode || dup.email || '—'} {dup.fullName ? `(${dup.fullName})` : ''}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {fileParseResult.scheduleConflicts?.length > 0 && (
                   <div className="max-h-24 overflow-y-auto p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-800 dark:text-amber-300 space-y-0.5">
                     <div className="font-bold">Sinh viên bị trùng giờ thi với ca khác (đã bỏ qua):</div>
@@ -1145,7 +1165,7 @@ export function CandidateManagerModal({
         )}
 
         {/* Candidate Table Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+        <div className="p-4 sm:p-6 space-y-4">
           {loading ? (
             <div className="py-20 text-center text-[var(--color-ink-2)] space-y-2">
               <RefreshCw className="w-8 h-8 mx-auto animate-spin text-cyan-600 dark:text-cyan-400" aria-hidden="true" />
@@ -1178,7 +1198,7 @@ export function CandidateManagerModal({
               </div>
             </div>
           ) : (
-            <div className="border border-[var(--color-rule)] rounded-2xl overflow-hidden bg-[var(--color-paper)] shadow-sm">
+            <div className="border border-[var(--color-rule)] rounded-2xl overflow-x-auto bg-[var(--color-paper)] shadow-sm">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--color-paper-2)] border-b border-[var(--color-rule)] text-[var(--color-ink-2)] uppercase font-semibold text-[11px] tracking-wider">
@@ -1374,10 +1394,11 @@ export function CandidateManagerModal({
             </div>
           )}
         </div>
+        </div>
 
         {/* Modal Footer */}
-        <div className="p-4 border-t border-[var(--color-rule)] bg-[var(--color-paper-2)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="text-[var(--color-ink-2)] flex items-center space-x-2">
+        <div className="px-4 py-3 sm:p-4 border-t border-[var(--color-rule)] bg-[var(--color-paper-2)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 text-xs shrink-0">
+          <div className="text-[var(--color-ink-2)] hidden sm:flex items-center space-x-2">
             <Shield className="w-4 h-4 text-cyan-700 dark:text-cyan-400 shrink-0" aria-hidden="true" />
             <span>
               Số báo danh (SBD) và vị trí bàn thi được chuẩn hóa cho camera AI đối soát và hiển thị trên sơ đồ phòng thi 3D.
@@ -1387,7 +1408,7 @@ export function CandidateManagerModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 bg-[var(--color-paper)] border border-[var(--color-rule)] hover:opacity-90 text-[var(--color-ink)] rounded-xl text-xs font-semibold transition cursor-pointer"
+            className="w-full sm:w-auto px-4 py-2 bg-[var(--color-paper)] border border-[var(--color-rule)] hover:opacity-90 text-[var(--color-ink)] rounded-xl text-xs font-semibold transition cursor-pointer shrink-0"
           >
             Đóng cửa sổ
           </button>

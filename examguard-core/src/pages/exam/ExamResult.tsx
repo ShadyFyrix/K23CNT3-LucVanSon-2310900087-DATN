@@ -33,12 +33,17 @@ import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface QuestionFeedback {
   stt: number;
+  questionId?: string;
   type: string;
   content: string;
   options: string[];
   studentAnswer: any;
   correctAnswer: any;
-  isCorrect: boolean;
+  correctAnswers?: number[];
+  selectionMode?: 'SINGLE' | 'MULTIPLE' | 'ALTERNATIVE';
+  scoringMode?: 'ALL_OR_NOTHING' | 'PARTIAL_CREDIT' | 'PARTIAL_NEGATIVE';
+  codeLanguage?: string;
+  isCorrect: boolean | null;
   scoreEarned: number;
   maxScore: number;
   explanation: string;
@@ -658,7 +663,7 @@ export default function ExamResult() {
       <div className="max-w-6xl mx-auto space-y-6">
 
         {/* ── TOP HEADER VÀ ROLE SWITCHER ── */}
-        <div className="rounded-2xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <header className="rounded-2xl bg-[var(--color-paper-2)] border border-[var(--color-rule)] p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center space-x-3">
             <button
               type="button"
@@ -708,8 +713,9 @@ export default function ExamResult() {
               </span>
             )}
           </div>
-        </div>
+        </header>
 
+        <main className="space-y-6">
         {/* ══════════════════════════════════════════════════════════════════════════ */}
         {/* PHÂN HỆ 1: CHẾ ĐỘ GIẢNG VIÊN (LECTURER VIEW)                              */}
         {/* ══════════════════════════════════════════════════════════════════════════ */}
@@ -1821,17 +1827,115 @@ export default function ExamResult() {
 
                   {studentResult.questions.map((q, idx) => {
                     const isCorrect = q.isCorrect;
-                    const letterStudent = q.studentAnswer !== undefined && q.studentAnswer !== null
-                      ? String.fromCharCode(65 + Number(q.studentAnswer))
-                      : 'Chưa chọn';
+                    const scoreNum = Number(q.scoreEarned ?? 0);
+                    const maxScoreNum = Number(q.maxScore ?? 0);
+                    const isPartialCredit =
+                      isCorrect === false &&
+                      scoreNum > 0 &&
+                      (maxScoreNum <= 0 || scoreNum < maxScoreNum);
 
-                    let officialDisplay = '';
-                    if (Array.isArray(q.correctAnswer)) {
-                      officialDisplay = q.correctAnswer.map((n: number) => String.fromCharCode(65 + n)).join(', ');
-                    } else if (q.correctAnswer !== null && q.correctAnswer !== undefined) {
-                      officialDisplay = String.fromCharCode(65 + Number(q.correctAnswer));
-                    } else {
-                      officialDisplay = 'Chấm thủ công';
+                    const hasOptions = Array.isArray(q.options) && q.options.length > 0;
+
+                    const correctOptionIndices: number[] = (() => {
+                      if (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0) {
+                        return [...new Set(q.correctAnswers.map(Number).filter((n) => Number.isInteger(n) && n >= 0))].sort((a, b) => a - b);
+                      }
+                      if (Array.isArray(q.correctAnswer) && q.correctAnswer.length > 0 && q.type !== 'FILL_IN_BLANK') {
+                        return [...new Set(q.correctAnswer.map(Number).filter((n) => Number.isInteger(n) && n >= 0))].sort((a, b) => a - b);
+                      }
+                      if (
+                        q.correctAnswer !== null &&
+                        q.correctAnswer !== undefined &&
+                        q.correctAnswer !== '' &&
+                        !Array.isArray(q.correctAnswer) &&
+                        !Number.isNaN(Number(q.correctAnswer))
+                      ) {
+                        const n = Number(q.correctAnswer);
+                        return Number.isInteger(n) && n >= 0 ? [n] : [];
+                      }
+                      return [];
+                    })();
+
+                    const pickedOptionIndices: number[] = (() => {
+                      if (!hasOptions) return [];
+                      if (Array.isArray(q.studentAnswer)) {
+                        return [
+                          ...new Set(
+                            q.studentAnswer
+                              .filter((v: any) => v !== null && v !== undefined && v !== '' && !Number.isNaN(Number(v)))
+                              .map(Number)
+                              .filter((n: number) => Number.isInteger(n) && n >= 0)
+                          ),
+                        ].sort((a, b) => a - b);
+                      }
+                      if (typeof q.studentAnswer === 'number' && Number.isInteger(q.studentAnswer) && q.studentAnswer >= 0) {
+                        return [q.studentAnswer];
+                      }
+                      if (typeof q.studentAnswer === 'string' && /^\d+$/.test(q.studentAnswer.trim())) {
+                        return [Number(q.studentAnswer.trim())];
+                      }
+                      return [];
+                    })();
+
+                    const submittedCode: string =
+                      q.type === 'CODING_PROBLEM'
+                        ? typeof q.studentAnswer === 'string'
+                          ? q.studentAnswer
+                          : typeof q.studentAnswer === 'object' && q.studentAnswer !== null
+                          ? String(q.studentAnswer.code || q.studentAnswer.text || '')
+                          : ''
+                        : '';
+
+                    let letterStudent = 'Chưa chọn';
+                    if (hasOptions) {
+                      letterStudent =
+                        pickedOptionIndices.length > 0
+                          ? pickedOptionIndices.map((n) => String.fromCharCode(65 + n)).join(', ')
+                          : 'Chưa chọn';
+                    } else if (q.type === 'CODING_PROBLEM') {
+                      letterStudent =
+                        submittedCode.trim().length > 0
+                          ? `Đã nộp mã nguồn (${submittedCode.trim().split(/\r?\n/).length} dòng)`
+                          : 'Chưa nộp mã nguồn';
+                    } else if (q.type === 'FILL_IN_BLANK') {
+                      if (Array.isArray(q.studentAnswer)) {
+                        letterStudent = q.studentAnswer.some((s: any) => String(s ?? '').trim())
+                          ? q.studentAnswer.map((s: any) => String(s ?? '').trim() || '___').join(' | ')
+                          : 'Chưa điền';
+                      } else if (typeof q.studentAnswer === 'string' && q.studentAnswer.trim()) {
+                        letterStudent = q.studentAnswer.trim();
+                      } else {
+                        letterStudent = 'Chưa điền';
+                      }
+                    } else if (typeof q.studentAnswer === 'object' && q.studentAnswer !== null && !Array.isArray(q.studentAnswer)) {
+                      if (q.studentAnswer.fileName) {
+                        letterStudent = `Đã nộp tệp (${q.studentAnswer.fileName})`;
+                      } else if (q.studentAnswer.text && String(q.studentAnswer.text).trim()) {
+                        letterStudent = 'Đã nộp bài tự luận';
+                      } else {
+                        letterStudent = 'Chưa nộp';
+                      }
+                    } else if (typeof q.studentAnswer === 'string') {
+                      const trimmed = q.studentAnswer.trim();
+                      letterStudent = trimmed ? (trimmed.length > 80 ? `${trimmed.slice(0, 80)}…` : trimmed) : 'Chưa trả lời';
+                    }
+
+                    let officialDisplay = 'Chấm thủ công';
+                    if (hasOptions && correctOptionIndices.length > 0) {
+                      officialDisplay = correctOptionIndices.map((n) => String.fromCharCode(65 + n)).join(', ');
+                    } else if (q.type === 'FILL_IN_BLANK' && Array.isArray(q.correctAnswer) && q.correctAnswer.length > 0) {
+                      officialDisplay = q.correctAnswer.join(' | ');
+                    } else if (q.type === 'CODING_PROBLEM') {
+                      officialDisplay = 'Chấm tự động theo Test Case';
+                    } else if (
+                      q.correctAnswer !== null &&
+                      q.correctAnswer !== undefined &&
+                      q.correctAnswer !== '' &&
+                      !Array.isArray(q.correctAnswer)
+                    ) {
+                      officialDisplay = !Number.isNaN(Number(q.correctAnswer))
+                        ? String.fromCharCode(65 + Number(q.correctAnswer))
+                        : String(q.correctAnswer);
                     }
 
                     return (
@@ -1840,6 +1944,8 @@ export default function ExamResult() {
                         className={`bg-[var(--color-paper-2)] border rounded-2xl p-5 shadow-2xs transition-colors ${
                           isCorrect
                             ? 'border-emerald-500/35'
+                            : isPartialCredit
+                            ? 'border-amber-500/35'
                             : isCorrect === false
                             ? 'border-rose-500/35'
                             : 'border-[var(--color-rule)]'
@@ -1853,10 +1959,15 @@ export default function ExamResult() {
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>Đúng (+{q.scoreEarned}đ)</span>
                               </span>
+                            ) : isPartialCredit ? (
+                              <span className="flex items-center space-x-1 text-amber-700 dark:text-amber-300 text-xs font-semibold bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/30">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Đạt một phần (+{q.scoreEarned}đ / {q.maxScore}đ)</span>
+                              </span>
                             ) : isCorrect === false ? (
                               <span className="flex items-center space-x-1 text-rose-700 dark:text-rose-400 text-xs font-semibold bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/25">
                                 <XCircle className="w-3.5 h-3.5" />
-                                <span>Sai (0đ / {q.maxScore}đ)</span>
+                                <span>Sai ({scoreNum > 0 ? `+${q.scoreEarned}đ` : '0đ'} / {q.maxScore}đ)</span>
                               </span>
                             ) : (
                               <span className="text-[var(--color-ink-2)] text-xs bg-[var(--color-paper-3)] border border-[var(--color-rule)] px-2 py-0.5 rounded">Tự luận / Đang chấm</span>
@@ -1903,14 +2014,12 @@ export default function ExamResult() {
                           {q.content}
                         </p>
 
-                        {q.options && q.options.length > 0 && (
+                        {hasOptions && (
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2 my-3">
                             {q.options.map((opt, optIdx) => {
                               const optLetter = String.fromCharCode(65 + optIdx);
-                              const isUserPicked = Number(q.studentAnswer) === optIdx;
-                              const isActualCorrect = Array.isArray(q.correctAnswer)
-                                ? q.correctAnswer.includes(optIdx)
-                                : Number(q.correctAnswer) === optIdx;
+                              const isUserPicked = pickedOptionIndices.includes(optIdx);
+                              const isActualCorrect = correctOptionIndices.includes(optIdx);
 
                               let badgeClass = 'bg-[var(--color-paper)] border-[var(--color-rule)] text-[var(--color-ink-2)]';
                               if (isActualCorrect) {
@@ -1939,7 +2048,40 @@ export default function ExamResult() {
                           </div>
                         )}
 
-                        {q.studentAnswer && typeof q.studentAnswer === 'object' && !Array.isArray(q.studentAnswer) && (q.studentAnswer.fileUrl || q.studentAnswer.text) && (
+                        {q.type === 'CODING_PROBLEM' && (
+                          <div className="my-3 rounded-xl border border-slate-800 bg-slate-950 overflow-hidden">
+                            <div className="px-3.5 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+                              <span className="font-semibold">
+                                {(!isStudentRole || previewStudentInfo) ? 'Mã nguồn thí sinh đã nộp' : 'Mã nguồn bài làm của bạn'}
+                              </span>
+                              {q.codeLanguage && (
+                                <span className="uppercase font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">
+                                  {q.codeLanguage}
+                                </span>
+                              )}
+                            </div>
+                            {submittedCode.trim().length > 0 ? (
+                              <pre className="p-3.5 text-xs font-mono text-slate-100 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-80 custom-scrollbar">
+                                <code>{submittedCode}</code>
+                              </pre>
+                            ) : (
+                              <div className="p-3.5 text-xs text-slate-400 italic">
+                                Thí sinh chưa nộp mã nguồn cho câu hỏi này.
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {q.type === 'ESSAY' && typeof q.studentAnswer === 'string' && q.studentAnswer.trim().length > 0 && (
+                          <div className="my-3 p-3.5 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] text-xs whitespace-pre-wrap text-[var(--color-ink)]">
+                            {q.studentAnswer}
+                          </div>
+                        )}
+
+                        {typeof q.studentAnswer === 'object' &&
+                          q.studentAnswer !== null &&
+                          !Array.isArray(q.studentAnswer) &&
+                          Boolean(q.studentAnswer.fileUrl || q.studentAnswer.text) && (
                           <div className="my-3 p-3.5 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] space-y-2.5 text-xs">
                             {q.studentAnswer.text && (
                               <div className="whitespace-pre-wrap text-[var(--color-ink)] bg-[var(--color-paper-2)] p-2.5 rounded-lg border border-[var(--color-rule)]">
@@ -2011,15 +2153,25 @@ export default function ExamResult() {
                         )}
 
                         <div className="bg-[var(--color-paper)] rounded-xl p-3 text-xs space-y-1.5 border border-[var(--color-rule)] mt-3">
-                          <div className="flex justify-between">
-                            <span className="text-[var(--color-ink-2)]">{(!isStudentRole || previewStudentInfo) ? 'Lựa chọn của thí sinh:' : 'Lựa chọn của bạn:'}</span>
-                            <span className={`font-bold ${isCorrect ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                          <div className="flex justify-between gap-3">
+                            <span className="text-[var(--color-ink-2)] shrink-0">{(!isStudentRole || previewStudentInfo) ? 'Lựa chọn của thí sinh:' : 'Lựa chọn của bạn:'}</span>
+                            <span
+                              className={`font-bold text-right ${
+                                isCorrect
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : isPartialCredit
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : isCorrect === null
+                                  ? 'text-[var(--color-ink)]'
+                                  : 'text-rose-700 dark:text-rose-400'
+                              }`}
+                            >
                               {letterStudent}
                             </span>
                           </div>
-                          <div className="flex justify-between">
-                            <span className="text-[var(--color-ink-2)]">Đáp án chính thức:</span>
-                            <span className="font-bold text-cyan-700 dark:text-cyan-400">{officialDisplay}</span>
+                          <div className="flex justify-between gap-3">
+                            <span className="text-[var(--color-ink-2)] shrink-0">Đáp án chính thức:</span>
+                            <span className="font-bold text-right text-cyan-700 dark:text-cyan-400">{officialDisplay}</span>
                           </div>
                         </div>
 
@@ -2238,6 +2390,7 @@ export default function ExamResult() {
             )}
           </div>
         )}
+        </main>
 
         {/* ── MODAL TẠO MẪU ĐƠN PHÚC KHẢO ── */}
         <Modal

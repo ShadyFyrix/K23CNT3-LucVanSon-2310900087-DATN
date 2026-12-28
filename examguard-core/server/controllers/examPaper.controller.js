@@ -82,12 +82,34 @@ function normalizeIncomingQuestion(q, idx) {
     correctAnswer: corrValue,
     correctAnswers: corrList,
     selectionMode: q.selectionMode || (corrList.length > 1 ? 'MULTIPLE' : 'SINGLE'),
-    scoringMode: q.scoringMode || 'ALL_OR_NOTHING',
+    scoringMode: ['ALL_OR_NOTHING', 'PARTIAL_CREDIT', 'PARTIAL_NEGATIVE'].includes(q.scoringMode)
+      ? q.scoringMode
+      : 'ALL_OR_NOTHING',
     score: Number(q.score) > 0 ? Number(q.score) : 0.5,
     minWords: Number(q.minWords) || 0,
     submissionMethod: q.submissionMethod || (qType === 'ESSAY' ? 'TEXT_EDITOR' : 'AUTO'),
     allowAttachment: q.allowAttachment !== undefined ? Boolean(q.allowAttachment) : true,
+    attachments: Array.isArray(q.attachments)
+      ? q.attachments
+          .filter((att) => att && typeof att.fileUrl === 'string' && att.fileUrl.trim() && typeof att.fileName === 'string' && att.fileName.trim())
+          .slice(0, 10)
+          .map((att) => ({
+            fileName: String(att.fileName).trim().slice(0, 220),
+            fileUrl: String(att.fileUrl).trim(),
+            fileSize: Math.max(0, Number(att.fileSize) || 0),
+            mimeType: String(att.mimeType || '').trim().slice(0, 120)
+          }))
+      : [],
     explanation: q.explanation || '',
+    difficulty: ['EASY', 'MEDIUM', 'HARD'].includes(String(q.difficulty || '').trim().toUpperCase())
+      ? String(q.difficulty).trim().toUpperCase()
+      : 'MEDIUM',
+    chapter: typeof q.chapter === 'string' ? q.chapter.trim().slice(0, 160) : '',
+    tags: Array.isArray(q.tags)
+      ? [...new Set(q.tags.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 15)
+      : typeof q.tags === 'string' && q.tags.trim()
+      ? [...new Set(q.tags.split(',').map((t) => t.trim()).filter(Boolean))].slice(0, 15)
+      : [],
     gradingGuide: q.gradingGuide || '',
     timeLimitSeconds: q.timeLimitSeconds ? Number(q.timeLimitSeconds) : 20,
     blankTemplate: q.blankTemplate || '',
@@ -109,6 +131,20 @@ exports.uploadPaperFile = async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'Chưa có file đề thi nào được tải lên!' });
+    }
+    const diskSize =
+      req.file.path && fs.existsSync(req.file.path)
+        ? fs.statSync(req.file.path).size
+        : req.file.size;
+    if (!diskSize || diskSize <= 0) {
+      try {
+        if (req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+      return res.status(422).json({
+        success: false,
+        code: 'EMPTY_FILE',
+        message: 'Tệp tải lên rỗng (0 byte). Vui lòng chọn tệp đề thi hợp lệ!'
+      });
     }
     const fileUrl = `/uploads/exam-papers/${req.file.filename}`;
 
@@ -192,6 +228,20 @@ exports.uploadQuestionMedia = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'Chưa có tệp media nào được tải lên!' });
     }
+    const diskSize =
+      req.file.path && fs.existsSync(req.file.path)
+        ? fs.statSync(req.file.path).size
+        : req.file.size;
+    if (!diskSize || diskSize <= 0) {
+      try {
+        if (req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+      return res.status(422).json({
+        success: false,
+        code: 'EMPTY_FILE',
+        message: 'Tệp tải lên rỗng (0 byte). Vui lòng chọn tệp media hợp lệ!'
+      });
+    }
     return res.json({
       success: true,
       message: 'Tải lên tệp media thành công!',
@@ -202,6 +252,96 @@ exports.uploadQuestionMedia = async (req, res) => {
         mimeType: req.file.mimetype
       }
     });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// 1b-2. Tải lên & tải xuống tệp nguyên liệu / tài liệu đính kèm riêng cho từng câu hỏi (VD: dữ liệu thực hành .xlsx, .pptx, .png, .sql, .zip)
+exports.uploadQuestionAttachment = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Chưa có tệp tài liệu nguyên liệu nào được tải lên!' });
+    }
+    const diskSize =
+      req.file.path && fs.existsSync(req.file.path)
+        ? fs.statSync(req.file.path).size
+        : req.file.size;
+    if (!diskSize || diskSize <= 0) {
+      try {
+        if (req.file.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      } catch (_) {}
+      return res.status(422).json({
+        success: false,
+        code: 'EMPTY_FILE',
+        message: 'Tệp tải lên rỗng (0 byte). Vui lòng chọn tệp tài liệu hợp lệ!'
+      });
+    }
+
+    // Kiểm tra Magic Bytes đầu tệp để chặn mã thực thi PE/Windows (.exe/.dll) đổi đuôi giả mạo
+    if (req.file.path && fs.existsSync(req.file.path)) {
+      const fd = fs.openSync(req.file.path, 'r');
+      const headBuf = Buffer.alloc(4);
+      const bytesRead = fs.readSync(fd, headBuf, 0, 4, 0);
+      fs.closeSync(fd);
+      if (bytesRead >= 2 && headBuf[0] === 0x4d && headBuf[1] === 0x5a) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch (_) {}
+        return res.status(400).json({
+          success: false,
+          code: 'EXECUTABLE_DISGUISED',
+          message: 'Từ chối tệp thực thi nhị phân (PE/MZ) giả mạo phần mở rộng!'
+        });
+      }
+    }
+
+    const originalName = Buffer.from(req.file.originalname || 'tai-lieu', 'latin1').toString('utf8');
+    // Chỉ dùng chuyển đổi latin1->utf8 khi chuỗi gốc bị mojibake và bản giải mã không chứa ký tự lỗi U+FFFD
+    const safeDisplayName =
+      /[\u0080-\u00ff]/.test(req.file.originalname || '') && !originalName.includes('\ufffd')
+        ? originalName
+        : req.file.originalname;
+
+    return res.json({
+      success: true,
+      message: 'Tải lên tệp tài liệu câu hỏi thành công!',
+      data: {
+        fileUrl: `/api/exam/question-attachment/${encodeURIComponent(req.file.filename)}`,
+        fileName: safeDisplayName,
+        fileSize: diskSize,
+        mimeType: req.file.mimetype || 'application/octet-stream'
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+exports.downloadQuestionAttachment = async (req, res) => {
+  try {
+    const rawName = String(req.params.filename || '').trim();
+    const safeBase = path.basename(rawName);
+    if (!safeBase || safeBase !== rawName || safeBase.includes('..')) {
+      return res.status(400).json({ success: false, message: 'Tên tệp tài liệu không hợp lệ!' });
+    }
+
+    const attachmentsRoot = path.resolve(__dirname, '..', '..', 'uploads', 'question-attachments');
+    const targetPath = path.resolve(attachmentsRoot, safeBase);
+    if (!targetPath.startsWith(attachmentsRoot + path.sep) || !fs.existsSync(targetPath)) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tệp tài liệu đính kèm!' });
+    }
+
+    const requestedName = String(req.query.name || '').trim();
+    const downloadName = (requestedName || safeBase).replace(/[\r\n"]/g, '_').slice(0, 220);
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(downloadName)}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`
+    );
+    return res.sendFile(targetPath);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -643,16 +783,52 @@ exports.createExamPaper = async (req, res) => {
 // 3. Lấy danh sách đề thi
 exports.getExamPapers = async (req, res) => {
   try {
-    const { subject, status, search } = req.query;
+    const { subject, status, search, difficulty, chapter, tags } = req.query || {};
     const filter = {};
+    const andConds = [];
     if (subject) filter.subject = subject;
     if (status) filter.status = status;
-    if (search) {
-      const safeSearch = escapeRegex(search);
-      filter.$or = [
-        { code: { $regex: safeSearch, $options: 'i' } },
-        { title: { $regex: safeSearch, $options: 'i' } }
-      ];
+    if (search && String(search).trim()) {
+      const safeSearch = escapeRegex(String(search).trim());
+      andConds.push({
+        $or: [
+          { code: { $regex: safeSearch, $options: 'i' } },
+          { title: { $regex: safeSearch, $options: 'i' } },
+          { 'questions.chapter': { $regex: safeSearch, $options: 'i' } },
+          { 'questions.tags': { $regex: safeSearch, $options: 'i' } }
+        ]
+      });
+    }
+    if (difficulty && String(difficulty).trim()) {
+      const validDiffs = String(difficulty)
+        .split(',')
+        .map((d) => d.trim().toUpperCase())
+        .filter((d) => ['EASY', 'MEDIUM', 'HARD'].includes(d));
+      if (validDiffs.length === 1) {
+        andConds.push({ 'questions.difficulty': validDiffs[0] });
+      } else if (validDiffs.length > 1) {
+        andConds.push({ 'questions.difficulty': { $in: validDiffs } });
+      }
+    }
+    if (chapter && String(chapter).trim()) {
+      const safeChapter = escapeRegex(String(chapter).trim());
+      andConds.push({ 'questions.chapter': { $regex: safeChapter, $options: 'i' } });
+    }
+    if (tags) {
+      const rawTagList = Array.isArray(tags)
+        ? tags
+        : String(tags).split(',');
+      const tagRegexes = rawTagList
+        .map((t) => String(t || '').trim())
+        .filter(Boolean)
+        .slice(0, 20)
+        .map((t) => new RegExp(escapeRegex(t), 'i'));
+      if (tagRegexes.length > 0) {
+        andConds.push({ 'questions.tags': { $in: tagRegexes } });
+      }
+    }
+    if (andConds.length > 0) {
+      filter.$and = andConds;
     }
 
     const papers = await ExamPaper.find(filter)
@@ -768,6 +944,13 @@ exports.updateExamPaper = async (req, res) => {
 exports.deleteExamPaper = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!id || !mongoose.Types.ObjectId.isValid(String(id))) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_EXAM_PAPER_ID',
+        message: 'ID đề thi không hợp lệ!'
+      });
+    }
     const paper = await ExamPaper.findById(id);
     if (!paper) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy đề thi!' });
@@ -775,8 +958,9 @@ exports.deleteExamPaper = async (req, res) => {
 
     const usedSessionsCount = await ExamSession.countDocuments({ examPaper: id });
     if (usedSessionsCount > 0) {
-      return res.status(400).json({
+      return res.status(409).json({
         success: false,
+        code: 'EXAM_PAPER_IN_USE',
         message: `Đề thi "${paper.code}" đang được gắn vào ${usedSessionsCount} ca thi, không thể xóa!`
       });
     }

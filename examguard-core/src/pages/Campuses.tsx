@@ -12,6 +12,17 @@ import { RoomLayoutConfigModal } from '../components/RoomLayoutConfigModal';
 import { toast } from 'react-hot-toast';
 import { AceternityPageBanner } from '../components/ui/aceternity-examguard';
 
+const ROOM_TYPE_LABELS: Record<string, string> = {
+  LAB_PC: 'Phòng máy thực hành',
+  Lab: 'Phòng máy thực hành',
+  BYOD_LAPTOP: 'Phòng thi Laptop (BYOD)',
+  Theory: 'Phòng thi Laptop (BYOD)',
+  ONLINE_QUIZ: 'Hội trường / Trắc nghiệm',
+  Meeting: 'Hội trường / Trắc nghiệm',
+  ONLINE_EXAM: 'Thi trực tuyến',
+  ONLINE: 'Thi trực tuyến',
+};
+
 export default function Campuses() {
   const [campuses, setCampuses] = useState<any[]>([]);
   const [rooms, setRooms] = useState<any[]>([]);
@@ -46,7 +57,10 @@ export default function Campuses() {
   const handleSaveCampus = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget);
-    const data = Object.fromEntries(formData);
+    const data: Record<string, any> = Object.fromEntries(formData);
+    if (String(data.manager || '').trim() === '') {
+      delete data.manager;
+    }
 
     try {
       const res = await apiClient.post('/campuses', data);
@@ -130,7 +144,7 @@ export default function Campuses() {
 
           {/* CỘT TRÁI: DANH SÁCH CƠ SỞ (CYBER GLASS BENTO) */}
           <div className="lg:col-span-4 space-y-4">
-            <h3 className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest px-2">Danh sách chi nhánh</h3>
+            <h2 className="text-xs font-mono font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest px-2">Danh sách chi nhánh</h2>
             <div className="space-y-3">
               {campuses.length === 0 ? (
                 <div className="p-8 rounded-2xl border border-dashed border-[var(--color-rule)] bg-[var(--color-paper-2)] text-center space-y-2">
@@ -161,7 +175,7 @@ export default function Campuses() {
                         <Building2 className="w-6 h-6" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <h4 className="font-bold text-slate-900 dark:text-white truncate text-base">{campus.name}</h4>
+                        <h3 className="font-bold text-slate-900 dark:text-white truncate text-base">{campus.name}</h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-1 truncate">
                           <MapPin className="w-3.5 h-3.5 text-[var(--color-azure)] shrink-0" /> {campus.address}
                         </p>
@@ -215,7 +229,7 @@ export default function Campuses() {
                             <Sliders className="w-4 h-4 text-[var(--color-azure)]" />
                           </button>
                         </div>
-                        <h5 className="font-bold text-[var(--color-ink)] text-base">{room.name}</h5>
+                        <h3 className="font-bold text-[var(--color-ink)] text-base">{room.name}</h3>
                       </div>
 
                       <div className="pt-4 border-t border-[var(--color-rule)] mt-4 space-y-2.5">
@@ -229,8 +243,8 @@ export default function Campuses() {
                         </div>
 
                         <div className="flex items-center flex-wrap gap-2 pt-1">
-                          <span className="text-[11px] font-bold text-[var(--color-azure)] bg-[var(--color-electric)]/15 border border-[var(--color-azure)]/30 px-3 py-1 rounded-full uppercase">
-                            {room.type || 'LAB_PC'}
+                          <span className="text-[11px] font-bold text-[var(--color-azure)] bg-[var(--color-electric)]/15 border border-[var(--color-azure)]/30 px-3 py-1 rounded-full">
+                            {ROOM_TYPE_LABELS[room.type] || room.type || 'Phòng máy thực hành'}
                           </span>
                           <span className="text-[11px] font-bold text-[var(--color-ink-2)] bg-[var(--color-paper)] border border-[var(--color-rule)] px-3 py-1 rounded-full">
                             Lối đi trung tâm
@@ -354,8 +368,8 @@ export default function Campuses() {
             <div className="space-y-1.5">
               <label htmlFor="room-type" className="text-xs font-bold text-slate-700 dark:text-slate-300">Loại phòng</label>
               <select id="room-type" name="type" className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none text-base sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
-                <option value="Lab">Phòng Lab Máy tính (LAB_PC)</option>
-                <option value="Theory">Phòng Thi Laptop (BYOD)</option>
+                <option value="Lab">Phòng máy thực hành</option>
+                <option value="Theory">Phòng thi Laptop (BYOD)</option>
                 <option value="Meeting">Hội trường / Trắc nghiệm chung</option>
               </select>
             </div>

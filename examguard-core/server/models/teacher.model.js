@@ -5,6 +5,7 @@ const TeacherSchema = new mongoose.Schema({
     type: String, 
     required: true,
     unique: true,
+    sparse: true,
     trim: true // VD: 'GV_CNTT_001'
   },
   fullName: {

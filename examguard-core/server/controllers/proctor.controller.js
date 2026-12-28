@@ -100,10 +100,15 @@ const {
 // 1. Lấy trạng thái Realtime Phòng thi (Sơ đồ bàn, thí sinh & vi phạm)
 exports.getLiveRoomState = async (req, res) => {
   try {
-    const data = await proctorService.getLiveRoomState(req.params.sessionId);
+    const data = await proctorService.getLiveRoomState(req.params.sessionId, req.user);
     return res.json({ success: true, data });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.message });
+    const status = error.status || (error.name === 'CastError' ? 400 : 500);
+    return res.status(status).json({
+      success: false,
+      code: error.code || (status === 400 ? 'INVALID_SESSION_ID' : 'LIVE_ROOM_ERROR'),
+      message: error.message
+    });
   }
 };
 
@@ -866,10 +871,38 @@ exports.setProctorOverride = async (req, res) => {
     if (!examStudent) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
     }
+    if (['SUSPENDED', 'SUBMITTED', 'COMPLETED', 'ABSENT'].includes(examStudent.status)) {
+      return res.status(409).json({
+        success: false,
+        code: examStudent.status === 'SUSPENDED' ? 'STUDENT_SUSPENDED' : 'EXAM_ALREADY_ENDED',
+        message:
+          examStudent.status === 'SUSPENDED'
+            ? 'Không thể tạm dừng giám sát AI cho thí sinh đã bị đình chỉ thi!'
+            : 'Không thể tạm dừng giám sát AI cho thí sinh đã nộp bài hoặc kết thúc thi!',
+      });
+    }
 
     const overrideUntil = new Date(Date.now() + minutes * 60 * 1000);
-    examStudent.proctorOverrideUntil = overrideUntil;
-    await examStudent.save();
+    if (
+      typeof ExamStudent.findOneAndUpdate === 'function' &&
+      (mongoose.connection.readyState === 1 || ExamStudent.findOneAndUpdate !== mongoose.Model.findOneAndUpdate)
+    ) {
+      const updated = await ExamStudent.findOneAndUpdate(
+        { _id: examStudent._id, status: { $nin: ['SUSPENDED', 'SUBMITTED', 'COMPLETED', 'ABSENT'] } },
+        { $set: { proctorOverrideUntil: overrideUntil } },
+        { returnDocument: 'after' }
+      );
+      if (!updated) {
+        return res.status(409).json({
+          success: false,
+          code: 'STUDENT_SUSPENDED',
+          message: 'Không thể tạm dừng giám sát AI vì thí sinh vừa bị đình chỉ hoặc đã nộp bài!',
+        });
+      }
+    } else {
+      examStudent.proctorOverrideUntil = overrideUntil;
+      await examStudent.save();
+    }
 
     // Thông báo realtime cho UI giám thị
     socketService.emitRoomBroadcast(examStudent.session, 'proctor:override_update', {
@@ -899,6 +932,16 @@ exports.addExtraTime = async (req, res) => {
     if (!examStudent) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
     }
+    if (['SUSPENDED', 'SUBMITTED', 'COMPLETED', 'ABSENT'].includes(examStudent.status)) {
+      return res.status(409).json({
+        success: false,
+        code: examStudent.status === 'SUSPENDED' ? 'STUDENT_SUSPENDED' : 'EXAM_ALREADY_ENDED',
+        message:
+          examStudent.status === 'SUSPENDED'
+            ? 'Không thể cộng bù giờ cho thí sinh đã bị đình chỉ thi!'
+            : 'Không thể cộng bù giờ cho thí sinh đã nộp bài hoặc kết thúc thi!',
+      });
+    }
 
     const minutesToAdd = Math.max(1, Math.min(15, Number(extraMinutes) || 5));
     const currentExtra = Math.max(0, Number(examStudent.extraTimeMinutes) || 0);
@@ -909,8 +952,28 @@ exports.addExtraTime = async (req, res) => {
       });
     }
     const appliedAdd = Math.min(minutesToAdd, 60 - currentExtra);
-    examStudent.extraTimeMinutes = currentExtra + appliedAdd;
-    await examStudent.save();
+    const nextExtraTotal = currentExtra + appliedAdd;
+    if (
+      typeof ExamStudent.findOneAndUpdate === 'function' &&
+      (mongoose.connection.readyState === 1 || ExamStudent.findOneAndUpdate !== mongoose.Model.findOneAndUpdate)
+    ) {
+      const updated = await ExamStudent.findOneAndUpdate(
+        { _id: examStudent._id, status: { $nin: ['SUSPENDED', 'SUBMITTED', 'COMPLETED', 'ABSENT'] } },
+        { $set: { extraTimeMinutes: nextExtraTotal } },
+        { returnDocument: 'after' }
+      );
+      if (!updated) {
+        return res.status(409).json({
+          success: false,
+          code: 'STUDENT_SUSPENDED',
+          message: 'Không thể cộng bù giờ vì thí sinh vừa bị đình chỉ hoặc đã nộp bài!',
+        });
+      }
+      examStudent.extraTimeMinutes = updated.extraTimeMinutes;
+    } else {
+      examStudent.extraTimeMinutes = nextExtraTotal;
+      await examStudent.save();
+    }
 
     socketService.emitRoomBroadcast(examStudent.session, 'student:extra_time', {
       examStudentId: examStudent._id,
@@ -1011,8 +1074,17 @@ exports.suspendCandidate = async (req, res) => {
 
     examStudent.status = 'SUSPENDED';
     examStudent.trustScore = 0;
+    examStudent.proctorOverrideUntil = null;
     examStudent.gradingNotes = `ĐÌNH CHỈ THI: ${reason || 'Vi phạm quy chế thi nghiêm trọng'}`;
     await examStudent.save();
+
+    socketService.emitStudentUpdate(examStudent.session, {
+      examStudentId: examStudent._id,
+      studentId: examStudent.student,
+      candidateCode: examStudent.candidateCode,
+      trustScore: 0,
+      status: 'SUSPENDED',
+    });
 
     socketService.emitRoomBroadcast(examStudent.session, 'student:suspended', {
       examStudentId: examStudent._id,
@@ -1054,7 +1126,7 @@ async function loadExamStudentForStaff(req, res) {
     res.status(403).json({ success: false, message: 'Chỉ cán bộ coi thi mới được xem dữ liệu giám sát màn hình!' });
     return null;
   }
-  if (!isExamOfficeUser(req.user) && !isUserAssignedToSession(req.user, es.session)) {
+  if (!isExamOfficeUser(req.user) && !(await isUserAssignedToSession(req.user, es.session))) {
     res.status(403).json({ success: false, message: 'Bạn không được phân công ca thi này!' });
     return null;
   }
@@ -1071,7 +1143,7 @@ exports.submitScreenSnapshot = async (req, res) => {
     if (!req.file || !req.file.buffer) {
       return res.status(400).json({ success: false, message: 'Thiếu ảnh snapshot (frame)!' });
     }
-    const examStudent = await ExamStudent.findById(sessionStudentId).populate('session');
+    const examStudent = await ExamStudent.findById(sessionStudentId).populate(['session', 'student']);
     if (!examStudent || !examStudent.session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
     }
@@ -1211,7 +1283,7 @@ exports.issueAgentToken = async (req, res) => {
     if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
       return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
     }
-    const examStudent = await ExamStudent.findById(sessionStudentId).populate('session');
+    const examStudent = await ExamStudent.findById(sessionStudentId).populate(['session', 'student']);
     if (!examStudent || !examStudent.session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
     }
@@ -1266,7 +1338,7 @@ exports.downloadAgentLauncher = async (req, res) => {
     if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
       return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
     }
-    const examStudent = await ExamStudent.findById(sessionStudentId).populate('session');
+    const examStudent = await ExamStudent.findById(sessionStudentId).populate(['session', 'student']);
     if (!examStudent || !examStudent.session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh!' });
     }
@@ -1613,12 +1685,51 @@ exports.logAntiCheatEvent = async (req, res) => {
 exports.getLiveStatistics = async (req, res) => {
   try {
     const { sessionId } = req.params;
+    const isFallbackLookup = !sessionId || sessionId === 'fallback_session' || sessionId === 'latest';
 
     let targetSessionId = null;
-    if (sessionId && mongoose.Types.ObjectId.isValid(sessionId)) {
-      targetSessionId = sessionId;
+    if (!isFallbackLookup) {
+      if (!mongoose.Types.ObjectId.isValid(sessionId)) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_SESSION_ID',
+          message: 'Mã định danh ca thi trên đường dẫn không hợp lệ!'
+        });
+      }
+      const existingSession = await ExamSession.findById(sessionId)
+        .select('_id proctor1 proctor2 inspector')
+        .lean();
+      if (!existingSession) {
+        return res.status(404).json({
+          success: false,
+          code: 'SESSION_NOT_FOUND',
+          message: 'Không tìm thấy ca thi yêu cầu!'
+        });
+      }
+      if (req.user && !isExamOfficeUser(req.user)) {
+        const allowed = await isUserAssignedToSession(req.user, existingSession);
+        if (!allowed) {
+          return res.status(403).json({
+            success: false,
+            code: 'PROCTOR_NOT_ASSIGNED',
+            message: 'Truy cập bị từ chối: Bạn không được phân công coi thi hoặc thanh tra cho ca thi này!'
+          });
+        }
+      }
+      targetSessionId = existingSession._id;
+    } else if (req.user && !isExamOfficeUser(req.user)) {
+      const assignedFilter = await proctorService.buildAssignedSessionFilter(req.user);
+      const latest = await ExamSession.findOne(assignedFilter).sort({ createdAt: -1 }).select('_id').lean();
+      if (!latest) {
+        return res.status(403).json({
+          success: false,
+          code: 'PROCTOR_NOT_ASSIGNED',
+          message: 'Truy cập bị từ chối: Bạn hiện chưa được phân công coi thi hoặc thanh tra cho ca thi nào!'
+        });
+      }
+      targetSessionId = latest._id;
     } else {
-      const latest = await ExamSession.findOne().sort({ createdAt: -1 });
+      const latest = await ExamSession.findOne().sort({ createdAt: -1 }).select('_id').lean();
       if (latest) targetSessionId = latest._id;
     }
 
@@ -1931,6 +2042,60 @@ exports.forceCheckIn = async (req, res) => {
   }
 };
 
+async function claimWebhookViolationCooldown(examStudentId, eventType, cooldownSec) {
+  const safeEventKey = String(eventType || 'UNKNOWN')
+    .replace(/[^A-Za-z0-9_-]/g, '_')
+    .slice(0, 64) || 'UNKNOWN';
+  const now = new Date();
+  const cooldownAgo = new Date(now.getTime() - Math.max(1, Number(cooldownSec) || 15) * 1000);
+
+  if (typeof ExamViolation.findOne === 'function') {
+    const recentDup = await ExamViolation.findOne({
+      examStudent: examStudentId,
+      type: eventType,
+      createdAt: { $gte: cooldownAgo },
+    });
+    if (recentDup) {
+      return { claimed: false, reason: 'RECENT_VIOLATION' };
+    }
+  }
+
+  if (typeof ExamStudent.findOneAndUpdate === 'function') {
+    const fieldPath = `webhookCooldowns.${safeEventKey}`;
+    const claimedDoc = await ExamStudent.findOneAndUpdate(
+      {
+        _id: examStudentId,
+        status: { $nin: ['SUBMITTED', 'COMPLETED', 'SUSPENDED', 'ABSENT'] },
+        $and: [
+          {
+            $or: [
+              { proctorOverrideUntil: null },
+              { proctorOverrideUntil: { $exists: false } },
+              { proctorOverrideUntil: { $lte: now } },
+            ],
+          },
+          {
+            $or: [
+              { [fieldPath]: { $exists: false } },
+              { [fieldPath]: null },
+              { [fieldPath]: { $lte: cooldownAgo } },
+            ],
+          },
+        ],
+      },
+      { $set: { [fieldPath]: now } },
+      { new: true }
+    );
+    if (!claimedDoc) {
+      return { claimed: false, reason: 'COOLDOWN_OR_INACTIVE' };
+    }
+    return { claimed: true, studentDoc: claimedDoc };
+  }
+
+  return { claimed: true, studentDoc: null };
+}
+exports.claimWebhookViolationCooldown = claimWebhookViolationCooldown;
+
 // 11. Nhận Webhook từ Flask Surveillance Microservice (Giám sát Tư thế, Hành vi & Multi-Camera CCTV)
 exports.handleSurveillanceWebhook = async (req, res) => {
   try {
@@ -2056,15 +2221,10 @@ exports.handleSurveillanceWebhook = async (req, res) => {
         if (mappedStudent && !(mappedStudent.proctorOverrideUntil && new Date(mappedStudent.proctorOverrideUntil) > new Date())) {
           const effCfg = await resolveEffectiveSessionConfig(sess);
           const cctvCooldownSec = Math.max(5, Number(effCfg.cctvViolationCooldownSec || 20));
-          // Chống trùng chéo nhiều camera trong cùng phòng theo cctvViolationCooldownSec
-          const cooldownAgo = new Date(Date.now() - cctvCooldownSec * 1000);
-          const recentDup = await ExamViolation.findOne({
-            examStudent: mappedStudent._id,
-            type: event_type,
-            createdAt: { $gte: cooldownAgo }
-          });
+          // Khóa nguyên tử theo (examStudentId, event_type) chống TOCTOU khi nhiều camera/request gửi đồng thời
+          const cooldownClaim = await claimWebhookViolationCooldown(mappedStudent._id, event_type, cctvCooldownSec);
 
-          if (!recentDup) {
+          if (cooldownClaim.claimed) {
             const noPenaltyTypes = new Set(['POSTURE_HAND_RAISE', 'POSTURE_COLLAPSE']);
             const appliedPenalty = noPenaltyTypes.has(event_type)
               ? 0
@@ -2203,31 +2363,28 @@ exports.handleSurveillanceWebhook = async (req, res) => {
     const effCfg = await resolveEffectiveSessionConfig(examStudent.session);
     const branchCooldownSec = Math.max(5, Math.min(30, Number(effCfg.webcamViolationCooldownSec || 15)));
 
-    // Chống trùng lập sự kiện (ngăn phạt kép giữa API đồng bộ và Webhook)
-    const cooldownAgo = new Date(Date.now() - branchCooldownSec * 1000);
-    const recentDup = await ExamViolation.findOne({
-      examStudent: examStudent._id,
-      type: event_type,
-      createdAt: { $gte: cooldownAgo }
-    });
-    if (recentDup) {
+    // Khóa nguyên tử chống TOCTOU khi nhiều webhook gửi đồng thời (ngăn phạt kép & bảo vệ cooldown)
+    const cooldownClaim = await claimWebhookViolationCooldown(examStudent._id, event_type, branchCooldownSec);
+    if (!cooldownClaim.claimed) {
       return res.json({
         success: true,
         debounced: true,
-        message: `Sự kiện ${event_type} đã được ghi nhận trong ${branchCooldownSec}s gần nhất.`
+        message: `Sự kiện ${event_type} đã được ghi nhận trong ${branchCooldownSec}s gần nhất hoặc thí sinh đang bị khóa/tạm miễn.`
       });
     }
 
     const appliedPenalty = getPenaltyForEvent(effCfg, event_type, Number(penalty) || 0);
-    const newScore = Math.max(0, (examStudent.trustScore ?? 100) - appliedPenalty);
-    examStudent.trustScore = newScore;
     const suspThresh = Number(effCfg.suspiciousScoreThreshold || 50);
-    if (newScore <= 0 && effCfg.autoSuspendOnZeroScore !== false) {
-      examStudent.status = 'SUSPENDED';
-    } else if (newScore < suspThresh && ['IN_EXAM', 'CHECKED_IN'].includes(examStudent.status)) {
-      examStudent.status = 'SUSPICIOUS';
-    }
-    await examStudent.save();
+    const updatedWebcamStudent = await proctorService.applyAtomicTrustDelta(examStudent._id, {
+      delta: -appliedPenalty,
+      suspThresh,
+      autoSuspendOnZero: effCfg.autoSuspendOnZeroScore !== false,
+    });
+    const newScore = updatedWebcamStudent
+      ? updatedWebcamStudent.trustScore
+      : Math.max(0, (examStudent.trustScore ?? 100) - appliedPenalty);
+    examStudent.trustScore = newScore;
+    examStudent.status = updatedWebcamStudent ? updatedWebcamStudent.status : examStudent.status;
 
     const violation = await ExamViolation.create({
       session: examStudent.session._id,
@@ -2281,6 +2438,7 @@ exports.handleSurveillanceWebhook = async (req, res) => {
       severity: severity || 'MEDIUM',
       penalty: appliedPenalty,
       newTrustScore: newScore,
+      newStatus: examStudent.status,
       snapshotUrl: violation.snapshotUrl,
       createdAt: violation.createdAt
     };
@@ -2293,6 +2451,16 @@ exports.handleSurveillanceWebhook = async (req, res) => {
       trustScore: newScore,
       status: examStudent.status
     });
+    if (examStudent.status === 'SUSPENDED') {
+      const suspPayload = {
+        examStudentId: examStudent._id,
+        studentId: examStudent.student._id,
+        candidateCode: examStudent.candidateCode,
+        reason: `Điểm uy tín giảm về 0 (${event_type})`
+      };
+      socketService.emitRoomBroadcast(sessionIdStr, 'proctor:suspended', suspPayload);
+      socketService.emitRoomBroadcast(sessionIdStr, 'student:suspended', suspPayload);
+    }
 
     socketService.emitRoomBroadcast(sessionIdStr, 'proctor:posture_alert', {
       examStudentId: examStudent._id.toString(),
@@ -2532,16 +2700,33 @@ exports.saveManualSnapshot = async (req, res) => {
     if (!imageBase64) {
       return res.status(400).json({ success: false, message: 'Chưa có dữ liệu ảnh để chụp bằng chứng!' });
     }
+    let targetExamStudent = null;
+    if (sessionStudentId && mongoose.Types.ObjectId.isValid(sessionStudentId)) {
+      targetExamStudent = await ExamStudent.findById(sessionStudentId)
+        .populate('student')
+        .populate('session', 'proctor1 proctor2 inspector');
+      if (targetExamStudent && req.user && !isExamOfficeUser(req.user)) {
+        const allowed = await isUserAssignedToSession(req.user, targetExamStudent.session);
+        if (!allowed) {
+          return res.status(403).json({
+            success: false,
+            code: 'PROCTOR_NOT_ASSIGNED',
+            message: 'Truy cập bị từ chối: Bạn không được phân công coi thi cho ca thi của thí sinh này!'
+          });
+        }
+      }
+    }
+
     const snapshotUrl = saveEvidenceImage(imageBase64, `manual_${cameraId || sessionStudentId || 'snap'}`);
     if (!snapshotUrl) {
       return res.status(400).json({ success: false, message: 'Dữ liệu ảnh không hợp lệ!' });
     }
 
-    if (sessionStudentId && mongoose.Types.ObjectId.isValid(sessionStudentId)) {
-      const examStudent = await ExamStudent.findById(sessionStudentId).populate('student');
+    if (targetExamStudent) {
+      const examStudent = targetExamStudent;
       if (examStudent) {
         const violation = await ExamViolation.create({
-          session: examStudent.session,
+          session: examStudent.session?._id || examStudent.session,
           examStudent: examStudent._id,
           student: examStudent.student?._id,
           type: 'PROCTOR_INSPECTION',

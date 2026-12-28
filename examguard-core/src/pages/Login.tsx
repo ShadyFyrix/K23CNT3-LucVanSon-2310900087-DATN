@@ -88,22 +88,49 @@ export default function Login() {
 
   useEffect(() => {
     setMounted(true);
+    let clearNoticeTimer: number | undefined;
+
+    const applyAuthNotice = (notice: string | null) => {
+      if (!notice) return;
+      setErrorMessage(notice);
+      toast.error(notice, { id: 'auth-force-logout-notice' });
+      clearNoticeTimer = window.setTimeout(() => {
+        try {
+          window.sessionStorage.removeItem('examguard_auth_notice');
+        } catch {
+          // ignore
+        }
+      }, 1500);
+    };
+
     try {
       const notice = window.sessionStorage.getItem('examguard_auth_notice');
-      if (notice) {
-        window.sessionStorage.removeItem('examguard_auth_notice');
-        setErrorMessage(notice);
-        toast.error(notice);
-      }
+      applyAuthNotice(notice);
     } catch {
       // ignore sessionStorage errors
     }
+
+    const handleAuthNoticeEvent = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail) applyAuthNotice(detail);
+    };
+
+    window.addEventListener('examguard:auth-notice', handleAuthNoticeEvent);
+    return () => {
+      if (clearNoticeTimer) window.clearTimeout(clearNoticeTimer);
+      window.removeEventListener('examguard:auth-notice', handleAuthNoticeEvent);
+    };
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsLoading(true);
     setErrorMessage('');
+    try {
+      window.sessionStorage.removeItem('examguard_auth_notice');
+    } catch {
+      // ignore
+    }
 
     try {
       await login(email, password);

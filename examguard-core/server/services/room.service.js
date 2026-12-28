@@ -1,9 +1,31 @@
+const mongoose = require('mongoose');
 const Room = require('../models/room.model');
 const ExamRoom = require('../models/examRoom.model');
+const ExamSession = require('../models/examSession.model');
+const ClassModel = require('../models/class.model');
 const { maskStreamUrl } = require('../configs/envValidator');
+const { createHttpError } = require('../utils/httpError.helper');
 
-exports.createRoom = async (data) => {
-  const code = (data.code || data.name.replace(/\s+/g, '')).toUpperCase();
+function canQueryModel(Model, method = 'countDocuments') {
+  return Boolean(
+    Model &&
+      typeof Model[method] === 'function' &&
+      (mongoose.connection.readyState === 1 || Model[method] !== mongoose.Model[method])
+  );
+}
+
+exports.createRoom = async (rawData = {}) => {
+  const data = { ...(rawData || {}) };
+  if (data.campus === '' || (typeof data.campus === 'string' && data.campus.trim() === '')) {
+    delete data.campus;
+  }
+  const rawCode = typeof data.code === 'string' ? data.code.trim() : '';
+  const rawName = typeof data.name === 'string' ? data.name.trim() : '';
+  if (!rawCode && !rawName) {
+    throw createHttpError(400, 'Thiếu tên hoặc mã phòng thi!', 'ROOM_NAME_REQUIRED');
+  }
+  const code = (rawCode || rawName.replace(/\s+/g, '')).toUpperCase();
+  data.name = rawName || code;
   const rows = Number(data.rows) || 5;
   const cols = Number(data.cols) || 8;
   const capacity = Number(data.capacity) || (rows * cols);
@@ -104,7 +126,11 @@ exports.getRooms = async (query = {}, options = {}) => {
   });
 };
 
-exports.updateRoom = async (id, data) => {
+exports.updateRoom = async (id, rawData = {}) => {
+  const data = { ...(rawData || {}) };
+  if (data.campus === '' || (typeof data.campus === 'string' && data.campus.trim() === '')) {
+    delete data.campus;
+  }
   if (data.rows && data.cols) {
     data.capacity = data.rows * data.cols;
   }
@@ -127,7 +153,8 @@ exports.updateRoom = async (id, data) => {
       }];
     }
   }
-  const examRoom = await ExamRoom.findByIdAndUpdate(id, data, { new: true });
+  const examRoom = await ExamRoom.findByIdAndUpdate(id, data, { returnDocument: 'after' });
+  if (!examRoom) return null;
   try {
     await Room.findByIdAndUpdate(id, data);
   } catch (e) {}
@@ -135,9 +162,28 @@ exports.updateRoom = async (id, data) => {
 };
 
 exports.deleteRoom = async (id) => {
-  await ExamRoom.findByIdAndUpdate(id, { isActive: false });
+  const [sessionCount, classCount] = await Promise.all([
+    canQueryModel(ExamSession, 'countDocuments') ? ExamSession.countDocuments({ room: id }) : 0,
+    canQueryModel(ClassModel, 'countDocuments') ? ClassModel.countDocuments({ room: id }) : 0,
+  ]);
+
+  const reasons = [];
+  if (sessionCount > 0) reasons.push(`${sessionCount} ca thi`);
+  if (classCount > 0) reasons.push(`${classCount} lớp học`);
+  if (reasons.length > 0) {
+    throw createHttpError(
+      409,
+      `Không thể xóa phòng thi đang được sử dụng bởi ${reasons.join(', ')}! Vui lòng gỡ hoặc chuyển phòng trước.`,
+      'ROOM_IN_USE'
+    );
+  }
+
+  const updated = await ExamRoom.findByIdAndUpdate(id, { isActive: false }, { returnDocument: 'after' });
+  if (!updated) return null;
   try {
-    await Room.findByIdAndDelete(id);
+    if (canQueryModel(Room, 'findByIdAndDelete')) {
+      await Room.findByIdAndDelete(id);
+    }
   } catch (e) {}
   return { success: true };
 };

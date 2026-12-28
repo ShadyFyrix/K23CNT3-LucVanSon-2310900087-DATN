@@ -327,8 +327,8 @@ async function authenticateStaticUpload(req) {
 app.use('/uploads', async (req, res, next) => {
   const relPath = decodeURIComponent(req.path || '').replace(/\\/g, '/');
 
-  // Chặn tuyệt đối các thư mục cache/tạm nội bộ & bài nộp thí sinh (chỉ tải qua API có xác thực & ẩn danh mã phách)
-  if (/^\/(rag-cache|student-imports|ai-quiz-tmp|student-submissions)(\/|$)/i.test(relPath)) {
+  // Chặn tuyệt đối các thư mục cache/tạm nội bộ, tài nguyên câu hỏi & bài nộp thí sinh (chỉ tải qua API có xác thực)
+  if (/^\/(rag-cache|student-imports|ai-quiz-tmp|student-submissions|question-attachments)(\/|$)/i.test(relPath)) {
     return res.status(403).json({ success: false, message: 'Truy cập tệp nội bộ bị từ chối.' });
   }
 

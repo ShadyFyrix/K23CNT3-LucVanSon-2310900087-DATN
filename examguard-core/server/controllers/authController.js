@@ -1,5 +1,8 @@
 // controllers/authController.js
+const mongoose = require('mongoose');
 const authService = require('../services/authService');
+const userService = require('../services/user.service');
+const { sendControllerError } = require('../utils/httpError.helper');
 const User = require('../models/user.model');
 const AuditLog = require('../models/auditLog.model');
 const jwt = require('jsonwebtoken');
@@ -34,7 +37,7 @@ const getClearCookieOptions = (req) => ({
 
 const register = async (req, res) => {
     try {
-        await authService.registerUser(req.body);
+        await authService.registerUser(req.body || {});
         res.status(201).json({ success: true, message: 'Đăng ký thành công!' });
     } catch (error) {
         res.status(error.status || 400).json({ success: false, message: error.message });
@@ -44,7 +47,7 @@ const register = async (req, res) => {
 
 
 const login = async (req, res) => {
-  const { email, password } = req.body;
+  const { email, password } = req.body || {};
 
   try {
     const result = await authService.loginUser(email, password);
@@ -65,8 +68,9 @@ const login = async (req, res) => {
   } catch (error) {
     console.warn(`⚠️ [ExamGuard AI Auth] Đăng nhập thất bại cho [${email}]:`, error.message);
 
-    res.status(401).json({
+    res.status(error.status || 401).json({
       success: false,
+      ...(error.code ? { code: error.code } : {}),
       message: error.message
     });
   }
@@ -128,11 +132,14 @@ const getAllUsers = async (req, res) => {
 // [DELETE] Xóa user theo ID
 const deleteUserById = async (req, res) => {
     try {
-        const user = await User.findByIdAndDelete(req.params.id);
-        if (!user) return res.status(404).json({ message: 'User không tồn tại' });
-        res.json({ message: 'Đã xóa người dùng thành công' });
+        if (!req.params.id || !mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+            return res.status(400).json({ success: false, code: 'INVALID_USER_ID', message: 'ID người dùng không hợp lệ!' });
+        }
+        const user = await userService.deleteUser(req.params.id, req.user?._id || req.user?.id || null);
+        if (!user) return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng!' });
+        res.json({ success: true, message: 'Đã xóa tài khoản người dùng thành công!' });
     } catch (error) {
-        res.status(500).json({ message: 'Lỗi xóa user' });
+        return sendControllerError(res, error, { castCode: 'INVALID_USER_ID' });
     }
 };
 
@@ -140,7 +147,7 @@ const deleteUserById = async (req, res) => {
 
 const refresh = async (req, res) => {
   try {
-    const refreshToken = req.cookies?.refreshToken || req.body.refreshToken;
+    const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
 
     if (!refreshToken) {
       return res.status(400).json({
@@ -160,8 +167,9 @@ const refresh = async (req, res) => {
       }
     });
   } catch (err) {
-    res.status(401).json({
+    res.status(err.status || 401).json({
       success: false,
+      ...(err.code ? { code: err.code } : {}),
       message: err.message
     });
   }
@@ -213,7 +221,11 @@ const TokenBlacklist = require('../models/tokenBlacklist.model');
 const forceLogoutUser = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { reason } = req.body;
+    const { reason } = req.body || {};
+
+    if (!userId || !mongoose.Types.ObjectId.isValid(String(userId))) {
+      return res.status(400).json({ success: false, message: 'ID tài khoản không hợp lệ' });
+    }
 
     const targetUser = await User.findById(userId).select('email fullName');
     if (!targetUser) {
@@ -246,6 +258,15 @@ const forceLogoutUser = async (req, res) => {
         },
         ipAddress: String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '').trim(),
       });
+    } catch (auditErr) {
+      console.warn('forceLogoutUser AuditLog warning:', auditErr.message);
+    }
+
+    try {
+      const socketService = require('../services/socket.service');
+      if (typeof socketService.disconnectUserSockets === 'function') {
+        socketService.disconnectUserSockets(targetUser._id, 'FORCE_LOGOUT');
+      }
     } catch (_) {}
 
     res.json({
@@ -264,7 +285,7 @@ const forceLogoutUser = async (req, res) => {
  */
 const forceLogoutAll = async (req, res) => {
   try {
-    const { reason } = req.body;
+    const { reason } = req.body || {};
 
     // Tìm tất cả users trừ admin hiện tại
     const users = await User.find({ _id: { $ne: req.user._id } }).select('_id email fullName');
@@ -297,6 +318,17 @@ const forceLogoutAll = async (req, res) => {
         },
         ipAddress: String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '').trim(),
       });
+    } catch (auditErr) {
+      console.warn('forceLogoutAll AuditLog warning:', auditErr.message);
+    }
+
+    try {
+      const socketService = require('../services/socket.service');
+      if (typeof socketService.disconnectUserSockets === 'function') {
+        for (const u of users) {
+          socketService.disconnectUserSockets(u._id, 'FORCE_LOGOUT_ALL');
+        }
+      }
     } catch (_) {}
 
     res.json({
@@ -412,7 +444,7 @@ const getIpLocation = async (req, res) => {
 const updateProfile = async (req, res) => {
   try {
     const userId = req.user.id || req.user._id;
-    const { fullName, phone } = req.body;
+    const { fullName, phone } = req.body || {};
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ success: false, message: 'Người dùng không tồn tại' });
     if (fullName) user.fullName = fullName;
@@ -464,6 +496,13 @@ const changePassword = async (req, res) => {
       invalidatedBefore: new Date(),
       reason: 'Password changed by user',
     }).catch(() => {});
+
+    try {
+      const socketService = require('../services/socket.service');
+      if (typeof socketService.disconnectUserSockets === 'function') {
+        socketService.disconnectUserSockets(user._id, 'PASSWORD_CHANGED');
+      }
+    } catch (_) {}
 
     res.json({ success: true, message: 'Đổi mật khẩu thành công! Vui lòng đăng nhập lại trên các thiết bị khác.' });
   } catch (err) {

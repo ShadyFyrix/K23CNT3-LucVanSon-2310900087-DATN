@@ -17,7 +17,7 @@ import {
   ReactNode
 } from 'react';
 import axios from 'axios';
-import { useAuthStore, AuthUser } from '../store/useAuthStore';
+import { useAuthStore, AuthUser, hasLocalSessionHint, setSessionHint } from '../store/useAuthStore';
 import { apiClient, configureApiClient } from '../api/apiClient';
 
 // Helper: Chỉ redirect nếu chưa ở trang đích
@@ -31,16 +31,23 @@ const safeRedirect = (path: string) => {
 configureApiClient(
   // Force logout handler (bị admin thu hồi)
   () => {
-    useAuthStore.getState().clearSession();
+    const notice =
+      'Phiên đăng nhập của bạn đã bị thu hồi bởi quản trị viên. Vui lòng đăng nhập lại.';
     try {
-      window.sessionStorage.setItem(
-        'examguard_auth_notice',
-        'Phiên đăng nhập của bạn đã bị thu hồi bởi quản trị viên. Vui lòng đăng nhập lại.'
-      );
+      window.sessionStorage.setItem('examguard_auth_notice', notice);
     } catch {
       // ignore sessionStorage errors
     }
-    safeRedirect('/login');
+    setSessionHint(false);
+    const currentPath = window.location.pathname;
+    useAuthStore.getState().clearSession();
+    // Nếu đang ở trang /login sẵn thì phát sự kiện để hiển thị ngay không cần reload;
+    // các route bảo vệ sẽ được ProtectedRoute chuyển sang /login trong SPA mà không gây reload kép làm mất sessionStorage.
+    if (currentPath === '/login') {
+      window.dispatchEvent(new CustomEvent('examguard:auth-notice', { detail: notice }));
+    } else if (currentPath.startsWith('/verify-report')) {
+      window.location.replace('/login');
+    }
   },
   // Refresh failed handler - chỉ redirect nếu chưa ở /login
   () => {
@@ -73,8 +80,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // ── Bootstrap: Khôi phục phiên làm việc khi app load ──
   const bootstrap = useCallback(async () => {
-    // Đang ở trang login → không cần bootstrap, đánh dấu initialized luôn
-    if (window.location.pathname === '/login') {
+    const pathname = window.location.pathname;
+    const isPublicVerifyGuest =
+      pathname.startsWith('/verify-report') && !hasLocalSessionHint();
+
+    // Đang ở trang login hoặc trang công khai /verify-report ở chế độ Guest → không gọi /auth/refresh
+    if (pathname === '/login' || isPublicVerifyGuest) {
       useAuthStore.setState({ loading: false, isInitialized: true });
       return;
     }
@@ -132,6 +143,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // ✅ Access token → RAM (Zustand) - KHÔNG localStorage
     // ✅ Refresh token → httpOnly cookie (server đã set tự động)
+    setSessionHint(true);
     useAuthStore.getState().setAccessToken(accessToken);
 
     const permissions = u.role?.permissions || u.permissions || [];
@@ -146,6 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Clear httpOnly cookie trên server
       await apiClient.post('/auth/logout', {}, { withCredentials: true });
     } catch (_) {}
+    setSessionHint(false);
     useAuthStore.getState().clearSession();
     window.location.href = '/login';
   }, []);

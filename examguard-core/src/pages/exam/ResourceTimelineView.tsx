@@ -95,6 +95,21 @@ function parseLocalDateFromKey(dateKey: string): Date {
   return new Date(y, (m || 1) - 1, d || 1);
 }
 
+function formatRoomTypeLabel(raw?: string): string {
+  const normalized = String(raw || '').trim();
+  const map: Record<string, string> = {
+    LAB_PC: 'Phòng máy',
+    Lab: 'Phòng máy',
+    BYOD_LAPTOP: 'Laptop BYOD',
+    Theory: 'Laptop BYOD',
+    ONLINE: 'Trực tuyến',
+    ONLINE_EXAM: 'Trực tuyến',
+    ONLINE_QUIZ: 'Trực tuyến',
+    Meeting: 'Hội trường',
+  };
+  return map[normalized] || normalized || 'Phòng máy';
+}
+
 /**
  * Xếp làn dọc chống đè cả theo thời gian thực lẫn chiều rộng tối thiểu hiển thị trên trục
  */
@@ -429,8 +444,8 @@ export function ResourceTimelineView({
                 });
 
                 const { laneCount, items: lanedItems } = assignLanes(roomSessions, minVisualMinutes);
-                const laneHeight = 72;
-                const rowMinHeight = Math.max(88, laneCount * laneHeight + 16);
+                const laneHeight = 86;
+                const rowMinHeight = Math.max(96, laneCount * laneHeight + 16);
 
                 return (
                   <div
@@ -447,9 +462,9 @@ export function ResourceTimelineView({
                           ) : (
                             <Monitor className="w-3.5 h-3.5 text-[#15803d] dark:text-emerald-400 shrink-0" aria-hidden="true" />
                           )}
-                          <h4 className="font-bold text-sm truncate text-[var(--color-ink)]">{room.code}</h4>
-                          <span className="px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[var(--color-ink-2)] uppercase shrink-0">
-                            {room.roomType || 'LAB_PC'}
+                          <h3 className="font-bold text-sm truncate text-[var(--color-ink)]">{room.code}</h3>
+                          <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[var(--color-ink-2)] shrink-0">
+                            {formatRoomTypeLabel(room.roomType || (room as any).type)}
                           </span>
                         </div>
                         <p className="text-xs text-[var(--color-ink-2)] mt-0.5 truncate" title={room.name}>
@@ -539,14 +554,14 @@ export function ResourceTimelineView({
                             style={{
                               left: `${pos.leftPercent}%`,
                               width: `${pos.widthPercent}%`,
-                              minWidth: '210px',
+                              minWidth: '220px',
                               top: `${8 + lane * laneHeight}px`,
-                              height: '64px',
+                              height: '76px',
                             }}
                           >
                             {/* Hàng 1: Tên môn/ca + Trạng thái không gãy dòng */}
                             <div className="flex items-center justify-between gap-2 w-full min-w-0">
-                              <span className="font-bold text-xs truncate leading-tight">
+                              <span className="font-bold text-xs truncate leading-tight" title={session.subject?.name || session.title}>
                                 {session.subject?.name || session.title}
                               </span>
                               <span
@@ -556,7 +571,7 @@ export function ResourceTimelineView({
                               </span>
                             </div>
 
-                            {/* Hàng 2: Giờ thi + Sĩ số + Giám thị (chỉ hiện tên giám thị khi thẻ đủ rộng) */}
+                            {/* Hàng 2: Giờ thi + Sĩ số */}
                             <div className="flex items-center justify-between gap-2 text-[11px] opacity-85 w-full min-w-0">
                               <span className="font-mono tabular-nums whitespace-nowrap shrink-0">
                                 {startTimeFormatted}–{endTimeFormatted}
@@ -565,11 +580,11 @@ export function ResourceTimelineView({
                                 <Users className="w-3 h-3" aria-hidden="true" />
                                 {session.studentCount ?? 0} SV
                               </span>
-                              {pos.widthPercent >= 14 && (
-                                <span className="truncate hidden xl:inline text-[11px] opacity-80">
-                                  {proctorName}
-                                </span>
-                              )}
+                            </div>
+
+                            {/* Hàng 3: Giám thị chiếm trọn chiều rộng thẻ để không bị cắt ngắn */}
+                            <div className="text-[11px] opacity-85 truncate w-full" title={`Giám thị: ${proctorName}`}>
+                              GT: {proctorName}
                             </div>
                           </button>
                         );

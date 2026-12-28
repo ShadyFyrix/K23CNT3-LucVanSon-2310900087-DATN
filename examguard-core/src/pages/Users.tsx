@@ -86,6 +86,7 @@ const getRoleStyle = (roleName: string) => {
   const name = roleName?.toLowerCase() || '';
   if (name.includes('admin')) return 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-900/50';
   if (name.includes('academic') || name.includes('giáo vụ')) return 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400 border-blue-200 dark:border-blue-900/50';
+  if (name.includes('inspector') || name.includes('thanh tra')) return 'bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-400 border-purple-200 dark:border-purple-900/50';
   if (name.includes('teacher') || name.includes('giảng viên')) return 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-900/50';
   if (name.includes('student') || name.includes('sinh viên')) return 'bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-400 border-teal-200 dark:border-teal-900/50';
   return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
@@ -150,9 +151,7 @@ export default function Users() {
         setUsers(resUsers.data.data || []);
       }
       if (resRoles.data.success) {
-        const BLUEPRINT_ROLES = ['admin', 'academic', 'teacher', 'student'];
-        const rawRoles = resRoles.data.data || [];
-        setRoles(rawRoles.filter((r: any) => BLUEPRINT_ROLES.includes(String(r.name).toLowerCase().trim())));
+        setRoles(resRoles.data.data || []);
       }
     } catch (error) {
       toast.error("Lỗi tải danh sách người dùng");
@@ -221,7 +220,11 @@ export default function Users() {
       }
 
       if (selectedStatus !== 'all') {
-        if (user.status !== selectedStatus) return false;
+        if (selectedStatus === 'inactive') {
+          if (user.status === 'active') return false;
+        } else if (user.status !== selectedStatus) {
+          return false;
+        }
       }
 
       if (selectedRole !== 'all') {
@@ -244,7 +247,7 @@ export default function Users() {
   const stats = useMemo(() => {
     const total = users.length;
     const active = users.filter(u => u.status === 'active').length;
-    const inactive = users.filter(u => u.status === 'inactive').length;
+    const inactive = users.filter(u => u.status === 'inactive' || u.status === 'locked').length;
     const faceCount = users.filter(u => u.isFaceRegistered || u.facePhoto).length;
     const adminCount = users.filter(u => {
       const rolesList = getUserRolesList(u);
@@ -358,6 +361,9 @@ export default function Users() {
 
       {/* ── BỘ LỌC & TÌM KIẾM ──────────────────────────────────── */}
       <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-3">
+        <h2 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+          Danh sách tài khoản người dùng
+        </h2>
         <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
           {/* Ô tìm kiếm */}
           <div className="relative flex-1">
@@ -552,52 +558,61 @@ export default function Users() {
                   >
                     <div className="p-6 space-y-5">
                       {/* Top Header Card: Avatar + Tên + Hành động nhanh */}
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3.5 min-w-0">
-                          <UserAvatar
-                            avatar={user.avatar}
-                            name={user.fullName}
-                            status={user.status}
-                            className="w-14 h-14 rounded-2xl shadow-sm border border-slate-200/70 dark:border-slate-700"
-                            iconSize="w-6 h-6"
-                          />
-                          <div className="min-w-0">
-                            <h3 className="font-black text-slate-900 dark:text-white text-base leading-snug truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                              {user.fullName || 'Chưa đặt tên'}
-                            </h3>
-                            <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-medium truncate mt-0.5">
-                              <Mail className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                              <span className="truncate">{user.email}</span>
+                      <div className="space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <UserAvatar
+                              avatar={user.avatar}
+                              name={user.fullName}
+                              status={user.status}
+                              className="w-12 h-12 rounded-2xl shadow-sm border border-slate-200/70 dark:border-slate-700 shrink-0"
+                              iconSize="w-5 h-5"
+                            />
+                            <div className="min-w-0">
+                              <h3
+                                title={user.fullName || 'Chưa đặt tên'}
+                                className="font-black text-slate-900 dark:text-white text-base leading-snug line-clamp-1 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors"
+                              >
+                                {user.fullName || 'Chưa đặt tên'}
+                              </h3>
+                              {user.phone && (
+                                <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-medium mt-0.5">
+                                  <Phone className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                                  <span>{user.phone}</span>
+                                </div>
+                              )}
                             </div>
-                            {user.phone && (
-                              <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 font-medium truncate mt-0.5">
-                                <Phone className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                                <span>{user.phone}</span>
-                              </div>
-                            )}
+                          </div>
+
+                          {/* Nút Edit & Delete */}
+                          <div className="flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100 transition-opacity">
+                            <button
+                              type="button"
+                              onClick={() => { setSelectedUser(user); setIsModalOpen(true); }}
+                              aria-label={`Chỉnh sửa tài khoản ${user.fullName}`}
+                              className="p-2 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-xl transition-colors cursor-pointer"
+                              title="Chỉnh sửa tài khoản"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget({ id: user._id, name: user.fullName })}
+                              aria-label={`Xóa tài khoản ${user.fullName}`}
+                              className="p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors cursor-pointer"
+                              title="Xóa tài khoản"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
                         </div>
 
-                        {/* Nút Edit & Delete */}
-                        <div className="flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100 transition-opacity">
-                          <button
-                            type="button"
-                            onClick={() => { setSelectedUser(user); setIsModalOpen(true); }}
-                            aria-label={`Chỉnh sửa tài khoản ${user.fullName}`}
-                            className="p-2 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-xl transition-colors cursor-pointer"
-                            title="Chỉnh sửa tài khoản"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget({ id: user._id, name: user.fullName })}
-                            aria-label={`Xóa tài khoản ${user.fullName}`}
-                            className="p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors cursor-pointer"
-                            title="Xóa tài khoản"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                        <div
+                          title={user.email}
+                          className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 font-medium break-all"
+                        >
+                          <Mail className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                          <span>{user.email}</span>
                         </div>
                       </div>
 
@@ -768,10 +783,10 @@ export default function Users() {
                                 iconSize="w-5 h-5"
                               />
                               <div>
-                                <p className="font-bold text-slate-900 dark:text-white text-sm leading-tight group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                                <p title={user.fullName || 'Chưa đặt tên'} className="font-bold text-slate-900 dark:text-white text-sm leading-tight group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
                                   {user.fullName || 'Chưa đặt tên'}
                                 </p>
-                                <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-0.5">{user.email}</p>
+                                <p title={user.email} className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-0.5 break-all">{user.email}</p>
                               </div>
                             </div>
                           </td>

@@ -102,12 +102,18 @@ export default function QuizArenaPlayer() {
     socketRef.current = socket;
 
     const u = user as any;
+    const fallbackCandidateCode =
+      u?.studentCode ||
+      u?.code ||
+      (u?.email
+        ? String(u.email).split('@')[0].toUpperCase()
+        : `SV-${String(u?._id || u?.id || 'GUEST').slice(-6).toUpperCase()}`);
     socket.emit('arena:join', {
       sessionId,
       role: 'student',
       studentId: u?._id || u?.id || 'demo_student',
       studentName: u?.fullName || u?.name || 'Thí sinh',
-      candidateCode: u?.studentCode || '20261015-001'
+      candidateCode: fallbackCandidateCode
     });
 
     socket.on('arena:sync_state', (data) => {
@@ -255,9 +261,9 @@ export default function QuizArenaPlayer() {
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <span className="font-bold text-lg text-white flex items-center gap-1.5">
+          <h1 className="font-bold text-lg text-white flex items-center gap-1.5">
             <Zap className="w-4 h-4 text-[var(--color-azure)]" /> Đấu trường trắc nghiệm
-          </span>
+          </h1>
         </div>
 
         {/* Realtime Stats HUD */}

@@ -1,14 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { apiClient } from '../../api/apiClient';
-import { User, Mail, Phone, Calendar, Hash, Building2, BookOpen, Layers, FileText, KeyRound, Eye, EyeOff, ShieldCheck } from 'lucide-react';
+import { User, Mail, Phone, Calendar, Hash, Building2, BookOpen, Layers, FileText, KeyRound, Eye, EyeOff, ShieldCheck, Loader2 } from 'lucide-react';
 
 interface StudentFormProps {
-  onSubmit: (data: any) => void;
+  onSubmit: (data: any) => void | Promise<void>;
   onCancel: () => void;
   initialData?: any;
 }
 
 export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProps) {
+  const submittingRef = useRef(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState({
     studentCode: '',
@@ -80,13 +82,21 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
     setFormData(prev => ({ ...prev, [name]: value }));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
     const payload: any = { ...formData };
     if (!payload.department) delete payload.department;
     if (!payload.batch) delete payload.batch;
     if (!payload.class) delete payload.class;
-    onSubmit(payload);
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      await onSubmit(payload);
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -368,15 +378,24 @@ export function StudentForm({ onSubmit, onCancel, initialData }: StudentFormProp
         <button
           type="button"
           onClick={onCancel}
-          className="px-5 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs uppercase tracking-wider transition-all cursor-pointer"
+          disabled={isSubmitting}
+          className="px-5 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50"
         >
           Hủy bỏ
         </button>
         <button
           type="submit"
-          className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95"
+          disabled={isSubmitting}
+          className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs uppercase tracking-wider transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95 disabled:opacity-60"
         >
-          {initialData ? 'Cập nhật sinh viên' : 'Thêm sinh viên mới'}
+          {isSubmitting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Đang lưu...</span>
+            </>
+          ) : (
+            initialData ? 'Cập nhật sinh viên' : 'Thêm sinh viên mới'
+          )}
         </button>
       </div>
     </form>

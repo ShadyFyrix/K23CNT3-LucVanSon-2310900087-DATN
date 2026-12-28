@@ -138,6 +138,8 @@ class GradingService {
               ? null
               : q.type === 'FILL_IN_BLANK'
               ? q.blankAnswers
+              : Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+              ? q.correctAnswers
               : q.correctAnswer,
           isCorrect: evalResult.isCorrect,
           scoreEarned: evalResult.scoreEarned,
@@ -240,13 +242,34 @@ class GradingService {
     // PHÂN TÍCH ĐỘ KHÓ & PHÁT HIỆN CÂU HỎI BẤT THƯỜNG (Item Analysis & Miskey Alert)
     const questionAlerts = [];
     const questionChoicesStats = {};
+    const normalizeChoiceKey = (val) => {
+      if (val === undefined || val === null || val === '') return 'NONE';
+      if (Array.isArray(val)) {
+        const nums = [...new Set(val.map(Number).filter((n) => !Number.isNaN(n)))].sort((a, b) => a - b);
+        return nums.length > 0 ? nums.join(',') : 'NONE';
+      }
+      return String(val);
+    };
+    const formatChoiceKeyLabel = (keyStr) => {
+      if (!keyStr || keyStr === 'NONE') return 'Chưa có';
+      const parts = String(keyStr)
+        .split(',')
+        .map((p) => p.trim())
+        .filter((p) => p !== '' && !Number.isNaN(Number(p)))
+        .map((p) => String.fromCharCode(65 + Number(p)));
+      return parts.length > 0 ? parts.join(', ') : String(keyStr);
+    };
 
     questionsList.forEach(q => {
       if (q.type === 'MULTIPLE_CHOICE') {
+        const officialRaw =
+          Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+            ? q.correctAnswers
+            : q.correctAnswer;
         questionChoicesStats[q._id.toString()] = {
           stt: q.stt,
           content: q.content,
-          officialAnswer: q.correctAnswer,
+          officialAnswer: normalizeChoiceKey(officialRaw),
           options: q.options || [],
           counts: {}
         };
@@ -258,7 +281,7 @@ class GradingService {
         sub.questionResults.forEach(qr => {
           const stat = questionChoicesStats[qr.questionId];
           if (stat) {
-            const ansKey = qr.studentAnswer !== undefined && qr.studentAnswer !== null ? qr.studentAnswer.toString() : 'NONE';
+            const ansKey = normalizeChoiceKey(qr.studentAnswer);
             stat.counts[ansKey] = (stat.counts[ansKey] || 0) + 1;
           }
         });
@@ -270,7 +293,7 @@ class GradingService {
     if (subCount >= 5) {
       Object.keys(questionChoicesStats).forEach(qId => {
         const item = questionChoicesStats[qId];
-        const official = item.officialAnswer !== undefined ? item.officialAnswer.toString() : '';
+        const official = item.officialAnswer && item.officialAnswer !== 'NONE' ? item.officialAnswer : '';
         const counts = item.counts;
 
         let mostChosenKey = null;
@@ -283,9 +306,9 @@ class GradingService {
         });
 
         const ratio = mostChosenCount / subCount;
-        if (mostChosenKey !== null && mostChosenKey !== official && ratio >= 0.70) {
-          const letter = String.fromCharCode(65 + Number(mostChosenKey));
-          const officialLetter = String.fromCharCode(65 + Number(official));
+        if (mostChosenKey !== null && official !== '' && mostChosenKey !== official && ratio >= 0.70) {
+          const letter = formatChoiceKeyLabel(mostChosenKey);
+          const officialLetter = formatChoiceKeyLabel(official);
           questionAlerts.push({
             questionId: qId,
             stt: item.stt,
@@ -395,6 +418,35 @@ class GradingService {
    * 3. Giảng viên Can thiệp Sửa Đáp án / Công nhận Thêm Đáp án Đúng
    */
   async adjustQuestion({ sessionId, questionId, action, acceptedAnswers, reason, userId }) {
+    const { createHttpError } = require('../utils/httpError.helper');
+
+    if (!sessionId) {
+      throw createHttpError(400, 'Thiếu sessionId!', 'SESSION_ID_REQUIRED');
+    }
+    if (questionId === undefined || questionId === null || String(questionId).trim() === '') {
+      throw createHttpError(400, 'Thiếu questionId!', 'QUESTION_ID_REQUIRED');
+    }
+
+    const VALID_ACTIONS = ['ADD_VALID_ANSWER', 'REPLACE_ANSWER', 'CANCEL_QUESTION'];
+    if (!VALID_ACTIONS.includes(action)) {
+      throw createHttpError(
+        400,
+        'Hành động điều chỉnh (action) không hợp lệ! Chỉ chấp nhận ADD_VALID_ANSWER, REPLACE_ANSWER hoặc CANCEL_QUESTION.',
+        'INVALID_ADJUST_ACTION'
+      );
+    }
+
+    if (
+      (action === 'ADD_VALID_ANSWER' || action === 'REPLACE_ANSWER') &&
+      (!Array.isArray(acceptedAnswers) || acceptedAnswers.length === 0)
+    ) {
+      throw createHttpError(
+        400,
+        'Danh sách đáp án chấp nhận (acceptedAnswers) không hợp lệ!',
+        'INVALID_ACCEPTED_ANSWERS'
+      );
+    }
+
     const session = await ExamSession.findById(sessionId);
     if (!session) {
       const err = new Error('Không tìm thấy ca thi!');
@@ -409,7 +461,10 @@ class GradingService {
     }
 
     const examPaper = await ExamPaper.findById(session.examPaper);
-    const q = examPaper.questions.find(item => item._id.toString() === questionId || item.stt === Number(questionId));
+    if (!examPaper || !Array.isArray(examPaper.questions)) {
+      throw createHttpError(404, 'Không tìm thấy đề thi của ca thi!', 'PAPER_NOT_FOUND');
+    }
+    const q = examPaper.questions.find(item => item._id.toString() === String(questionId) || item.stt === Number(questionId));
 
     if (!q) {
       const err = new Error('Không tìm thấy câu hỏi trong đề thi!');
@@ -418,15 +473,38 @@ class GradingService {
     }
 
     if (action === 'ADD_VALID_ANSWER') {
-      let currentAnswers = Array.isArray(q.correctAnswer) ? q.correctAnswer : [q.correctAnswer];
-      acceptedAnswers.forEach(ans => {
-        if (!currentAnswers.includes(ans)) currentAnswers.push(ans);
-      });
-      q.correctAnswer = currentAnswers;
+      const baseAnswers =
+        Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+          ? q.correctAnswers
+          : Array.isArray(q.correctAnswer)
+          ? q.correctAnswer
+          : q.correctAnswer !== null && q.correctAnswer !== undefined && q.correctAnswer !== 'ALL_CORRECT'
+          ? [q.correctAnswer]
+          : [];
+      const merged = [
+        ...new Set(
+          [...baseAnswers, ...acceptedAnswers]
+            .map((v) => Number(v))
+            .filter((n) => !Number.isNaN(n))
+        ),
+      ].sort((a, b) => a - b);
+      q.correctAnswer = merged;
+      q.correctAnswers = merged;
+      if (!q.selectionMode || q.selectionMode === 'SINGLE') {
+        q.selectionMode = 'ALTERNATIVE';
+      }
     } else if (action === 'REPLACE_ANSWER') {
-      q.correctAnswer = acceptedAnswers[0];
+      const normalized = [
+        ...new Set(acceptedAnswers.map((v) => Number(v)).filter((n) => !Number.isNaN(n))),
+      ].sort((a, b) => a - b);
+      q.correctAnswer = normalized.length === 1 ? normalized[0] : normalized;
+      q.correctAnswers = normalized;
+      if (normalized.length === 1 && q.selectionMode === 'ALTERNATIVE') {
+        q.selectionMode = 'SINGLE';
+      }
     } else if (action === 'CANCEL_QUESTION') {
       q.correctAnswer = 'ALL_CORRECT';
+      q.correctAnswers = [];
     }
 
     // Ghi nhật ký can thiệp
@@ -444,7 +522,9 @@ class GradingService {
       message: `Đã ghi nhận điều chỉnh cho câu số ${q.stt}. Vui lòng nhấn "Chấm lại toàn bộ ca thi" để cập nhật bảng điểm.`,
       question: {
         stt: q.stt,
-        correctAnswer: q.correctAnswer
+        correctAnswer: q.correctAnswer,
+        correctAnswers: q.correctAnswers,
+        selectionMode: q.selectionMode
       }
     };
   }
@@ -502,11 +582,27 @@ class GradingService {
         autoTotal += evalResult.scoreEarned;
 
         // Cập nhật lại trong kết quả chi tiết
-        const existingResult = sub.questionResults.find(r => r.questionId === q._id.toString());
+        const resolvedCorrectAnswer =
+          q.type === 'ESSAY' || q.type === 'CODING_PROBLEM'
+            ? null
+            : q.type === 'FILL_IN_BLANK'
+            ? q.blankAnswers
+            : q.correctAnswer === 'ALL_CORRECT'
+            ? 'ALL_CORRECT'
+            : Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
+            ? q.correctAnswers
+            : q.correctAnswer;
+
+        const existingResult = Array.isArray(sub.questionResults)
+          ? sub.questionResults.find(r => r.questionId === q._id.toString())
+          : null;
         if (existingResult) {
           existingResult.isCorrect = evalResult.isCorrect;
           existingResult.scoreEarned = evalResult.scoreEarned;
-          existingResult.correctAnswer = q.type === 'FILL_IN_BLANK' ? q.blankAnswers : q.correctAnswer;
+          existingResult.correctAnswer = resolvedCorrectAnswer;
+          if (evalResult.feedback) {
+            existingResult.explanation = evalResult.feedback;
+          }
         }
       }
 
@@ -541,6 +637,7 @@ class GradingService {
     return {
       updatedCount,
       durationMs,
+      processingTimeMs: durationMs,
       newAverageScore: Math.round(avgScore * 100) / 100,
       maxScore: scores.length > 0 ? Math.max(...scores) : 0,
       minScore: scores.length > 0 ? Math.min(...scores) : 0,
@@ -584,6 +681,7 @@ class GradingService {
     return {
       gradingStatus: session.gradingStatus,
       appealDeadline: session.appealDeadline,
+      studentCount: students.length,
       totalStudentsPublished: students.length,
       mysqlSyncedCount,
       message: `Đã phê duyệt và công bố bảng điểm chính thức. Thời hạn phúc khảo đến: ${deadline.toLocaleString('vi-VN')}`

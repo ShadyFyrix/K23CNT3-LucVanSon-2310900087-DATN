@@ -1,8 +1,22 @@
 const mongoose = require('mongoose');
 const User = require('../models/user.model');
 const Role = require('../models/role.model');
+const Student = require('../models/student.model');
+const Teacher = require('../models/teacher.model');
+const ExamSession = require('../models/examSession.model');
+const Department = require('../models/department.model');
+const Campus = require('../models/campus.model');
 const bcrypt = require('bcryptjs');
 const { escapeRegex } = require('../configs/envValidator');
+const { createHttpError } = require('../utils/httpError.helper');
+
+function canQueryModel(Model, method = 'countDocuments') {
+  return Boolean(
+    Model &&
+      typeof Model[method] === 'function' &&
+      (mongoose.connection.readyState === 1 || Model[method] !== mongoose.Model[method])
+  );
+}
 
 const ALLOWED_USER_FIELDS = [
   'fullName', 'email', 'password', 'phone', 'avatar', 'department',
@@ -71,12 +85,21 @@ const resolveRoleIds = async (rolesInput, singleRoleInput) => {
   };
 };
 
-exports.createUser = async (rawData) => {
-  const data = pickAllowedUserFields(rawData);
+exports.createUser = async (rawData = {}) => {
+  const data = pickAllowedUserFields(rawData || {});
+  const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw createHttpError(400, 'Email không hợp lệ hoặc bị bỏ trống!', 'INVALID_EMAIL');
+  }
+  if (typeof data.password !== 'string' || data.password.trim() === '') {
+    throw createHttpError(400, 'Mật khẩu là bắt buộc!', 'PASSWORD_REQUIRED');
+  }
+  data.email = email;
+
   const existing = await User.findOne({ email: data.email });
 
   if (existing) {
-    throw new Error('Email đã tồn tại trong hệ thống');
+    throw createHttpError(409, 'Email đã tồn tại trong hệ thống', 'DUPLICATE_EMAIL');
   }
 
   const salt = await bcrypt.genSalt(10);
@@ -133,11 +156,31 @@ exports.getUserById = async (id) => {
   return user;
 };
 
-exports.updateUser = async (id, rawData) => {
-  const data = pickAllowedUserFields(rawData);
-  if (data.password) {
-    const salt = await bcrypt.genSalt(10);
-    data.password = await bcrypt.hash(data.password, salt);
+exports.updateUser = async (id, rawData = {}) => {
+  const data = pickAllowedUserFields(rawData || {});
+
+  if (data.email !== undefined) {
+    const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw createHttpError(400, 'Email không hợp lệ!', 'INVALID_EMAIL');
+    }
+    const dup = await User.findOne({ email, _id: { $ne: id } });
+    if (dup) {
+      throw createHttpError(409, 'Email đã tồn tại trong hệ thống', 'DUPLICATE_EMAIL');
+    }
+    data.email = email;
+  }
+
+  if (data.password !== undefined) {
+    if (typeof data.password !== 'string') {
+      throw createHttpError(400, 'Mật khẩu không hợp lệ!', 'INVALID_PASSWORD');
+    }
+    if (data.password.trim() === '') {
+      delete data.password;
+    } else {
+      const salt = await bcrypt.genSalt(10);
+      data.password = await bcrypt.hash(data.password, salt);
+    }
   }
 
   // Xử lý chuẩn hóa và đồng bộ roles
@@ -148,16 +191,69 @@ exports.updateUser = async (id, rawData) => {
   }
 
   const updated = await User
-    .findByIdAndUpdate(id, { $set: data }, { returnDocument: 'after' })
+    .findByIdAndUpdate(id, { $set: data }, { returnDocument: 'after', runValidators: true })
     .populate('role', 'name description permissions')
     .populate('roles', 'name description permissions')
     .select('-password -faceAngles -faceDescriptor');
+
+  if (updated) {
+    try {
+      const socketService = require('./socket.service');
+      if (typeof socketService.syncUserSockets === 'function') {
+        await socketService.syncUserSockets(id);
+      }
+    } catch (_) {}
+  }
 
   return updated;
 };
 
 exports.deleteUser = async (id) => {
-  return await User.findByIdAndDelete(id);
+  const [sessionCount, studentCount, teacherCount] = await Promise.all([
+    canQueryModel(ExamSession, 'countDocuments')
+      ? ExamSession.countDocuments({ $or: [{ proctor1: id }, { proctor2: id }, { inspector: id }] })
+      : 0,
+    canQueryModel(Student, 'countDocuments') ? Student.countDocuments({ userId: id }) : 0,
+    canQueryModel(Teacher, 'countDocuments') ? Teacher.countDocuments({ userId: id }) : 0,
+  ]);
+
+  if (sessionCount > 0) {
+    throw createHttpError(
+      409,
+      `Không thể xóa tài khoản đang được phân công coi thi / thanh tra trong ${sessionCount} ca thi!`,
+      'USER_IN_USE'
+    );
+  }
+  if (studentCount > 0 || teacherCount > 0) {
+    const linkedParts = [];
+    if (studentCount > 0) linkedParts.push(`${studentCount} hồ sơ sinh viên`);
+    if (teacherCount > 0) linkedParts.push(`${teacherCount} hồ sơ giảng viên`);
+    throw createHttpError(
+      409,
+      `Không thể xóa tài khoản đang liên kết với ${linkedParts.join(' và ')}! Vui lòng xóa hoặc gỡ hồ sơ đào tạo trước.`,
+      'USER_LINKED_PROFILE'
+    );
+  }
+
+  const deleted = await User.findByIdAndDelete(id);
+  if (deleted) {
+    try {
+      if (canQueryModel(Department, 'updateMany')) {
+        await Department.updateMany({ head: id }, { $unset: { head: 1 } });
+        await Department.updateMany({ members: id }, { $pull: { members: id } });
+      }
+      if (canQueryModel(Campus, 'updateMany')) {
+        await Campus.updateMany({ manager: id }, { $unset: { manager: 1 } });
+      }
+    } catch (_) {}
+    try {
+      const socketService = require('./socket.service');
+      if (typeof socketService.disconnectUserSockets === 'function') {
+        socketService.disconnectUserSockets(id, 'USER_DELETED');
+      }
+    } catch (_) {}
+  }
+  return deleted;
 };
 
 // Đăng ký hoặc cập nhật dữ liệu khuôn mặt
@@ -208,24 +304,133 @@ exports.registerFace = async (id, faceData) => {
   return updated;
 };
 
-// Xóa dữ liệu khuôn mặt (Hủy đăng ký)
+// Xóa dữ liệu khuôn mặt (Hủy đăng ký đồng bộ trên User, Student và Teacher)
 exports.deleteFace = async (id) => {
-  const updated = await User.findByIdAndUpdate(
-    id,
-    {
-      $set: {
-        isFaceRegistered: false,
-        faceRegisteredAt: null,
-        facePhoto: '',
-        faceAngles: { straight: [], left: [], right: [], up: [], down: [] },
-        faceAnglePhotos: { straight: '', left: '', right: '', up: '', down: '' },
-        faceDescriptor: []
-      }
-    },
-    { returnDocument: 'after' }
-  )
-    .populate('role', 'name description permissions')
-    .populate('roles', 'name description permissions')
-    .select('-password');
-  return updated;
+  const idStr = String(id || '').trim();
+  const isOid = mongoose.Types.ObjectId.isValid(idStr);
+
+  let targetUser = isOid && canQueryModel(User, 'findById') ? await User.findById(idStr) : null;
+  let targetStudent =
+    isOid && canQueryModel(Student, 'findOne')
+      ? await Student.findOne({ $or: [{ _id: idStr }, { userId: idStr }] })
+      : null;
+  let targetTeacher =
+    isOid && canQueryModel(Teacher, 'findOne')
+      ? await Teacher.findOne({ $or: [{ _id: idStr }, { userId: idStr }] })
+      : null;
+
+  // Cross-link: nếu gọi từ Student._id hoặc Teacher._id thì truy ngược sang User tương ứng
+  if (!targetUser && (targetStudent || targetTeacher) && canQueryModel(User, 'findOne')) {
+    const linkedUserId = targetStudent?.userId || targetTeacher?.userId;
+    const linkedEmail = String(targetStudent?.email || targetTeacher?.email || '').trim().toLowerCase();
+    const userOr = [];
+    if (linkedUserId && mongoose.Types.ObjectId.isValid(String(linkedUserId))) {
+      userOr.push({ _id: linkedUserId });
+    }
+    if (linkedEmail) userOr.push({ email: linkedEmail });
+    if (userOr.length > 0) {
+      targetUser = await User.findOne({ $or: userOr });
+    }
+  }
+
+  // Cross-link ngược: nếu gọi từ User._id thì truy sang Student / Teacher tương ứng
+  if (targetUser && !targetStudent && canQueryModel(Student, 'findOne')) {
+    const stOr = [{ userId: targetUser._id }];
+    if (targetUser.email) stOr.push({ email: String(targetUser.email).trim().toLowerCase() });
+    targetStudent = await Student.findOne({ $or: stOr });
+  }
+  if (targetUser && !targetTeacher && canQueryModel(Teacher, 'findOne')) {
+    const tcOr = [{ userId: targetUser._id }];
+    if (targetUser.email) tcOr.push({ email: String(targetUser.email).trim().toLowerCase() });
+    targetTeacher = await Teacher.findOne({ $or: tcOr });
+  }
+
+  if (!targetUser && !targetStudent && !targetTeacher) {
+    throw createHttpError(
+      404,
+      'Không tìm thấy hồ sơ người dùng để xóa dữ liệu khuôn mặt!',
+      'FACE_PROFILE_NOT_FOUND'
+    );
+  }
+
+  let updatedUser = null;
+  if (targetUser && canQueryModel(User, 'findByIdAndUpdate')) {
+    const q = User.findByIdAndUpdate(
+      targetUser._id,
+      {
+        $set: {
+          isFaceRegistered: false,
+          faceRegisteredAt: null,
+          facePhoto: '',
+          faceAngles: { straight: [], left: [], right: [], up: [], down: [] },
+          faceAnglePhotos: { straight: '', left: '', right: '', up: '', down: '' },
+          faceDescriptor: []
+        }
+      },
+      { returnDocument: 'after' }
+    );
+    updatedUser = typeof q?.populate === 'function'
+      ? await q
+          .populate('role', 'name description permissions')
+          .populate('roles', 'name description permissions')
+          .select('-password')
+      : await q;
+  }
+
+  let updatedStudent = null;
+  if (targetStudent && canQueryModel(Student, 'findByIdAndUpdate')) {
+    updatedStudent = await Student.findByIdAndUpdate(
+      targetStudent._id,
+      {
+        $set: {
+          isFaceKyc: false,
+          faceEmbedding: [],
+          facePhoto: '',
+          faceUpdatedAt: null
+        }
+      },
+      { returnDocument: 'after' }
+    );
+  }
+
+  let updatedTeacher = null;
+  if (targetTeacher && canQueryModel(Teacher, 'findByIdAndUpdate')) {
+    updatedTeacher = await Teacher.findByIdAndUpdate(
+      targetTeacher._id,
+      {
+        $set: {
+          isFaceKyc: false,
+          faceEmbedding: [],
+          facePhoto: '',
+          faceUpdatedAt: null
+        }
+      },
+      { returnDocument: 'after' }
+    );
+  }
+
+  const aliases = Array.from(
+    new Set(
+      [
+        idStr,
+        targetUser?._id,
+        targetUser?.email,
+        targetStudent?._id,
+        targetStudent?.studentCode,
+        targetStudent?.email,
+        targetTeacher?._id,
+        targetTeacher?.teacherCode,
+        targetTeacher?.email
+      ]
+        .filter(Boolean)
+        .map(String)
+    )
+  );
+
+  return {
+    user: updatedUser,
+    student: updatedStudent,
+    teacher: updatedTeacher,
+    aliases
+  };
 };

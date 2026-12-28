@@ -161,11 +161,11 @@ export default function Students() {
       try {
         const res = await apiClient.delete(`/students/${confirmAction.target._id}`);
         if (res.data.success) {
-          toast.success("Đã xóa sinh viên");
+          toast.success(res.data.message || "Đã xóa hồ sơ sinh viên thành công!");
           fetchStudents();
         }
-      } catch (error) {
-        toast.error("Lỗi khi xóa dữ liệu");
+      } catch (error: any) {
+        toast.error(error?.response?.data?.message || "Lỗi khi xóa dữ liệu");
       } finally {
         setConfirmAction(null);
       }
@@ -244,6 +244,37 @@ export default function Students() {
   if (isStudentOnly) {
     return <StudentPortalPage />;
   }
+
+  const handleOpenStudentFaceModal = (student: any, isKycOverride?: boolean) => {
+    const isKyc =
+      typeof isKycOverride === 'boolean'
+        ? isKycOverride
+        : Boolean(
+            student.isFaceKyc ||
+              student.userId?.isFaceRegistered ||
+              (Array.isArray(student.faceEmbedding) && student.faceEmbedding.length > 0)
+          );
+    const linkedUserId =
+      typeof student.userId === 'object' && student.userId?._id
+        ? student.userId._id
+        : typeof student.userId === 'string'
+        ? student.userId
+        : undefined;
+    setSelectedStudentForFace({
+      _id: student._id,
+      userId: linkedUserId,
+      entityType: 'STUDENT',
+      fullName: student.fullName,
+      email: student.email,
+      department: student.class?.name || 'Sinh viên',
+      studentCode: student.studentCode,
+      code: student.studentCode,
+      isFaceRegistered: isKyc,
+      isFaceKyc: isKyc,
+      facePhoto: student.facePhoto || student.userId?.facePhoto,
+    });
+    setIsFaceModalOpen(true);
+  };
 
   const containerVariants = {
     hidden: { opacity: 0 },
@@ -449,16 +480,7 @@ export default function Students() {
                       {isKyc ? (
                         <button
                           type="button"
-                          onClick={() => {
-                            setSelectedStudentForFace({
-                              _id: student._id,
-                              fullName: student.fullName,
-                              email: student.email,
-                              department: student.class?.name || 'Sinh viên',
-                              studentCode: student.studentCode
-                            });
-                            setIsFaceModalOpen(true);
-                          }}
+                          onClick={() => handleOpenStudentFaceModal(student, isKyc)}
                           className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 rounded-full border border-emerald-500/30 transition-all cursor-pointer"
                           title="Bấm để xem hoặc cập nhật lại khuôn mặt"
                         >
@@ -467,16 +489,7 @@ export default function Students() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setSelectedStudentForFace({
-                              _id: student._id,
-                              fullName: student.fullName,
-                              email: student.email,
-                              department: student.class?.name || 'Sinh viên',
-                              studentCode: student.studentCode
-                            });
-                            setIsFaceModalOpen(true);
-                          }}
+                          onClick={() => handleOpenStudentFaceModal(student, isKyc)}
                           className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[var(--color-azure)] bg-[var(--color-electric)]/15 hover:bg-[var(--color-electric)]/25 px-2.5 py-1 rounded-full border border-[var(--color-azure)]/30 transition-all cursor-pointer"
                           title="Quét webcam 5 góc khuôn mặt"
                         >
@@ -584,16 +597,7 @@ export default function Students() {
                         {isKyc ? (
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedStudentForFace({
-                                _id: student._id,
-                                fullName: student.fullName,
-                                email: student.email,
-                                department: student.class?.name || 'Sinh viên',
-                                studentCode: student.studentCode
-                              });
-                              setIsFaceModalOpen(true);
-                            }}
+                            onClick={() => handleOpenStudentFaceModal(student, isKyc)}
                             aria-label={`Cập nhật khuôn mặt cho ${student.fullName}`}
                             className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 rounded-full border border-emerald-500/30 transition-all cursor-pointer"
                             title="Bấm để xem hoặc cập nhật lại khuôn mặt"
@@ -603,16 +607,7 @@ export default function Students() {
                         ) : (
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedStudentForFace({
-                                _id: student._id,
-                                fullName: student.fullName,
-                                email: student.email,
-                                department: student.class?.name || 'Sinh viên',
-                                studentCode: student.studentCode
-                              });
-                              setIsFaceModalOpen(true);
-                            }}
+                            onClick={() => handleOpenStudentFaceModal(student, isKyc)}
                             aria-label={`Đăng ký khuôn mặt cho ${student.fullName}`}
                             className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-700 dark:text-sky-200 bg-blue-500/10 hover:bg-blue-500/20 px-2.5 py-1 rounded-full border border-blue-500/30 transition-all cursor-pointer"
                             title="Quét webcam 5 góc khuôn mặt"
@@ -631,16 +626,7 @@ export default function Students() {
                           <button
                             type="button"
                             aria-label={`Quét khuôn mặt cho ${student.fullName}`}
-                            onClick={() => {
-                              setSelectedStudentForFace({
-                                _id: student._id,
-                                fullName: student.fullName,
-                                email: student.email,
-                                department: student.class?.name || 'Sinh viên',
-                                studentCode: student.studentCode
-                              });
-                              setIsFaceModalOpen(true);
-                            }}
+                            onClick={() => handleOpenStudentFaceModal(student, isKyc)}
                             className="p-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 rounded-lg transition-colors cursor-pointer"
                             title="Quét và đăng ký khuôn mặt"
                           >
@@ -825,9 +811,11 @@ export default function Students() {
             setSelectedStudentForFace(null);
           }}
           user={selectedStudentForFace}
-          onSuccess={() => {
+          onSuccess={(action) => {
             fetchStudents();
-            toast.success(`Đã cập nhật khuôn mặt cho sinh viên ${selectedStudentForFace.fullName}!`);
+            if (action !== 'delete') {
+              toast.success(`Đã cập nhật khuôn mặt cho sinh viên ${selectedStudentForFace.fullName}!`);
+            }
           }}
         />
       )}

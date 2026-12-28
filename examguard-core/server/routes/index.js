@@ -26,10 +26,12 @@ const studentRoutes = require('./student.route');
 const teacherRoutes = require('./teacher.route');
 const roomRoutes = require('./room.route');
 const campusRoutes = require('./campus.route');
+const scheduleRoutes = require('./schedule.route');
 
 router.use('/departments', departmentRoutes);
 router.use('/academic-batches', academicBatchRoutes);
 router.use('/classes', classRoutes);
+router.use('/schedules', scheduleRoutes);
 router.use('/courses', courseRoutes);
 router.use('/students', studentRoutes);
 router.use('/teachers', teacherRoutes);
@@ -40,6 +42,7 @@ router.use('/campus', campusRoutes);
 // Tương thích các endpoint /academic/*
 router.use('/academic/students', studentRoutes);
 router.use('/academic/classes', classRoutes);
+router.use('/academic/schedules', scheduleRoutes);
 router.use('/academic/courses', courseRoutes);
 router.use('/academic/departments', departmentRoutes);
 router.use('/academic/batches', academicBatchRoutes);

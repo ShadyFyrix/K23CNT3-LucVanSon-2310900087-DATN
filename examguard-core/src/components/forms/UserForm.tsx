@@ -32,7 +32,9 @@ const getAvatarUrl = (avatar?: string) => {
 export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormProps) {
   const isEdit = !!(initialData && initialData._id);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [showAvatarUrlInput, setShowAvatarUrlInput] = useState(false);
   const [avatarUrlDraft, setAvatarUrlDraft] = useState('');
@@ -170,6 +172,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting || isUploading) return;
 
     if (selectedRoleIds.length === 0) {
       return toast.error("Vui lòng gán ít nhất một vai trò cho tài khoản");
@@ -185,6 +188,8 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
       delete payload.password;
     }
 
+    submittingRef.current = true;
+    setIsSubmitting(true);
     try {
       const res = isEdit
         ? await apiClient.put(`/users/${initialData._id}`, payload)
@@ -196,6 +201,9 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
       }
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Lỗi xử lý yêu cầu");
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
@@ -322,7 +330,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-1.5">
           <label htmlFor="user-fullname" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
-            <User className="w-3.5 h-3.5 text-blue-500" /> Họ và tên nhân viên
+            <User className="w-3.5 h-3.5 text-blue-500" /> Họ và tên nhân viên <span className="text-rose-500">*</span>
           </label>
           <input
             id="user-fullname"
@@ -335,7 +343,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
         </div>
         <div className="space-y-1.5">
           <label htmlFor="user-email" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
-            <Mail className="w-3.5 h-3.5 text-blue-500" /> Email đăng nhập
+            <Mail className="w-3.5 h-3.5 text-blue-500" /> Email đăng nhập <span className="text-rose-500">*</span>
           </label>
           <input
             id="user-email"
@@ -438,7 +446,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
 
       <div className="space-y-1.5">
         <label htmlFor="user-password" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
-          <Lock className="w-3.5 h-3.5 text-blue-500" /> {isEdit ? "Mật khẩu mới (Để trống nếu không đổi)" : "Mật khẩu khởi tạo"}
+          <Lock className="w-3.5 h-3.5 text-blue-500" /> {isEdit ? "Mật khẩu mới (Để trống nếu không đổi)" : <>Mật khẩu khởi tạo <span className="text-rose-500">*</span></>}
         </label>
         <input
           id="user-password"
@@ -485,6 +493,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
           >
             <option value="active" className="dark:bg-slate-900">Đang hoạt động</option>
             <option value="inactive" className="dark:bg-slate-900">Đang tạm khóa</option>
+            <option value="locked" className="dark:bg-slate-900">Đã khóa</option>
           </select>
         </div>
       </div>
@@ -501,7 +510,7 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-          {roles.filter(r => ['admin', 'academic', 'teacher', 'student'].includes(String(r.name).toLowerCase().trim())).map((role) => {
+          {roles.map((role) => {
             const isSelected = selectedRoleIds.includes(role._id);
             return (
               <button
@@ -533,19 +542,25 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
         <button
           type="button"
           onClick={onCancel}
-          className="flex-1 py-3 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-xs uppercase tracking-wider cursor-pointer"
+          disabled={isSubmitting}
+          className="flex-1 py-3 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
         >
           Hủy bỏ
         </button>
         <button
           type="submit"
-          disabled={isUploading}
+          disabled={isUploading || isSubmitting}
           className="flex-[2] py-3 bg-blue-600 text-white rounded-xl font-black shadow-xl hover:bg-blue-700 transition-all uppercase tracking-widest text-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer active:scale-95"
         >
           {isUploading ? (
             <>
               <Loader2 className="w-4 h-4 animate-spin" />
               Đang tải ảnh lên...
+            </>
+          ) : isSubmitting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Đang lưu...
             </>
           ) : (
             isEdit ? "Cập nhật tài khoản" : "Kích hoạt tài khoản"

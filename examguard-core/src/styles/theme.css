@@ -42,12 +42,12 @@
 }
 
 .dark {
-  --color-royal: #a61c3a;
-  --color-royal-rgb: 166, 28, 58;
-  --color-electric: #c8284b;
-  --color-electric-rgb: 200, 40, 75;
-  --color-azure: #f06a84;
-  --color-azure-rgb: 240, 106, 132;
+  --color-royal: #9f1239;
+  --color-royal-rgb: 159, 18, 57;
+  --color-electric: #fb7185;
+  --color-electric-rgb: 251, 113, 133;
+  --color-azure: #fda4af;
+  --color-azure-rgb: 253, 164, 175;
   --color-frosted-ice: #3d1d28;
   --color-frosted-ice-rgb: 61, 29, 40;
 
@@ -74,12 +74,12 @@
 .dark[data-accent-theme="rose"],
 [data-theme="dark"][data-accent-theme="claret"],
 [data-theme="dark"][data-accent-theme="rose"] {
-  --color-royal: #a61c3a;
-  --color-royal-rgb: 166, 28, 58;
-  --color-electric: #c8284b;
-  --color-electric-rgb: 200, 40, 75;
-  --color-azure: #f06a84;
-  --color-azure-rgb: 240, 106, 132;
+  --color-royal: #9f1239;
+  --color-royal-rgb: 159, 18, 57;
+  --color-electric: #fb7185;
+  --color-electric-rgb: 251, 113, 133;
+  --color-azure: #fda4af;
+  --color-azure-rgb: 253, 164, 175;
   --color-frosted-ice: #3d1d28;
   --color-frosted-ice-rgb: 61, 29, 40;
 }
@@ -98,12 +98,12 @@
 
 .dark[data-accent-theme="ntu"],
 [data-theme="dark"][data-accent-theme="ntu"] {
-  --color-royal: #3b6fc2;
-  --color-royal-rgb: 59, 111, 194;
-  --color-electric: #5c8af0;
-  --color-electric-rgb: 92, 138, 240;
-  --color-azure: #89aaf7;
-  --color-azure-rgb: 137, 170, 247;
+  --color-royal: #1d4ed8;
+  --color-royal-rgb: 29, 78, 216;
+  --color-electric: #7aa2f7;
+  --color-electric-rgb: 122, 162, 247;
+  --color-azure: #93c5fd;
+  --color-azure-rgb: 147, 197, 253;
 }
 
 [data-accent-theme="pine"],
@@ -126,12 +126,12 @@
 [data-theme="dark"][data-accent-theme="pine"],
 [data-theme="dark"][data-accent-theme="neural"],
 [data-theme="dark"][data-accent-theme="emerald"] {
-  --color-royal: #23785f;
-  --color-royal-rgb: 35, 120, 95;
-  --color-electric: #34a885;
-  --color-electric-rgb: 52, 168, 133;
-  --color-azure: #52c4a0;
-  --color-azure-rgb: 82, 196, 160;
+  --color-royal: #195442;
+  --color-royal-rgb: 25, 84, 66;
+  --color-electric: #4ade9d;
+  --color-electric-rgb: 74, 222, 157;
+  --color-azure: #6ee7b7;
+  --color-azure-rgb: 110, 231, 183;
 }
 
 [data-accent-theme="cobalt"],
@@ -154,8 +154,8 @@
 [data-theme="dark"][data-accent-theme="cobalt"],
 [data-theme="dark"][data-accent-theme="sapphire"],
 [data-theme="dark"][data-accent-theme="violet"] {
-  --color-royal: #3b82f6;
-  --color-royal-rgb: 59, 130, 246;
+  --color-royal: #1d4ed8;
+  --color-royal-rgb: 29, 78, 216;
   --color-electric: #60a5fa;
   --color-electric-rgb: 96, 165, 250;
   --color-azure: #93c5fd;
@@ -166,25 +166,25 @@
 [data-accent-theme="amber"] {
   --color-royal: #92400e;
   --color-royal-rgb: 146, 64, 14;
-  --color-electric: #b45309;
-  --color-electric-rgb: 180, 83, 9;
+  --color-electric: #9a3412;
+  --color-electric-rgb: 154, 52, 18;
   --color-azure: #d97706;
   --color-azure-rgb: 217, 119, 6;
   --color-frosted-ice: #fef3c7;
   --color-frosted-ice-rgb: 254, 243, 199;
-  --accent-glow: rgba(180, 83, 9, 0.16);
+  --accent-glow: rgba(154, 52, 18, 0.16);
 }
 
 .dark[data-accent-theme="ochre"],
 .dark[data-accent-theme="amber"],
 [data-theme="dark"][data-accent-theme="ochre"],
 [data-theme="dark"][data-accent-theme="amber"] {
-  --color-royal: #d97706;
-  --color-royal-rgb: 217, 119, 6;
-  --color-electric: #f59e0b;
-  --color-electric-rgb: 245, 158, 11;
-  --color-azure: #fbbf24;
-  --color-azure-rgb: 251, 191, 36;
+  --color-royal: #92400e;
+  --color-royal-rgb: 146, 64, 14;
+  --color-electric: #fbbf24;
+  --color-electric-rgb: 251, 191, 36;
+  --color-azure: #fcd34d;
+  --color-azure-rgb: 252, 211, 77;
 }
 
 [data-accent-theme="slate"] {
@@ -201,12 +201,12 @@
 
 .dark[data-accent-theme="slate"],
 [data-theme="dark"][data-accent-theme="slate"] {
-  --color-royal: #64748b;
-  --color-royal-rgb: 100, 116, 139;
-  --color-electric: #94a3b8;
-  --color-electric-rgb: 148, 163, 184;
-  --color-azure: #cbd5e1;
-  --color-azure-rgb: 203, 213, 225;
+  --color-royal: #334155;
+  --color-royal-rgb: 51, 65, 85;
+  --color-electric: #cbd5e1;
+  --color-electric-rgb: 203, 213, 225;
+  --color-azure: #e2e8f0;
+  --color-azure-rgb: 226, 232, 240;
 }
 
 /* ── 2. ACADEMIC MONOGRAPH ARCHITECTURAL SURFACES ── */
@@ -261,7 +261,13 @@
 }
 
 .dark .eg-btn-proctor,
-.dark .eg-btn-gradient {
+.dark .eg-btn-gradient,
+.dark .eg-tab-item.active,
+.dark .eg-tab-item-active,
+.dark [class*="bg-[var(--color-electric)]"][class*="text-white"],
+.dark [class*="bg-[var(--color-accent)]"][class*="text-white"] {
+  background-color: var(--color-royal);
+  border-color: var(--color-royal);
   color: #ffffff;
 }
 
@@ -440,7 +446,7 @@
 .eg-state-cell--safe {
   background: rgba(21, 128, 61, 0.1);
   border-color: rgba(21, 128, 61, 0.28);
-  color: #15803d;
+  color: #14532d;
 }
 
 .dark .eg-state-cell--safe {
@@ -452,7 +458,7 @@
 .eg-state-cell--warn {
   background: rgba(180, 83, 9, 0.1);
   border-color: rgba(180, 83, 9, 0.28);
-  color: #b45309;
+  color: #78350f;
 }
 
 .dark .eg-state-cell--warn {
@@ -464,7 +470,7 @@
 .eg-state-cell--danger {
   background: rgba(185, 28, 28, 0.1);
   border-color: rgba(185, 28, 28, 0.28);
-  color: #b91c1c;
+  color: #991b1b;
 }
 
 .dark .eg-state-cell--danger {
@@ -476,6 +482,16 @@
 .eg-state-cell--accent {
   background: rgba(var(--color-electric-rgb), 0.1);
   border-color: rgba(var(--color-electric-rgb), 0.28);
+  color: var(--color-electric);
+}
+
+[data-accent-theme="ochre"] .eg-state-cell--accent,
+[data-accent-theme="amber"] .eg-state-cell--accent {
+  color: #78350f;
+}
+
+.dark[data-accent-theme="ochre"] .eg-state-cell--accent,
+.dark[data-accent-theme="amber"] .eg-state-cell--accent {
   color: var(--color-electric);
 }
 

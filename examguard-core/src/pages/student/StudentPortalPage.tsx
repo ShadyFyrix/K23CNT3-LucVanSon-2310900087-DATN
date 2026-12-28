@@ -99,8 +99,8 @@ export default function StudentPortalPage() {
       toast.error('Vui lòng điền đầy đủ mật khẩu');
       return;
     }
-    if (newPassword.length < 6) {
-      toast.error('Mật khẩu mới phải có ít nhất 6 ký tự');
+    if (newPassword.length < 8) {
+      toast.error('Mật khẩu mới phải có tối thiểu 8 ký tự.');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -137,9 +137,14 @@ export default function StudentPortalPage() {
   const upcomingSessions = useMemo(() => sessions.filter((s: any) => !s.isEnded), [sessions]);
   const historySessions = useMemo(() => sessions.filter((s: any) => s.isEnded || s.status === 'SUBMITTED'), [sessions]);
 
-  // Tính điểm trung bình tích lũy từ các bài thi đã có điểm
+  // Tính điểm trung bình tích lũy CHỈ từ các bài thi đã công bố điểm (PUBLISHED)
   const averageScore = useMemo(() => {
-    const scoredList = historySessions.filter((s: any) => s.officialScore !== null && s.officialScore !== undefined);
+    const scoredList = historySessions.filter(
+      (s: any) =>
+        s.session?.gradingStatus === 'PUBLISHED' &&
+        s.officialScore !== null &&
+        s.officialScore !== undefined
+    );
     if (scoredList.length === 0) return '—';
     const sum = scoredList.reduce((acc: number, curr: any) => acc + Number(curr.officialScore), 0);
     return (sum / scoredList.length).toFixed(1);
@@ -403,9 +408,11 @@ export default function StudentPortalPage() {
                     <div>
                       <div className="text-[11px] uppercase font-semibold text-[var(--color-muted)]">Điểm Chính Thức</div>
                       <div className="text-2xl font-bold text-[var(--color-electric)] font-mono tabular-nums mt-0.5">
-                        {item.officialScore !== null && item.officialScore !== undefined
-                          ? `${item.officialScore.toFixed(1)} / 10`
-                          : 'Đang chấm'}
+                        {item.session?.gradingStatus === 'PUBLISHED' &&
+                        item.officialScore !== null &&
+                        item.officialScore !== undefined
+                          ? `${Number(item.officialScore).toFixed(1)} / 10`
+                          : 'Chờ công bố'}
                       </div>
                     </div>
                     {item.trustScore !== undefined && (
@@ -656,7 +663,8 @@ export default function StudentPortalPage() {
               autoComplete="new-password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Tối thiểu 6 ký tự..."
+              placeholder="Tối thiểu 8 ký tự..."
+              minLength={8}
               required
               className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/30"
             />

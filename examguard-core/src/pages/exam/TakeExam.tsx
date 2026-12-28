@@ -59,7 +59,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { io, Socket } from 'socket.io-client';
-import { apiClient } from '../../api/apiClient';
+import { apiClient, getDeviceSessionId } from '../../api/apiClient';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useQuizSound } from './hooks/useQuizSound';
 import { useAntiCheat } from './hooks/useAntiCheat';
@@ -111,6 +111,93 @@ function detectVirtualCameraLabel(label?: string): string | null {
   return VIRTUAL_CAMERA_KEYWORDS.some((kw) => lower.includes(kw)) ? clean : null;
 }
 
+function getOfflineDraftKey(sessionStudentId: string): string {
+  return `examguard_draft_v1_${sessionStudentId}`;
+}
+
+function serializeAnswerFingerprint(val: any): string {
+  if (val === undefined || val === null) return '';
+  if (Array.isArray(val)) {
+    const cleaned = val.map((item) => String(item ?? '').trim()).filter((s) => s !== '');
+    return cleaned.length > 0 ? JSON.stringify(cleaned) : '';
+  }
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'object') {
+    const text = String(val.text || '').trim();
+    const fileUrl = String(val.fileUrl || '').trim();
+    const sha256 = String(val.sha256 || '').trim();
+    const filesSig = Array.isArray(val.files)
+      ? val.files.map((f: any) => `${f?.fileId || ''}:${f?.sha256 || f?.fileUrl || ''}`).join('|')
+      : '';
+    const blanksSig = Array.isArray(val.blanks)
+      ? val.blanks.map((b: string) => String(b || '').trim()).join('|')
+      : '';
+    if (!text && !fileUrl && !filesSig && !blanksSig.replace(/\|/g, '')) return '';
+    return JSON.stringify({ text, fileUrl, sha256, filesSig, blanksSig });
+  }
+  return String(val).trim();
+}
+
+function buildSyncedFingerprints(
+  questions: Array<{ _id: string }>,
+  ansMap: Record<string, any>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  (questions || []).forEach((q, idx) => {
+    const key = q._id || String(idx);
+    const val = ansMap[q._id] !== undefined ? ansMap[q._id] : ansMap[idx];
+    out[key] = serializeAnswerFingerprint(val);
+  });
+  out[WHOLE_EXAM_FILE_KEY] = serializeAnswerFingerprint(ansMap[WHOLE_EXAM_FILE_KEY]);
+  return out;
+}
+
+function sanitizeAnswersForLocalDraft(ansMap: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(ansMap || {})) {
+    if (k === WHOLE_EXAM_FILE_KEY) continue;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const copy = { ...v };
+      if (typeof copy.fileUrl === 'string' && copy.fileUrl.startsWith('data:') && copy.fileUrl.length > 32768) {
+        delete copy.fileUrl;
+      }
+      out[k] = copy;
+    } else if (typeof v === 'string' && v.startsWith('data:') && v.length > 32768) {
+      continue;
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function mergeOfflineDraftWithServer(
+  serverAnswers: Record<string, any>,
+  draftAnswers: Record<string, any>
+): Record<string, any> {
+  const merged: Record<string, any> = { ...(serverAnswers || {}) };
+  for (const [k, draftVal] of Object.entries(draftAnswers || {})) {
+    if (k === WHOLE_EXAM_FILE_KEY) continue;
+    const srvVal = merged[k];
+    const srvHasSealedFile =
+      srvVal &&
+      typeof srvVal === 'object' &&
+      !Array.isArray(srvVal) &&
+      (Boolean(srvVal.sha256) || (typeof srvVal.fileUrl === 'string' && srvVal.fileUrl.startsWith('/api/')));
+
+    if (srvHasSealedFile) {
+      if (draftVal && typeof draftVal === 'object' && !Array.isArray(draftVal) && typeof draftVal.text === 'string') {
+        merged[k] = { ...srvVal, text: draftVal.text };
+      } else if (typeof draftVal === 'string' && draftVal.trim()) {
+        merged[k] = { ...srvVal, text: draftVal };
+      }
+    } else {
+      merged[k] = draftVal;
+    }
+  }
+  return merged;
+}
+
 type ExamQuestionType =
   | 'MULTIPLE_CHOICE'
   | 'ESSAY'
@@ -131,10 +218,16 @@ interface Question {
   score: number;
   options?: string[];
   selectionMode?: 'SINGLE' | 'MULTIPLE' | 'ALTERNATIVE';
-  scoringMode?: 'ALL_OR_NOTHING' | 'PARTIAL_CREDIT';
+  scoringMode?: 'ALL_OR_NOTHING' | 'PARTIAL_CREDIT' | 'PARTIAL_NEGATIVE';
   minWords?: number;
   submissionMethod?: 'TEXT_EDITOR' | 'FILE_UPLOAD' | 'HYBRID_TEXT_FILE';
   allowAttachment?: boolean;
+  attachments?: Array<{
+    fileName: string;
+    fileUrl: string;
+    fileSize?: number;
+    mimeType?: string;
+  }>;
   blankTemplate?: string;
   audioUrl?: string | null;
   audioName?: string | null;
@@ -151,6 +244,9 @@ interface ExamData {
   isSessionEnded?: boolean;
   endedAt?: string;
   message?: string;
+  isWaitingForProctors?: boolean;
+  proctorReadinessCode?: string;
+  missingProctorRoles?: string[];
   isPreExamWaiting?: boolean;
   isTooEarlyToEnter?: boolean;
   enableEarlyEntryLimit?: boolean;
@@ -168,6 +264,7 @@ interface ExamData {
   hasActiveExamNow?: boolean;
   requireFaceCheckIn?: boolean;
   deviceChanged?: boolean;
+  multiTabConflict?: boolean;
   isCheckInLocked?: boolean;
   checkInAttemptCount?: number;
   maxCheckInAttempts?: number;
@@ -310,6 +407,20 @@ export default function TakeExam() {
   }, []);
   const [timeLeft, setTimeLeft] = useState(3600); // seconds
   const [autoSaveTime, setAutoSaveTime] = useState<string>('Vừa mới đây');
+  const [serverSyncedMap, setServerSyncedMap] = useState<Record<string, string>>({});
+  const [isSyncingProgress, setIsSyncingProgress] = useState<boolean>(false);
+  const [syncErrorMsg, setSyncErrorMsg] = useState<string | null>(null);
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
+  const answersRef = useRef<Record<string, any>>({});
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
+  const examDataRef = useRef<ExamData | null>(null);
+  useEffect(() => {
+    examDataRef.current = examData;
+  }, [examData]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -385,6 +496,34 @@ export default function TakeExam() {
       setFullscreenGraceLeft(null);
       setFullscreenExitedDuringExam(false);
     }
+  }, []);
+
+  const [splitOmrWidth, setSplitOmrWidth] = useState<number>(380);
+  const splitResizingRef = useRef<boolean>(false);
+
+  const handleStartSplitResize = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    splitResizingRef.current = true;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      if (!splitResizingRef.current) return;
+      const nextWidth = Math.max(280, Math.min(640, window.innerWidth - moveEvent.clientX));
+      setSplitOmrWidth(nextWidth);
+    };
+    const onMouseUp = () => {
+      splitResizingRef.current = false;
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
   }, []);
 
   const [audioPlayCounts, setAudioPlayCounts] = useState<Record<string, number>>({});
@@ -507,7 +646,10 @@ export default function TakeExam() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const currentIdxRef = useRef<number>(0);
   const isPreExamWaitingRef = useRef<boolean>(false);
+  const isWaitingForProctorsRef = useRef<boolean>(false);
   const isLateBlockedRef = useRef<boolean>(false);
+  const allowIntentionalExitRef = useRef<boolean>(false);
+  const backGuardInstalledRef = useRef<boolean>(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraLostBlocked, setCameraLostBlocked] = useState(false);
   const consecutiveInspectFailuresRef = useRef<number>(0);
@@ -552,6 +694,9 @@ export default function TakeExam() {
   const [isCheckInLocked, setIsCheckInLocked] = useState<boolean>(false);
   const [studentHasKyc, setStudentHasKyc] = useState<boolean>(true);
   const [deviceChanged, setDeviceChanged] = useState<boolean>(false);
+  const [multiTabConflict, setMultiTabConflict] = useState<boolean>(false);
+  const [isSessionRevokedByOtherTab, setIsSessionRevokedByOtherTab] = useState<boolean>(false);
+  const [sessionRevokedReason, setSessionRevokedReason] = useState<string>('');
   const [faceSimilarity, setFaceSimilarity] = useState<number | null>(null);
 
   // Tự động đồng bộ trạng thái Check-in từ backend Zero-Knowledge
@@ -636,8 +781,9 @@ export default function TakeExam() {
   // Bộ phát âm thanh tổng hợp (Tuân thủ SRP - Web Audio API Hook)
   const { playQuizSound } = useQuizSound(soundEnabled);
 
-  // Quản lý Đếm ngược Giờ vào thi (Countdown Waiting Room) & Chặn Vào Phòng khi Đi Muộn
+  // Quản lý Đếm ngược Giờ vào thi (Countdown Waiting Room), Chờ đủ Giám thị & Chặn Vào Phòng khi Đi Muộn
   const [isPreExamWaiting, setIsPreExamWaiting] = useState(false);
+  const [isWaitingForProctors, setIsWaitingForProctors] = useState(false);
   const [countdownSeconds, setCountdownSeconds] = useState(0);
   const [isLateBlocked, setIsLateBlocked] = useState(false);
   const [lateMinutes, setLateMinutes] = useState(0);
@@ -701,23 +847,44 @@ export default function TakeExam() {
   };
 
   // 1. Tải đề thi đã lọc bảo mật & Kiểm tra Phòng chờ / Chặn muộn / Ca thi kết thúc
-  const fetchExam = async (silent = false, customStudentId?: string) => {
+  const fetchExam = async (silent = false, customStudentId?: string, takeoverDevice = false) => {
     const targetId = customStudentId || selectedCandidateId || sessionStudentId;
     if (!targetId) return;
     try {
       if (!silent) {
         setLoading(true);
       }
-      const res = await apiClient.get(`/api/exam/questions/${targetId}`);
+      const res = await apiClient.get(
+        `/api/exam/questions/${targetId}${takeoverDevice ? '?takeoverDevice=1' : ''}`
+      );
       if (res.data && res.data.success) {
         const data: ExamData = res.data.data;
         setExamData(data);
+
+        // Xung đột đa tab (khi tắt Face Check-in và mở tab thứ 2 khi tab cũ đang làm bài)
+        if (data.multiTabConflict) {
+          setMultiTabConflict(true);
+          setIsSessionRevokedByOtherTab(false);
+          setDeviceChanged(true);
+          setSessionRevokedReason(
+            data.message ||
+              'Bài thi đang được mở trên một tab hoặc trình duyệt khác! Vui lòng đóng tab này hoặc xác nhận chuyển phiên sang tab này.'
+          );
+          setIsPreExamWaiting(false);
+          setIsWaitingForProctors(false);
+          setIsLateBlocked(false);
+          setIsSessionEnded(false);
+          return;
+        }
+        setMultiTabConflict(false);
+        setIsSessionRevokedByOtherTab(false);
 
         // Cổng khóa môi trường (SEB / chia sẻ màn hình / Agent): server chưa phát đề
         if ((data as any).lockdownBlock) {
           setLockdownBlock((data as any).lockdownBlock);
           setHasFaceCheckedIn(true);
           setIsPreExamWaiting(false);
+          setIsWaitingForProctors(false);
           setIsLateBlocked(false);
           setIsSessionEnded(false);
           return;
@@ -729,6 +896,7 @@ export default function TakeExam() {
         if (data.isSessionEnded) {
           setIsSessionEnded(true);
           setIsPreExamWaiting(false);
+          setIsWaitingForProctors(false);
           setIsLateBlocked(false);
           return;
         }
@@ -738,6 +906,7 @@ export default function TakeExam() {
           const userId = useAuthStore.getState().user?._id;
           if (userId && !data.isTooEarlyToEnter) sessionStorage.setItem('waiting-room:' + userId, targetId);
           setIsPreExamWaiting(true);
+          setIsWaitingForProctors(false);
           setCountdownSeconds(data.countdownSeconds || 0);
           setIsLateBlocked(false);
           setIsSessionEnded(false);
@@ -763,13 +932,25 @@ export default function TakeExam() {
           setLateMinutes(data.lateMinutes || 15);
           setLateLimitMinutes(data.lateLimitMinutes || data.proctorConfig?.lateLockMinutes || 15);
           setIsPreExamWaiting(false);
+          setIsWaitingForProctors(false);
           setIsSessionEnded(false);
           return;
         }
 
+        // Trường hợp 2A: Ca thi chính thức đang chờ đủ 2 Cán bộ coi thi kích hoạt phòng thi
+        if (data.isWaitingForProctors) {
+          setIsWaitingForProctors(true);
+          setIsPreExamWaiting(false);
+          setIsLateBlocked(false);
+          setIsSessionEnded(false);
+          return;
+        }
+        setIsWaitingForProctors(false);
+
         // Trường hợp 2B: Yêu cầu Check-in 1:1 / Bị khóa sau 3 lần sai / Đổi thiết bị (Zero-Knowledge)
         if (data.requireFaceCheckIn) {
           setIsPreExamWaiting(false);
+          setIsWaitingForProctors(false);
           setIsLateBlocked(false);
           setIsSessionEnded(false);
           setHasFaceCheckedIn(false);
@@ -784,12 +965,46 @@ export default function TakeExam() {
 
         // Trường hợp 3: Vào phòng thi và làm bài bình thường
         setIsPreExamWaiting(false);
+        setIsWaitingForProctors(false);
         setIsLateBlocked(false);
         setIsSessionEnded(false);
         setIsCheckInLocked(false);
         setDeviceChanged(false);
         setHasFaceCheckedIn(true);
-        setAnswers(data.savedAnswers || {});
+        const serverAnswers = data.savedAnswers || {};
+        const initialSynced = buildSyncedFingerprints(data.questions || [], serverAnswers);
+        setServerSyncedMap(initialSynced);
+        setSyncErrorMsg(null);
+
+        let effectiveInitialAnswers = serverAnswers;
+        try {
+          if (data.examStudent?.id) {
+            const rawDraft = window.localStorage.getItem(getOfflineDraftKey(data.examStudent.id));
+            if (rawDraft) {
+              const parsedDraft = JSON.parse(rawDraft);
+              if (parsedDraft && parsedDraft.answers && typeof parsedDraft.answers === 'object') {
+                const candidateMerged = mergeOfflineDraftWithServer(serverAnswers, parsedDraft.answers);
+                const recoveredCount = (data.questions || []).filter((q: Question, idx: number) => {
+                  const key = q._id || String(idx);
+                  const mergedVal = candidateMerged[q._id] !== undefined ? candidateMerged[q._id] : candidateMerged[idx];
+                  return serializeAnswerFingerprint(mergedVal) !== (initialSynced[key] ?? '');
+                }).length;
+                if (recoveredCount > 0) {
+                  effectiveInitialAnswers = candidateMerged;
+                  toast.success(
+                    `Đã khôi phục ${recoveredCount} câu làm dở lưu trên máy — đang đồng bộ lên máy chủ...`,
+                    { duration: 4500 }
+                  );
+                } else {
+                  window.localStorage.removeItem(getOfflineDraftKey(data.examStudent.id));
+                }
+              }
+            }
+          }
+        } catch {}
+
+        setAnswers(effectiveInitialAnswers);
+        answersRef.current = effectiveInitialAnswers;
         if (data.audioPlayCounts && typeof data.audioPlayCounts === 'object') {
           setAudioPlayCounts(data.audioPlayCounts);
         }
@@ -1053,6 +1268,7 @@ export default function TakeExam() {
       examData &&
       hasFaceCheckedIn &&
       !isPreExamWaiting &&
+      !isWaitingForProctors &&
       !isLateBlocked &&
       !isSessionEnded &&
       examData.proctorConfig?.enableAntiCheatBrowser !== false
@@ -1101,6 +1317,7 @@ export default function TakeExam() {
       examData &&
       hasFaceCheckedIn &&
       !isPreExamWaiting &&
+      !isWaitingForProctors &&
       !isLateBlocked &&
       !isSessionEnded &&
       publicProctorCfg.enableEarphoneDetection !== false
@@ -1118,7 +1335,7 @@ export default function TakeExam() {
 
   // 4. Gửi frame camera định kỳ lên server để phân tích AI (Adaptive Timer + Burst Re-check 4.5s + Nâng 480x360)
   useEffect(() => {
-    if (!cameraActive || !examData || !hasFaceCheckedIn || isPreExamWaiting || isLateBlocked || isSessionEnded) return;
+    if (!cameraActive || !examData || !hasFaceCheckedIn || isPreExamWaiting || isWaitingForProctors || isLateBlocked || isSessionEnded) return;
     const monitorMode = examData.biometricMonitorMode || examData.examStudent?.biometricMonitorMode;
     if (monitorMode === 'MANUAL_PROCTOR_ONLY') return;
 
@@ -1253,7 +1470,16 @@ export default function TakeExam() {
       if (loopTimeoutId) clearTimeout(loopTimeoutId);
       if (burstTimeoutId) clearTimeout(burstTimeoutId);
     };
-  }, [cameraActive, examData, hasFaceCheckedIn, isPreExamWaiting, isLateBlocked, isSessionEnded, publicProctorCfg.webcamInspectIntervalSec, publicProctorCfg.initialScanDelaySec]);
+  }, [cameraActive, examData, hasFaceCheckedIn, isPreExamWaiting, isWaitingForProctors, isLateBlocked, isSessionEnded, publicProctorCfg.webcamInspectIntervalSec, publicProctorCfg.initialScanDelaySec]);
+
+  // Tự động kiểm tra lại mỗi 8 giây khi ca thi đang chờ đủ 2 Cán bộ coi thi
+  useEffect(() => {
+    if (!isWaitingForProctors || showLobby) return;
+    const pollTimer = window.setInterval(() => {
+      fetchExam(false);
+    }, 8000);
+    return () => window.clearInterval(pollTimer);
+  }, [isWaitingForProctors, showLobby]);
 
   // Đồng bộ các ref phục vụ Socket.IO bền vững (tránh ngắt kết nối khi đổi câu hỏi / đổi điểm uy tín)
   useEffect(() => {
@@ -1265,6 +1491,9 @@ export default function TakeExam() {
   useEffect(() => {
     isPreExamWaitingRef.current = isPreExamWaiting;
   }, [isPreExamWaiting]);
+  useEffect(() => {
+    isWaitingForProctorsRef.current = isWaitingForProctors;
+  }, [isWaitingForProctors]);
   useEffect(() => {
     isLateBlockedRef.current = isLateBlocked;
   }, [isLateBlocked]);
@@ -1380,6 +1609,38 @@ export default function TakeExam() {
       }
     });
 
+    // Nhận thông báo thu hồi phiên làm bài khi mở tab/thiết bị mới (BUG-R12-01)
+    socket.on('student:session_revoked', (data: any) => {
+      const myDeviceId = getDeviceSessionId();
+      if (data?.supersededByDeviceId && data.supersededByDeviceId === myDeviceId) {
+        return;
+      }
+      const reasonText =
+        data?.reason ||
+        'Phiên làm bài trên tab này đã bị thu hồi do phát hiện mở bài thi ở tab/thiết bị khác.';
+      if (data?.requireFaceCheckIn) {
+        setHasFaceCheckedIn(false);
+        setDeviceChanged(true);
+        setFaceCheckinError(reasonText);
+        setExamData(prev =>
+          prev
+            ? {
+                ...prev,
+                requireFaceCheckIn: true,
+                deviceChanged: true,
+                questions: [],
+              }
+            : prev
+        );
+        toast.error(reasonText, { duration: 8000 });
+      } else {
+        setIsSessionRevokedByOtherTab(true);
+        setSessionRevokedReason(reasonText);
+        setExamData(prev => (prev ? { ...prev, questions: [] } : prev));
+        toast.error(reasonText, { duration: 8000 });
+      }
+    });
+
     // Nhận thông báo Kết thúc ca thi & Đóng buồng thi từ Giám thị
     socket.on('session:ended', (data: any) => {
       playQuizSound('finish');
@@ -1485,7 +1746,7 @@ export default function TakeExam() {
 
     // Gửi Heartbeat định kỳ 10s cho giám thị (chỉ khi đang thi)
     const heartbeatInterval = setInterval(() => {
-      if (isPreExamWaitingRef.current || isLateBlockedRef.current) return;
+      if (isPreExamWaitingRef.current || isWaitingForProctorsRef.current || isLateBlockedRef.current) return;
       socket.emit('student:heartbeat', {
         sessionId: examSessionId,
         studentId: studentRecordId,
@@ -1510,6 +1771,7 @@ export default function TakeExam() {
       hasFaceCheckedIn &&
       !showLobby &&
       !isPreExamWaiting &&
+      !isWaitingForProctors &&
       !isLateBlocked &&
       !isSessionEnded &&
       !isSuspended
@@ -1541,7 +1803,7 @@ export default function TakeExam() {
         cameraLostTimerRef.current = null;
       }
     };
-  }, [cameraActive, examData, hasFaceCheckedIn, showLobby, isPreExamWaiting, isLateBlocked, isSessionEnded, isSuspended]);
+  }, [cameraActive, examData, hasFaceCheckedIn, showLobby, isPreExamWaiting, isWaitingForProctors, isLateBlocked, isSessionEnded, isSuspended]);
 
   // 5. Bộ đếm ngược thời gian (Countdown — chỉ chạy khi thực sự đang trong buồng làm bài, không reset interval mỗi giây)
   const handleFinalSubmitRef = useRef<(isTimeout?: boolean) => void>(() => {});
@@ -1550,12 +1812,57 @@ export default function TakeExam() {
     hasFaceCheckedIn &&
     !showLobby &&
     !isPreExamWaiting &&
+    !isWaitingForProctors &&
     !isLateBlocked &&
     !isSessionEnded &&
     !isSuspended &&
+    !multiTabConflict &&
+    !isSessionRevokedByOtherTab &&
     examData.questions &&
     examData.questions.length > 0
   );
+
+  // 5B. Bảo vệ điều hướng Back trình duyệt & đóng tab khi đang làm bài thi chưa nộp (BUG-R4-05)
+  useEffect(() => {
+    const activeGuard = Boolean(isExamTimerActive && !isSubmitting);
+    if (!activeGuard) {
+      backGuardInstalledRef.current = false;
+      return;
+    }
+
+    allowIntentionalExitRef.current = false;
+    if (!backGuardInstalledRef.current) {
+      try {
+        window.history.pushState({ examGuardActiveLock: true }, '', window.location.href);
+        backGuardInstalledRef.current = true;
+      } catch {
+        // ignore history API errors
+      }
+    }
+
+    const handlePopState = () => {
+      if (allowIntentionalExitRef.current) return;
+      try {
+        window.history.pushState({ examGuardActiveLock: true }, '', window.location.href);
+      } catch {
+        // ignore
+      }
+      setShowExitConfirmModal(true);
+    };
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (allowIntentionalExitRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [isExamTimerActive, isSubmitting]);
 
   useEffect(() => {
     if (!isExamTimerActive) return;
@@ -1577,38 +1884,125 @@ export default function TakeExam() {
     return () => clearInterval(timer);
   }, [isExamTimerActive]);
 
-  // 6. Auto-save định kỳ 15 giây + lưu nhanh debounced 1.5 giây sau mỗi thao tác đổi đáp án (chống mất bài khi F5/rớt mạng)
+  // 6. Lưu nháp Offline localStorage tức thì + Theo dõi trạng thái đồng bộ từng câu (Server đã lưu / Chưa lên server)
+  const flushSaveProgress = useCallback(async (customAnswers?: Record<string, any>) => {
+    const ed = examDataRef.current;
+    if (!ed?.examStudent?.id) return false;
+    const snapshot = customAnswers !== undefined ? customAnswers : answersRef.current;
+    setIsSyncingProgress(true);
+    try {
+      await apiClient.post('/api/exam/save-progress', {
+        sessionStudentId: ed.examStudent.id,
+        answers: snapshot
+      });
+      const syncedNow = buildSyncedFingerprints(ed.questions || [], snapshot);
+      setServerSyncedMap(syncedNow);
+      setSyncErrorMsg(null);
+      setAutoSaveTime(new Date().toLocaleTimeString('vi-VN'));
+
+      // Nếu không phát sinh chỉnh sửa mới trong lúc request đang chạy thì dọn bản nháp tạm trên máy
+      try {
+        const latestFp = buildSyncedFingerprints(ed.questions || [], answersRef.current);
+        const allClean = (ed.questions || []).every((q, idx) => {
+          const key = q._id || String(idx);
+          return (latestFp[key] ?? '') === (syncedNow[key] ?? '');
+        });
+        if (allClean) {
+          window.localStorage.removeItem(getOfflineDraftKey(ed.examStudent.id));
+        }
+      } catch {}
+      return true;
+    } catch (err: any) {
+      const status = err?.response?.status;
+      const errCode = err?.response?.data?.code;
+      const msg =
+        err?.response?.data?.message ||
+        (!navigator.onLine ? 'Mất kết nối mạng — Đã lưu dự phòng trên máy' : 'Chưa đồng bộ được lên máy chủ');
+      setSyncErrorMsg(msg);
+      if (status === 409 && errCode === 'SESSION_SUPERSEDED') {
+        setIsSessionRevokedByOtherTab(true);
+        setSessionRevokedReason(msg);
+        setExamData(prev => (prev ? { ...prev, questions: [] } : prev));
+        toast.error(msg, { duration: 7000 });
+      } else if (status === 403 && (errCode === 'EXAM_NOT_ACTIVE' || /chưa mở|đã nộp|bị khóa/i.test(msg))) {
+        toast.error(msg, { duration: 6000 });
+        fetchExam(true, ed.examStudent.id);
+      }
+      return false;
+    } finally {
+      setIsSyncingProgress(false);
+    }
+  }, []);
+
+  // Ghi bản nháp dự phòng vào localStorage ngay khi đáp án thay đổi và chưa lên server
+  useEffect(() => {
+    if (!examData?.examStudent?.id || !hasFaceCheckedIn || isSessionEnded || isPreExamWaiting || isWaitingForProctors || isLateBlocked) {
+      return;
+    }
+    try {
+      const hasUnsyncedLocal = (examData.questions || []).some((q, idx) => {
+        const key = q._id || String(idx);
+        const val = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
+        return serializeAnswerFingerprint(val) !== (serverSyncedMap[key] ?? '');
+      });
+      const draftKey = getOfflineDraftKey(examData.examStudent.id);
+      if (hasUnsyncedLocal) {
+        window.localStorage.setItem(
+          draftKey,
+          JSON.stringify({
+            updatedAt: Date.now(),
+            answers: sanitizeAnswersForLocalDraft(answers)
+          })
+        );
+      }
+    } catch {}
+  }, [answers, serverSyncedMap, examData, hasFaceCheckedIn, isSessionEnded, isPreExamWaiting, isWaitingForProctors, isLateBlocked]);
+
+  // Lắng nghe trình duyệt mất mạng / có mạng lại để cảnh báo tức thì và tự động đẩy các câu "Chưa lên server"
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsBrowserOnline(true);
+      setSyncErrorMsg(null);
+      if (hasFaceCheckedIn && !isSessionEnded && !isPreExamWaiting && !isWaitingForProctors && !isLateBlocked) {
+        flushSaveProgress();
+      }
+    };
+    const handleOffline = () => {
+      setIsBrowserOnline(false);
+      setSyncErrorMsg('Mất kết nối mạng — Đáp án đang được lưu nháp an toàn trên máy');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [flushSaveProgress, hasFaceCheckedIn, isSessionEnded, isPreExamWaiting, isWaitingForProctors, isLateBlocked]);
+
   useEffect(() => {
     const autoSaveInterval = setInterval(async () => {
-      if (!examData || !hasFaceCheckedIn || isSessionEnded || isPreExamWaiting || isLateBlocked) return;
-      try {
-        await apiClient.post('/api/exam/save-progress', {
-          sessionStudentId: examData.examStudent.id,
-          answers
-        });
-        setAutoSaveTime(new Date().toLocaleTimeString('vi-VN'));
-      } catch (_) {}
+      if (!examData || !hasFaceCheckedIn || isSessionEnded || isPreExamWaiting || isWaitingForProctors || isLateBlocked) return;
+      await flushSaveProgress();
     }, 15000);
 
     return () => clearInterval(autoSaveInterval);
-  }, [examData, answers, hasFaceCheckedIn, isSessionEnded, isPreExamWaiting, isLateBlocked]);
+  }, [examData, flushSaveProgress, hasFaceCheckedIn, isSessionEnded, isPreExamWaiting, isWaitingForProctors, isLateBlocked]);
 
   useEffect(() => {
-    if (!examData || !hasFaceCheckedIn || isSessionEnded || isPreExamWaiting || isLateBlocked) return;
-    if (!answers || Object.keys(answers).length === 0) return;
+    if (!examData || !hasFaceCheckedIn || isSessionEnded || isPreExamWaiting || isWaitingForProctors || isLateBlocked) return;
+    const hasUnsynced = (examData.questions || []).some((q, idx) => {
+      const key = q._id || String(idx);
+      const val = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
+      return serializeAnswerFingerprint(val) !== (serverSyncedMap[key] ?? '');
+    });
+    if (!hasUnsynced) return;
 
     const debounceTimer = setTimeout(async () => {
-      try {
-        await apiClient.post('/api/exam/save-progress', {
-          sessionStudentId: examData.examStudent.id,
-          answers
-        });
-        setAutoSaveTime(new Date().toLocaleTimeString('vi-VN'));
-      } catch (_) {}
+      await flushSaveProgress();
     }, 1500);
 
     return () => clearTimeout(debounceTimer);
-  }, [answers, examData, hasFaceCheckedIn, isSessionEnded, isPreExamWaiting, isLateBlocked]);
+  }, [answers, serverSyncedMap, examData, flushSaveProgress, hasFaceCheckedIn, isSessionEnded, isPreExamWaiting, isWaitingForProctors, isLateBlocked]);
 
   // Helper kiểm tra một lựa chọn optIdx có đang được thí sinh chọn hay không
   const isOptionSelected = (val: any, optIdx: number): boolean => {
@@ -1791,22 +2185,28 @@ export default function TakeExam() {
             uploadedAt: d.uploadedAt,
           }];
           const first = updatedFiles[0] || d;
+          const wholeObj = {
+            isWholeExam: true,
+            files: updatedFiles,
+            fileUrl: first.fileUrl,
+            fileName: first.fileName,
+            blindFileName: first.blindFileName,
+            fileExt: first.fileExt,
+            fileSize: first.fileSize,
+            sha256: first.sha256,
+            uploadedAt: d.uploadedAt,
+            scannedAt: d.uploadedAt,
+            verified: true,
+          };
           setAnswers(prev => ({
             ...prev,
-            [WHOLE_EXAM_FILE_KEY]: {
-              isWholeExam: true,
-              files: updatedFiles,
-              fileUrl: first.fileUrl,
-              fileName: first.fileName,
-              blindFileName: first.blindFileName,
-              fileExt: first.fileExt,
-              fileSize: first.fileSize,
-              sha256: first.sha256,
-              uploadedAt: d.uploadedAt,
-              scannedAt: d.uploadedAt,
-              verified: true,
-            },
+            [WHOLE_EXAM_FILE_KEY]: wholeObj,
           }));
+          setServerSyncedMap(prev => ({
+            ...prev,
+            [WHOLE_EXAM_FILE_KEY]: serializeAnswerFingerprint(wholeObj),
+          }));
+          setAutoSaveTime(new Date().toLocaleTimeString('vi-VN'));
           setAiLogs(prev => [
             {
               time: new Date().toLocaleTimeString('vi-VN'),
@@ -1834,6 +2234,11 @@ export default function TakeExam() {
             verified: true,
           };
           setAnswers(prev => ({ ...prev, [qId]: newVal, [currentIdx]: newVal }));
+          setServerSyncedMap(prev => ({
+            ...prev,
+            [qId]: serializeAnswerFingerprint(newVal),
+          }));
+          setAutoSaveTime(new Date().toLocaleTimeString('vi-VN'));
           setAiLogs(prev => [
             {
               time: new Date().toLocaleTimeString('vi-VN'),
@@ -1873,30 +2278,37 @@ export default function TakeExam() {
         `/api/exam/submission-files/${examData.examStudent.id}/${WHOLE_EXAM_FILE_KEY}/${encodeURIComponent(fileId)}`
       );
       const remaining = Array.isArray(res.data?.data?.files) ? res.data.data.files : [];
+      const nextWholeObj =
+        remaining.length === 0
+          ? undefined
+          : {
+              isWholeExam: true,
+              files: remaining,
+              fileUrl: remaining[0].fileUrl,
+              fileName: remaining[0].fileName,
+              blindFileName: remaining[0].blindFileName,
+              fileExt: remaining[0].fileExt,
+              fileSize: remaining[0].fileSize,
+              sha256: remaining[0].sha256,
+              uploadedAt: remaining[0].uploadedAt,
+              scannedAt: remaining[0].uploadedAt,
+              verified: true,
+            };
       setAnswers(prev => {
-        if (remaining.length === 0) {
+        if (!nextWholeObj) {
           const next = { ...prev };
           delete next[WHOLE_EXAM_FILE_KEY];
           return next;
         }
-        const first = remaining[0];
         return {
           ...prev,
-          [WHOLE_EXAM_FILE_KEY]: {
-            isWholeExam: true,
-            files: remaining,
-            fileUrl: first.fileUrl,
-            fileName: first.fileName,
-            blindFileName: first.blindFileName,
-            fileExt: first.fileExt,
-            fileSize: first.fileSize,
-            sha256: first.sha256,
-            uploadedAt: first.uploadedAt,
-            scannedAt: first.uploadedAt,
-            verified: true,
-          },
+          [WHOLE_EXAM_FILE_KEY]: nextWholeObj,
         };
       });
+      setServerSyncedMap(prev => ({
+        ...prev,
+        [WHOLE_EXAM_FILE_KEY]: serializeAnswerFingerprint(nextWholeObj),
+      }));
       toast('Đã gỡ tệp.');
     } catch (err: any) {
       toast.error(err?.response?.data?.message || 'Không thể gỡ tệp!');
@@ -1916,6 +2328,30 @@ export default function TakeExam() {
       window.URL.revokeObjectURL(blobUrl);
     } catch {
       toast.error('Không thể tải xuống tệp bài làm!');
+    }
+  };
+
+  const handleDownloadQuestionAttachment = async (att: { fileName: string; fileUrl: string }) => {
+    try {
+      const sep = att.fileUrl.includes('?') ? '&' : '?';
+      const targetUrl = att.fileUrl.startsWith('/api/')
+        ? `${att.fileUrl}${sep}name=${encodeURIComponent(att.fileName || 'tai-lieu')}`
+        : att.fileUrl;
+      const res = att.fileUrl.startsWith('/api/')
+        ? await apiClient.get(targetUrl, { responseType: 'blob' })
+        : await fetch(targetUrl, { credentials: 'include' }).then((r) => {
+            if (!r.ok) throw new Error('Download failed');
+            return { data: r.blob() };
+          });
+      const blobData = res.data instanceof Promise ? await res.data : res.data;
+      const blobUrl = window.URL.createObjectURL(blobData instanceof Blob ? blobData : new Blob([blobData]));
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = att.fileName || 'tai-lieu-cau-hoi';
+      a.click();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch {
+      toast.error('Không thể tải xuống tệp tài liệu đề bài!');
     }
   };
 
@@ -1994,6 +2430,10 @@ export default function TakeExam() {
       });
 
       if (res.data && res.data.success) {
+        allowIntentionalExitRef.current = true;
+        try {
+          window.localStorage.removeItem(getOfflineDraftKey(examData.examStudent.id));
+        } catch {}
         toast.success(isTimeout ? 'Hết giờ làm bài! Hệ thống đã tự động nộp bài.' : 'Đã nộp bài thi thành công!');
 
         setTimeout(() => {
@@ -2011,9 +2451,17 @@ export default function TakeExam() {
   // Phím tắt bàn phím làm Quiz (A, B, C, D, 1, 2, 3, 4, Mũi tên trái/phải, F)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
-      if (target && (['TEXTAREA', 'INPUT', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
+      if (
+        target &&
+        (['TEXTAREA', 'INPUT', 'SELECT'].includes(target.tagName) ||
+          target.isContentEditable ||
+          target.getAttribute('role') === 'separator' ||
+          Boolean(target.closest?.('[role="separator"]')))
+      ) {
+        return;
+      }
       if (!examData || !examData.questions || examData.questions.length === 0) return;
 
       const currentQ = examData.questions[currentIdx];
@@ -2139,12 +2587,41 @@ export default function TakeExam() {
     return false;
   };
 
-  // Tính toán tiến độ & danh sách lọc câu hỏi chính xác
+  // Tính toán tiến độ, trạng thái đồng bộ từng câu (Server đã lưu vs Chưa lên server) & danh sách lọc câu hỏi
+  const isQuestionUnsynced = useCallback(
+    (q: Question, idx: number): boolean => {
+      const key = q._id || String(idx);
+      const val = answers[q._id] !== undefined ? answers[q._id] : answers[idx];
+      return serializeAnswerFingerprint(val) !== (serverSyncedMap[key] ?? '');
+    },
+    [answers, serverSyncedMap]
+  );
+
+  const isQuestionServerSaved = useCallback(
+    (q: Question, idx: number): boolean => {
+      return isQuestionDone(q, idx) && !isQuestionUnsynced(q, idx);
+    },
+    [answers, serverSyncedMap, showWholeExamUploader, hasWholeExamFile]
+  );
+
   const totalCount = examData?.questions?.length || 0;
   const answeredCount = useMemo(() => {
     if (!examData?.questions) return 0;
     return examData.questions.filter((q, idx) => isQuestionDone(q, idx)).length;
   }, [examData, answers, showWholeExamUploader, hasWholeExamFile]);
+
+  const unsyncedIndices = useMemo(() => {
+    if (!examData?.questions) return [];
+    return examData.questions
+      .map((q, idx) => (isQuestionUnsynced(q, idx) ? idx : -1))
+      .filter((idx) => idx >= 0);
+  }, [examData, isQuestionUnsynced]);
+
+  const unsyncedCount = unsyncedIndices.length;
+  const serverSavedCount = useMemo(() => {
+    if (!examData?.questions) return 0;
+    return examData.questions.filter((q, idx) => isQuestionServerSaved(q, idx)).length;
+  }, [examData, isQuestionServerSaved]);
 
   const progressPercent = totalCount > 0 ? Math.round((answeredCount / totalCount) * 100) : 0;
 
@@ -2324,11 +2801,159 @@ export default function TakeExam() {
     );
   }
 
+  // ── MÀN HÌNH CHỜ ĐỦ 2 CÁN BỘ COI THI KÍCH HOẠT PHÒNG THI (BUG-R4-01) ──
+  if (examData && (isWaitingForProctors || examData.isWaitingForProctors)) {
+    return (
+      <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)] flex flex-col justify-between p-4 md:p-8 font-sans">
+        <div className="max-w-4xl w-full mx-auto flex items-center justify-between gap-3 pb-4 border-b border-[var(--color-rule)]">
+          <div className="flex items-center space-x-3">
+            <div className="w-10 h-10 rounded-xl eg-btn-gradient flex items-center justify-center shadow-sm">
+              <ShieldCheck className="w-6 h-6 text-white" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-[var(--color-ink)] flex flex-wrap items-center gap-2">
+                <span>ExamGuard AI</span>
+                <span className="eg-state-cell eg-state-cell--warn">
+                  Đang chờ Cán bộ coi thi
+                </span>
+              </h1>
+              <p className="text-xs text-[var(--color-muted)]">
+                {examData?.session?.subjectName || examData?.session?.title || 'Phòng thi chính thức'}
+              </p>
+            </div>
+          </div>
+
+          <div className="text-right text-xs font-mono">
+            <span className="text-[var(--color-muted)] block">{examData?.session?.roomName || 'Phòng thi'}</span>
+            <span className="text-[var(--color-accent)] font-bold">Mã ca: {examData?.session?.code || '—'}</span>
+          </div>
+        </div>
+
+        <div className="max-w-xl w-full mx-auto my-auto py-6">
+          <div className="bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-6 md:p-8 shadow-xl space-y-5 text-center">
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-700 dark:text-amber-300">
+              <Clock className="w-8 h-8" />
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-xl md:text-2xl font-extrabold text-[var(--color-ink)] tracking-tight">
+                Đang chờ đủ Cán bộ coi thi kích hoạt phòng thi
+              </h2>
+              <p className="text-sm text-[var(--color-ink-2)] leading-relaxed">
+                {examData?.message ||
+                  'Ca thi chính thức yêu cầu đủ 2 Cán bộ coi thi khác nhau hiện diện trước khi phát đề. Hệ thống sẽ tự động kiểm tra lại sau mỗi vài giây.'}
+              </p>
+            </div>
+
+            <div className="bg-[var(--color-paper-3)] border border-[var(--color-rule)] rounded-xl p-4 text-xs text-left space-y-2">
+              <div className="flex justify-between gap-2">
+                <span className="text-[var(--color-muted)]">Ca thi:</span>
+                <span className="font-semibold text-[var(--color-ink)] text-right">{examData?.session?.title || '—'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[var(--color-muted)]">Phòng thi:</span>
+                <span className="font-semibold text-[var(--color-ink)] text-right">{examData?.session?.roomName || '—'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[var(--color-muted)]">Trạng thái:</span>
+                <span className="font-semibold text-amber-800 dark:text-amber-300 text-right">
+                  Tự động làm mới mỗi 8 giây
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => fetchExam(false)}
+                disabled={loading}
+                className="flex-1 min-h-[42px] py-2.5 px-4 eg-btn-gradient text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-60"
+              >
+                <RotateCcw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                <span>Làm mới trạng thái</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLobby(true);
+                  setIsWaitingForProctors(false);
+                }}
+                className="min-h-[42px] py-2.5 px-4 bg-[var(--color-paper-3)] hover:opacity-90 border border-[var(--color-rule)] text-[var(--color-ink)] rounded-xl text-xs font-semibold transition flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Quay về phòng chờ</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="text-center text-xs text-[var(--color-muted)] pt-4">
+          ExamGuard AI · Trường Đại học Nguyễn Trãi
+        </div>
+      </div>
+    );
+  }
+
+  // ── MÀN HÌNH CHẶN ĐA TAB / THU HỒI PHIÊN DO MỞ TAB MỚI (BUG-R12-01) ──
+  if (examData && (multiTabConflict || isSessionRevokedByOtherTab) && !isSessionEnded && !isSuspended) {
+    return (
+      <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)] flex flex-col justify-between p-4 sm:p-8 font-sans">
+        <div className="flex-1 flex items-center justify-center">
+          <div
+            role="alert"
+            className="max-w-lg w-full bg-[var(--color-paper-2)] border border-amber-500/40 rounded-3xl p-6 sm:p-8 shadow-xl space-y-5 text-center"
+          >
+            <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+              <ShieldAlert className="w-8 h-8" aria-hidden="true" />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-xl font-extrabold text-[var(--color-ink)]">
+                {isSessionRevokedByOtherTab
+                  ? 'Phiên làm bài trên tab này đã bị khóa'
+                  : 'Phát hiện bài thi đang mở ở tab khác'}
+              </h1>
+              <p className="text-sm text-[var(--color-ink-2)] leading-relaxed">
+                {sessionRevokedReason ||
+                  'Mỗi thí sinh chỉ được phép mở duy nhất 1 tab làm bài tại một thời điểm để đảm bảo công bằng và toàn vẹn dữ liệu bài làm.'}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => fetchExam(false, examData.examStudent?.id, true)}
+                disabled={loading}
+                className="flex-1 min-h-[42px] py-2.5 px-4 eg-btn-gradient text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center justify-center space-x-2 cursor-pointer disabled:opacity-60"
+              >
+                <RotateCcw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                <span>Chuyển phiên sang tab này (Khóa tab cũ)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  allowIntentionalExitRef.current = true;
+                  navigate('/student-portal');
+                }}
+                className="min-h-[42px] py-2.5 px-4 bg-[var(--color-paper-3)] hover:opacity-90 border border-[var(--color-rule)] text-[var(--color-ink)] rounded-xl text-xs font-semibold transition flex items-center justify-center space-x-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Quay về Cổng thí sinh</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="text-center text-xs text-[var(--color-muted)] pt-4">
+          ExamGuard AI · Chống mở nhiều tab làm bài song song
+        </div>
+      </div>
+    );
+  }
+
   // ── CỔNG XÁC THỰC KHUÔN MẶT & ĐIỂM DANH CHỖ NGỒI (TRƯỚC KHI VÀO PHÒNG CHỜ / PHÒNG THI) ──
   if (
     examData &&
     !isSessionEnded &&
     !isLateBlocked &&
+    !isWaitingForProctors &&
     !isSuspended &&
     !examData.isTooEarlyToEnter &&
     (examData.requireFaceCheckIn || (!hasFaceCheckedIn && examData.proctorConfig?.enableFaceCheckIn !== false))
@@ -2977,14 +3602,14 @@ export default function TakeExam() {
 
       {/* ── TOP HEADER WITH PROPORTIONAL TIME-BUDGET BAR ── */}
       <header className="relative flex flex-col shrink-0 z-20 border-b border-[var(--color-rule)] bg-[var(--color-paper-2)] transition-colors">
-        <div className="h-14 px-3 sm:px-5 flex items-center justify-between gap-3">
+        <div className="min-h-[3.5rem] py-1.5 sm:py-0 sm:h-14 px-2.5 sm:px-5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-3">
           {/* LEFT: Safe Exit + Brand & Session Title */}
-          <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0">
+          <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
             <button
               type="button"
               onClick={() => setShowExitConfirmModal(true)}
               aria-label="Rời khỏi phòng thi an toàn"
-              className="flex items-center space-x-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-rose-600/40 text-xs font-semibold text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors shrink-0 cursor-pointer"
+              className="flex items-center space-x-1.5 px-2 sm:px-2.5 py-1.5 min-h-[36px] rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-rose-600/40 text-xs font-semibold text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors shrink-0 cursor-pointer"
               title="Rời khỏi phòng thi an toàn"
             >
               <LogOut className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
@@ -2993,8 +3618,8 @@ export default function TakeExam() {
 
             <div className="h-5 w-px bg-[var(--color-rule)] hidden sm:block shrink-0" />
 
-            <div className="flex items-center space-x-2.5 min-w-0">
-              <img src={officialLogo} alt="ExamGuard AI" className="w-7 h-7 object-contain rounded-md shrink-0" />
+            <div className="flex items-center space-x-2 sm:space-x-2.5 min-w-0">
+              <img src={officialLogo} alt="ExamGuard AI" className="w-6 h-6 sm:w-7 sm:h-7 object-contain rounded-md shrink-0" />
               <div className="min-w-0">
                 <div className="flex items-center space-x-2">
                   <span className="font-bold tracking-tight text-xs sm:text-sm text-[var(--color-ink)] whitespace-nowrap">
@@ -3005,13 +3630,13 @@ export default function TakeExam() {
                     <span>Đang giám sát</span>
                   </span>
                 </div>
-                <p className="text-[11px] text-[var(--color-muted)] truncate max-w-[180px] xl:max-w-xs">{examData.session.title}</p>
+                <p className="hidden sm:block text-[11px] text-[var(--color-muted)] truncate max-w-[180px] xl:max-w-xs">{examData.session.title}</p>
               </div>
             </div>
           </div>
 
           {/* CENTER: Workspace Mode Switcher & Authoritative Digital Timer */}
-          <div className="flex items-center space-x-2.5 shrink-0">
+          <div className="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
             {(!isClassroomLayout || Boolean(examData.examPaper?.fileUrl)) && (
             <div className="hidden lg:inline-flex items-center p-0.5 rounded-lg bg-[var(--color-paper-3)] border border-[var(--color-rule)]">
               <button
@@ -3045,7 +3670,7 @@ export default function TakeExam() {
 
             <div
               aria-label={`Thời gian còn lại ${formatTime(timeLeft)}`}
-              className={`flex items-center space-x-2 px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-mono font-bold transition-colors whitespace-nowrap ${
+              className={`flex items-center space-x-1.5 sm:space-x-2 px-2 sm:px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-mono font-bold transition-colors whitespace-nowrap ${
                 timeLeft < 300
                   ? 'bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-400'
                   : timeBudgetPercent < 30
@@ -3054,7 +3679,7 @@ export default function TakeExam() {
               }`}
             >
               <Clock className="w-3.5 h-3.5 shrink-0" />
-              <span className="text-sm font-extrabold font-mono tabular-nums">{formatTime(timeLeft)}</span>
+              <span className="text-xs sm:text-sm font-extrabold font-mono tabular-nums">{formatTime(timeLeft)}</span>
               <span className="text-[11px] text-[var(--color-muted)] font-mono tabular-nums hidden sm:inline">
                 / {examData.session.durationMinutes}:00
               </span>
@@ -3069,7 +3694,7 @@ export default function TakeExam() {
                 type="button"
                 onClick={() => setShowMobileNavDrawer(true)}
                 aria-label="Mở danh sách câu hỏi"
-                className="lg:hidden flex items-center space-x-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-xs font-semibold text-[var(--color-ink)] cursor-pointer"
+                className="lg:hidden flex items-center space-x-1 px-2 py-1.5 min-h-[36px] rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] text-xs font-semibold text-[var(--color-ink)] cursor-pointer"
               >
                 <ListChecks className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                 <span className="font-mono tabular-nums">{answeredCount}/{totalCount}</span>
@@ -3083,7 +3708,7 @@ export default function TakeExam() {
                 onClick={() => setShowTrustPopover((v) => !v)}
                 aria-expanded={showTrustPopover}
                 title="Xem Điểm uy tín, Nhật ký giám sát AI & Thông tin ca thi"
-                className={`flex items-center space-x-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                className={`flex items-center space-x-1 sm:space-x-1.5 px-2 sm:px-2.5 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
                   trustScore >= 80
                     ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15'
                     : trustScore >= 50
@@ -3222,7 +3847,7 @@ export default function TakeExam() {
               type="button"
               onClick={toggleTheme}
               aria-label={isDark ? 'Chuyển sang chế độ Sáng' : 'Chuyển sang chế độ Tối'}
-              className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors cursor-pointer"
+              className="hidden sm:flex min-w-[36px] min-h-[36px] p-2 items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors cursor-pointer"
               title={isDark ? 'Chuyển sang chế độ Sáng' : 'Chuyển sang chế độ Tối'}
             >
               {isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
@@ -3232,7 +3857,7 @@ export default function TakeExam() {
               type="button"
               onClick={() => setSoundEnabled(!soundEnabled)}
               aria-label={soundEnabled ? 'Tắt âm thanh hiệu ứng' : 'Bật âm thanh hiệu ứng'}
-              className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors cursor-pointer"
+              className="hidden sm:flex min-w-[36px] min-h-[36px] p-2 items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors cursor-pointer"
               title={soundEnabled ? 'Tắt âm thanh hiệu ứng' : 'Bật âm thanh hiệu ứng'}
             >
               {soundEnabled ? <Volume2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" /> : <VolumeX className="w-4 h-4 text-[var(--color-muted)]" />}
@@ -3242,7 +3867,7 @@ export default function TakeExam() {
               type="button"
               onClick={toggleFullscreen}
               aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Bật toàn màn hình'}
-              className="min-w-[36px] min-h-[36px] p-2 flex items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors cursor-pointer"
+              className="hidden sm:flex min-w-[36px] min-h-[36px] p-2 items-center justify-center rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-rule-strong)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] transition-colors cursor-pointer"
               title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
             >
               {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
@@ -3252,7 +3877,7 @@ export default function TakeExam() {
               type="button"
               onClick={() => setShowSubmitModal(true)}
               disabled={isSubmitting}
-              className="flex items-center space-x-1.5 px-4 py-1.5 min-h-[36px] bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer shadow-xs"
+              className="flex items-center space-x-1.5 px-3 sm:px-4 py-1.5 min-h-[36px] bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer shadow-xs"
             >
               {isSubmitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
               <span>Nộp bài</span>
@@ -3282,7 +3907,7 @@ export default function TakeExam() {
           /* ======================================================== */
           /* CHẾ ĐỘ 1: CHIA ĐÔI MÀN HÌNH (FILE ĐỀ THI & PHIẾU TÔ OMR) */
           /* ======================================================== */
-          <div className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden lg:border-r border-[var(--color-rule)]">
+          <main className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden lg:border-r border-[var(--color-rule)]">
             {/* SUB-PANEL 1: KHUNG XEM TỆP ĐỀ THI (PDF / IMAGE / DOCUMENT) */}
             <div className="flex-1 min-h-[45vh] lg:min-h-0 flex flex-col bg-[var(--color-paper)] border-b lg:border-b-0 lg:border-r border-[var(--color-rule)] overflow-hidden">
               {/* Top toolbar */}
@@ -3494,8 +4119,42 @@ export default function TakeExam() {
               </div>
             </div>
 
+            {/* RESIZABLE SPLITTER BETWEEN FILE VIEWER & OMR ANSWER SHEET */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Kéo hoặc nhấn phím mũi tên để điều chỉnh độ rộng khung đề thi và phiếu trả lời"
+              aria-valuenow={splitOmrWidth}
+              aria-valuemin={280}
+              aria-valuemax={640}
+              tabIndex={0}
+              onMouseDown={handleStartSplitResize}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSplitOmrWidth((w) => Math.min(640, w + 24));
+                } else if (e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSplitOmrWidth((w) => Math.max(280, w - 24));
+                } else if (e.key === 'Home') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSplitOmrWidth(380);
+                }
+              }}
+              title="Kéo trái/phải để điều chỉnh độ rộng khung đề thi và phiếu trả lời"
+              className="hidden lg:flex w-2 hover:w-2.5 cursor-col-resize items-center justify-center bg-[var(--color-paper-3)] hover:bg-[var(--color-azure)]/25 border-r border-[var(--color-rule)] transition-colors select-none shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-azure)]"
+            >
+              <div className="w-0.5 h-8 rounded-full bg-[var(--color-muted)]/60" />
+            </div>
+
             {/* SUB-PANEL 2: PHIẾU TRẢ LỜI TRẮC NGHIỆM ĐIỆN TỬ (DIGITAL OMR ANSWER SHEET) */}
-            <div className="w-full lg:w-[360px] xl:w-[400px] shrink-0 flex flex-col bg-[var(--color-paper-2)] lg:overflow-hidden border-t lg:border-t-0 border-[var(--color-rule)]">
+            <div
+              style={{ '--split-omr-w': `${splitOmrWidth}px` } as React.CSSProperties}
+              className="w-full lg:w-[var(--split-omr-w)] shrink-0 flex flex-col bg-[var(--color-paper-2)] lg:overflow-hidden border-t lg:border-t-0 border-[var(--color-rule)]"
+            >
               {/* OMR Header & Segmented Filter */}
               <div className="px-4 py-3 bg-[var(--color-paper-2)] border-b border-[var(--color-rule)] space-y-2.5 shrink-0">
                 <div className="flex items-center justify-between gap-2">
@@ -3796,7 +4455,7 @@ export default function TakeExam() {
               </div>
 
               {/* OMR Footer sticky — Calm status strip (primary Nộp bài lives in header) */}
-              <div className="px-4 py-2.5 bg-[var(--color-paper-2)] border-t border-[var(--color-rule)] shrink-0">
+              <div className="px-4 py-2.5 pb-6 sm:pb-4 bg-[var(--color-paper-2)] border-t border-[var(--color-rule)] shrink-0">
                 <div className="flex items-center justify-between text-[11px] text-[var(--color-muted)]">
                   <span className="flex items-center space-x-1.5">
                     <Save className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -3806,7 +4465,7 @@ export default function TakeExam() {
                 </div>
               </div>
             </div>
-          </div>
+          </main>
         ) : isClassroomLayout ? (
           /* ============================================================================ */
           /* CHẾ ĐỘ GOOGLE CLASSROOM (2 CỘT: TRÁI ĐỀ BÀI TRỌN BỘ — PHẢI "BÀI LÀM CỦA BẠN") */
@@ -3834,11 +4493,11 @@ export default function TakeExam() {
             };
 
             return (
-              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-[var(--color-paper)]">
+              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-[var(--color-paper)] pb-24 sm:pb-16">
                 <div className="max-w-[1140px] mx-auto w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
                   <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] gap-6 lg:gap-8 items-start">
                     {/* CỘT TRÁI: TOÀN BỘ ĐỀ BÀI TRÊN 1 TRANG SẠCH */}
-                    <div className="min-w-0 space-y-6">
+                    <main className="min-w-0 space-y-6">
                       {/* Header đề bài kiểu Google Classroom */}
                       <div className="pb-5 border-b border-[var(--color-rule)] space-y-2.5">
                         <div className="flex items-start gap-3.5">
@@ -3914,6 +4573,29 @@ export default function TakeExam() {
                                 )}
                               </div>
                             )}
+
+                            {Array.isArray(q.attachments) && q.attachments.length > 0 && (
+                              <div className="pt-2 flex flex-wrap gap-2">
+                                {q.attachments.map((att, attIdx) => (
+                                  <button
+                                    key={`${att.fileUrl}-${attIdx}`}
+                                    type="button"
+                                    onClick={() => handleDownloadQuestionAttachment(att)}
+                                    className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 text-sky-800 dark:text-sky-300 text-xs font-semibold transition cursor-pointer"
+                                  >
+                                    <Download className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Tải tài liệu: {att.fileName}</span>
+                                    {att.fileSize ? (
+                                      <span className="font-mono text-[10.5px] opacity-80">
+                                        ({att.fileSize >= 1024 * 1024
+                                          ? `${(att.fileSize / (1024 * 1024)).toFixed(1)} MB`
+                                          : `${Math.max(1, Math.round(att.fileSize / 1024))} KB`})
+                                      </span>
+                                    ) : null}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </section>
                         ))}
                       </div>
@@ -3938,7 +4620,7 @@ export default function TakeExam() {
                           </button>
                         </div>
                       )}
-                    </div>
+                    </main>
 
                     {/* CỘT PHẢI: THẺ CỐ ĐỊNH "BÀI LÀM CỦA BẠN" (CHUẨN GOOGLE CLASSROOM) */}
                     <aside className="lg:sticky lg:top-6 space-y-3">
@@ -4273,6 +4955,7 @@ export default function TakeExam() {
                         if (filterTab !== 'ALL' && !filteredQuestionIndices.includes(idx)) return null;
 
                         const isAns = isQuestionDone(q, idx);
+                        const isUnsynced = isQuestionUnsynced(q, idx);
                         const isFlag = flagged[idx];
                         const isCur = currentIdx === idx;
 
@@ -4281,6 +4964,8 @@ export default function TakeExam() {
                           btnClass = 'bg-blue-600 text-white border-blue-600 ring-2 ring-blue-500/35 font-bold shadow-xs';
                         } else if (isFlag) {
                           btnClass = 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/50 font-semibold';
+                        } else if (isAns && isUnsynced) {
+                          btnClass = 'bg-sky-500/15 text-sky-800 dark:text-sky-300 border-sky-500 border-dashed font-semibold';
                         } else if (isAns) {
                           btnClass = 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/45 font-semibold';
                         }
@@ -4290,7 +4975,8 @@ export default function TakeExam() {
                             key={q._id || idx}
                             type="button"
                             aria-current={isCur ? 'step' : undefined}
-                            aria-label={`Chuyển đến câu ${idx + 1}`}
+                            aria-label={`Chuyển đến câu ${idx + 1}${isAns ? (isUnsynced ? ' (Chưa lên server)' : ' (Server đã lưu)') : ''}`}
+                            title={isAns ? (isUnsynced ? `Câu ${idx + 1}: Đã lưu trên máy · Chưa lên server` : `Câu ${idx + 1}: Server đã lưu`) : `Câu ${idx + 1}: Chưa trả lời`}
                             onClick={() => setCurrentIdx(idx)}
                             className={`h-9 rounded-xl border text-xs font-mono tabular-nums flex items-center justify-center transition-all cursor-pointer relative ${btnClass}`}
                           >
@@ -4298,18 +4984,56 @@ export default function TakeExam() {
                             {isFlag && !isCur && (
                               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 absolute top-1 right-1" />
                             )}
+                            {isUnsynced && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse absolute bottom-1 right-1" />
+                            )}
                           </button>
                         );
                       })}
                     </div>
                   </div>
 
-                  {/* Chú thích màu & Tùy chọn Auto-advance (tắt mặc định) */}
+                  {/* Chú thích màu, Trạng thái đồng bộ Server & Tùy chọn Auto-advance */}
                   <div className="pt-3 border-t border-[var(--color-rule)] space-y-2.5 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--color-muted)]">
-                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-blue-600" />Đang làm</span>
-                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-emerald-500/40 border border-emerald-500" />Đã làm</span>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[var(--color-muted)]">
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-blue-600" />Đang mở</span>
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-emerald-500/40 border border-emerald-500" />Server đã lưu</span>
+                      <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-sky-500/30 border border-dashed border-sky-500" />Chưa lên server</span>
                       <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-amber-500/40 border border-amber-500" />Gắn cờ</span>
+                    </div>
+
+                    <div className="rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] px-2.5 py-2 space-y-1 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[var(--color-muted)]">Server đã lưu:</span>
+                        <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {serverSavedCount}/{totalCount}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[var(--color-muted)]">Chưa lên server:</span>
+                        <span
+                          className={`font-mono font-bold tabular-nums ${
+                            unsyncedCount > 0 ? 'text-sky-700 dark:text-sky-300' : 'text-[var(--color-ink-2)]'
+                          }`}
+                        >
+                          {unsyncedCount}
+                        </span>
+                      </div>
+                      {(unsyncedCount > 0 || !isBrowserOnline || Boolean(syncErrorMsg)) && (
+                        <div className="pt-1 border-t border-[var(--color-rule)] flex items-center justify-between gap-1.5">
+                          <span className="text-[10.5px] text-amber-700 dark:text-amber-300 truncate" title={syncErrorMsg || 'Đã lưu nháp trên máy'}>
+                            {!isBrowserOnline ? 'Mất mạng (đã lưu máy)' : isSyncingProgress ? 'Đang đẩy lên server...' : 'Đã lưu nháp trên máy'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isSyncingProgress || !isBrowserOnline}
+                            onClick={() => flushSaveProgress()}
+                            className="px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-800 dark:text-sky-300 font-semibold text-[10.5px] disabled:opacity-40 cursor-pointer shrink-0"
+                          >
+                            Đồng bộ
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <label htmlFor="auto-advance-toggle" className="flex items-center space-x-2 cursor-pointer text-[var(--color-ink-2)]">
                       <input
@@ -4327,7 +5051,7 @@ export default function TakeExam() {
             </aside>
 
             {/* VÙNG LÀM BÀI CĂN GIỮA RỘNG RÃI (MAX-W 860PX) */}
-            <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar p-4 sm:p-6 lg:p-8 flex flex-col">
+            <main className="flex-1 min-w-0 overflow-y-auto custom-scrollbar p-4 sm:p-6 lg:p-8 pb-24 sm:pb-16 flex flex-col">
               <div className="w-full max-w-[860px] mx-auto flex-1 flex flex-col justify-between gap-4">
                 <div className="space-y-4">
                 {/* THANH NỘP 1 TỆP BÀI LÀM CHUNG (GỌN 1 HÀNG — CHẾ ĐỘ WHOLE_EXAM) */}
@@ -4522,19 +5246,45 @@ export default function TakeExam() {
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      aria-pressed={!!flagged[currentIdx]}
-                      onClick={() => toggleFlag(currentIdx)}
-                      className={`flex items-center space-x-1.5 px-3.5 py-1.5 min-h-[36px] rounded-xl text-xs transition border cursor-pointer ${
-                        flagged[currentIdx]
-                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/40 font-semibold'
-                          : 'bg-[var(--color-paper-3)] text-[var(--color-ink-2)] border-[var(--color-rule)] hover:text-[var(--color-ink)]'
-                      }`}
-                    >
-                      <Bookmark className={`w-3.5 h-3.5 ${flagged[currentIdx] ? 'fill-amber-500' : ''}`} />
-                      <span>{flagged[currentIdx] ? 'Đã gắn cờ xem lại' : 'Gắn cờ câu này'}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isQuestionDone(currentQ, currentIdx) || isQuestionUnsynced(currentQ, currentIdx) ? (
+                        isQuestionUnsynced(currentQ, currentIdx) ? (
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-500/12 border border-dashed border-sky-500/50 text-sky-800 dark:text-sky-300 text-[11px] font-semibold"
+                            title="Đáp án đã được lưu dự phòng trên máy và đang chờ đẩy lên máy chủ"
+                          >
+                            {isSyncingProgress ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse" />
+                            )}
+                            <span>Chưa lên server</span>
+                          </span>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold"
+                            title="Máy chủ đã ghi nhận đáp án của câu hỏi này"
+                          >
+                            <Check className="w-3 h-3 stroke-[2.5]" />
+                            <span>Server đã lưu</span>
+                          </span>
+                        )
+                      ) : null}
+
+                      <button
+                        type="button"
+                        aria-pressed={!!flagged[currentIdx]}
+                        onClick={() => toggleFlag(currentIdx)}
+                        className={`flex items-center space-x-1.5 px-3.5 py-1.5 min-h-[36px] rounded-xl text-xs transition border cursor-pointer ${
+                          flagged[currentIdx]
+                            ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/40 font-semibold'
+                            : 'bg-[var(--color-paper-3)] text-[var(--color-ink-2)] border-[var(--color-rule)] hover:text-[var(--color-ink)]'
+                        }`}
+                      >
+                        <Bookmark className={`w-3.5 h-3.5 ${flagged[currentIdx] ? 'fill-amber-500' : ''}`} />
+                        <span>{flagged[currentIdx] ? 'Đã gắn cờ xem lại' : 'Gắn cờ câu này'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Nội dung câu hỏi (áp dụng cỡ chữ động) */}
@@ -4575,6 +5325,29 @@ export default function TakeExam() {
                     {currentQ.imageCaption && (
                       <p className="text-xs text-center text-[var(--color-ink-2)] italic mt-2">{currentQ.imageCaption}</p>
                     )}
+                  </div>
+                )}
+
+                {Array.isArray(currentQ.attachments) && currentQ.attachments.length > 0 && (
+                  <div className="my-3 flex flex-wrap gap-2">
+                    {currentQ.attachments.map((att, attIdx) => (
+                      <button
+                        key={`${att.fileUrl}-${attIdx}`}
+                        type="button"
+                        onClick={() => handleDownloadQuestionAttachment(att)}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/30 text-sky-800 dark:text-sky-300 text-xs font-semibold transition cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5 shrink-0" />
+                        <span>Tải tài liệu: {att.fileName}</span>
+                        {att.fileSize ? (
+                          <span className="font-mono text-[10.5px] opacity-80">
+                            ({att.fileSize >= 1024 * 1024
+                              ? `${(att.fileSize / (1024 * 1024)).toFixed(1)} MB`
+                              : `${Math.max(1, Math.round(att.fileSize / 1024))} KB`})
+                          </span>
+                        ) : null}
+                      </button>
+                    ))}
                   </div>
                 )}
 
@@ -4625,6 +5398,7 @@ export default function TakeExam() {
                       <div className="flex items-center gap-3 bg-[var(--color-paper-2)] p-3 rounded-xl border border-[var(--color-rule)]">
                         <button
                           type="button"
+                          aria-label={isPlayingThis ? 'Tạm dừng đoạn âm thanh câu hỏi' : 'Phát đoạn âm thanh câu hỏi'}
                           disabled={!currentQ.audioUrl || (!isPlayingThis && usedCount >= maxPlays)}
                           onClick={async () => {
                             if (!currentQ.audioUrl) {
@@ -4785,9 +5559,18 @@ export default function TakeExam() {
                 )}
 
                 {currentQ.selectionMode === 'MULTIPLE' && hasQuestionOptions(currentQ) && (
-                  <div className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-semibold mt-2">
-                    <CheckSquare className="w-3.5 h-3.5" />
-                    <span>Chọn nhiều đáp án đúng</span>
+                  <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 text-xs mt-2">
+                    <span className="inline-flex items-center space-x-1.5 font-bold">
+                      <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                      <span>Câu nhiều lựa chọn:</span>
+                    </span>
+                    <span className="text-[11.5px] font-medium">
+                      {currentQ.scoringMode === 'PARTIAL_NEGATIVE'
+                        ? 'Điểm = max(0, số đúng đã chọn − số sai đã chọn) / tổng số đáp án đúng × điểm câu (chọn sai bị trừ lùi, sàn 0đ).'
+                        : currentQ.scoringMode === 'PARTIAL_CREDIT'
+                        ? 'Tính điểm từng phần theo tỷ lệ ý đúng (lưu ý: chọn dính phương án sai sẽ bị 0đ câu này).'
+                        : 'Phải chọn đúng và đủ tất cả các phương án đúng mới được điểm (thiếu hoặc dư = 0đ).'}
+                    </span>
                   </div>
                 )}
 
@@ -4875,6 +5658,17 @@ export default function TakeExam() {
                         </div>
                       );
                     })}
+                    {isAnswerFilled(currentVal) && (
+                      <div className="pt-1 flex justify-start">
+                        <button
+                          type="button"
+                          onClick={() => handleClearOption(qId, currentIdx)}
+                          className="text-xs text-[var(--color-muted)] hover:text-rose-600 dark:hover:text-rose-400 underline underline-offset-2 cursor-pointer transition"
+                        >
+                          Bỏ chọn câu {currentIdx + 1}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -5161,11 +5955,41 @@ export default function TakeExam() {
               </div>
                 </div>
 
-                {/* Bottom Bar: Nút chuyển câu & Tự động lưu */}
+                {/* Bottom Bar: Nút chuyển câu & Trạng thái đồng bộ Server / Lưu nháp trên máy */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-6 border-t border-[var(--color-rule)] mt-4">
-                  <div className="flex items-center space-x-2 text-xs text-[var(--color-ink-2)]">
-                    <Save className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Đã lưu đám mây: <b className="text-[var(--color-ink)] font-mono">{autoSaveTime}</b></span>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-ink-2)]">
+                    {!isBrowserOnline || syncErrorMsg ? (
+                      <>
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span className="text-amber-800 dark:text-amber-300 font-medium">
+                          {syncErrorMsg || 'Mất kết nối mạng'} · Đã lưu nháp trên máy ({unsyncedCount} câu chưa lên server)
+                        </span>
+                        {isBrowserOnline && (
+                          <button
+                            type="button"
+                            onClick={() => flushSaveProgress()}
+                            className="px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-800 dark:text-amber-300 font-bold text-[11px] cursor-pointer"
+                          >
+                            Thử lưu lại
+                          </button>
+                        )}
+                      </>
+                    ) : unsyncedCount > 0 || isSyncingProgress ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 animate-spin shrink-0" />
+                        <span>
+                          Đang đồng bộ lên server: <b className="text-sky-700 dark:text-sky-300 font-mono">{unsyncedCount} câu</b> (đã lưu nháp trên máy)
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>
+                          Server đã lưu ({serverSavedCount}/{totalCount} câu) lúc{' '}
+                          <b className="text-[var(--color-ink)] font-mono">{autoSaveTime}</b>
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex items-center space-x-3">
@@ -5200,7 +6024,7 @@ export default function TakeExam() {
                   </div>
                 </div>
               </div>
-            </div>
+            </main>
           </div>
         )}
       </div>
@@ -5209,7 +6033,12 @@ export default function TakeExam() {
       {showMobileNavDrawer && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs" onClick={() => setShowMobileNavDrawer(false)} />
-          <div className="relative z-10 w-80 max-w-[85vw] h-full bg-[var(--color-paper-2)] border-r border-[var(--color-rule)] p-4 flex flex-col space-y-4 shadow-2xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Danh sách câu hỏi"
+            className="relative z-10 w-80 max-w-[85vw] h-full bg-[var(--color-paper-2)] border-r border-[var(--color-rule)] p-4 flex flex-col space-y-4 shadow-2xl"
+          >
             <div className="flex items-center justify-between">
               <span className="font-bold text-sm text-[var(--color-ink)] flex items-center gap-2">
                 <ListChecks className="w-4 h-4 text-blue-600" />
@@ -5217,8 +6046,9 @@ export default function TakeExam() {
               </span>
               <button
                 type="button"
+                aria-label="Đóng danh sách câu hỏi"
                 onClick={() => setShowMobileNavDrawer(false)}
-                className="p-1.5 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-ink)]"
+                className="p-1.5 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-ink)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -5235,26 +6065,90 @@ export default function TakeExam() {
             <div className="grid grid-cols-5 gap-2 overflow-y-auto custom-scrollbar flex-1 content-start">
               {examData.questions.map((q, idx) => {
                 const isAns = isQuestionDone(q, idx);
+                const isUnsynced = isQuestionUnsynced(q, idx);
                 const isFlag = flagged[idx];
                 const isCur = currentIdx === idx;
                 let btnClass = 'bg-[var(--color-paper)] text-[var(--color-ink-2)] border-[var(--color-rule)]';
-                if (isCur) btnClass = 'bg-blue-600 text-white border-blue-600 font-bold';
-                else if (isFlag) btnClass = 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/50 font-semibold';
-                else if (isAns) btnClass = 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/45 font-semibold';
+                if (isCur) {
+                  btnClass = 'bg-blue-600 text-white border-blue-600 ring-2 ring-blue-500/35 font-bold shadow-xs';
+                } else if (isFlag) {
+                  btnClass = 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/50 font-semibold';
+                } else if (isAns && isUnsynced) {
+                  btnClass = 'bg-sky-500/15 text-sky-800 dark:text-sky-300 border-sky-500 border-dashed font-semibold';
+                } else if (isAns) {
+                  btnClass = 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/45 font-semibold';
+                }
                 return (
                   <button
                     key={q._id || idx}
                     type="button"
+                    aria-current={isCur ? 'step' : undefined}
+                    aria-label={`Chuyển đến câu ${idx + 1}${isAns ? (isUnsynced ? ' (Chưa lên server)' : ' (Server đã lưu)') : ''}`}
+                    title={isAns ? (isUnsynced ? `Câu ${idx + 1}: Đã lưu trên máy · Chưa lên server` : `Câu ${idx + 1}: Server đã lưu`) : `Câu ${idx + 1}: Chưa trả lời`}
                     onClick={() => {
                       setCurrentIdx(idx);
                       setShowMobileNavDrawer(false);
                     }}
-                    className={`h-10 rounded-xl border text-xs font-mono tabular-nums flex items-center justify-center ${btnClass}`}
+                    className={`h-10 rounded-xl border text-xs font-mono tabular-nums flex items-center justify-center relative cursor-pointer ${btnClass}`}
                   >
                     {idx + 1}
+                    {isFlag && !isCur && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 absolute top-1 right-1" />
+                    )}
+                    {isUnsynced && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse absolute bottom-1 right-1" />
+                    )}
                   </button>
                 );
               })}
+            </div>
+
+            {/* Chú thích màu & Trạng thái đồng bộ Server trên Mobile Drawer */}
+            <div className="pt-3 border-t border-[var(--color-rule)] space-y-2.5 text-[11px] shrink-0">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[var(--color-muted)]">
+                <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-blue-600" />Đang mở</span>
+                <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-emerald-500/40 border border-emerald-500" />Server đã lưu</span>
+                <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-sky-500/30 border border-dashed border-sky-500" />Chưa lên server</span>
+                <span className="inline-flex items-center gap-1"><span className="w-2.5 h-2.5 rounded bg-amber-500/40 border border-amber-500" />Gắn cờ</span>
+              </div>
+
+              <div className="rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] px-2.5 py-2 space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--color-muted)]">Server đã lưu:</span>
+                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {serverSavedCount}/{totalCount}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--color-muted)]">Chưa lên server:</span>
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      unsyncedCount > 0 ? 'text-sky-700 dark:text-sky-300' : 'text-[var(--color-ink-2)]'
+                    }`}
+                  >
+                    {unsyncedCount}
+                  </span>
+                </div>
+                <div className="pt-1.5 border-t border-[var(--color-rule)] flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-amber-700 dark:text-amber-300 truncate" title={syncErrorMsg || 'Đã lưu nháp trên máy'}>
+                    {!isBrowserOnline
+                      ? 'Mất mạng (đã lưu máy)'
+                      : isSyncingProgress
+                      ? 'Đang đẩy lên server...'
+                      : unsyncedCount > 0
+                      ? 'Đã lưu nháp trên máy'
+                      : 'Tất cả đã đồng bộ'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isSyncingProgress || !isBrowserOnline || (unsyncedCount === 0 && !syncErrorMsg)}
+                    onClick={() => flushSaveProgress()}
+                    className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-800 dark:text-sky-300 font-semibold text-[11px] disabled:opacity-40 cursor-pointer shrink-0"
+                  >
+                    Đồng bộ
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -5278,6 +6172,7 @@ export default function TakeExam() {
           !isSessionEnded &&
           !isSuspended &&
           !isPreExamWaiting &&
+          !isWaitingForProctors &&
           !lockdownBlock &&
           screenShare.status !== 'sharing'
         )}
@@ -5290,6 +6185,7 @@ export default function TakeExam() {
           hasFaceCheckedIn &&
           !showLobby &&
           !isPreExamWaiting &&
+          !isWaitingForProctors &&
           !isLateBlocked &&
           !isSessionEnded &&
           !isSuspended &&
@@ -5323,6 +6219,16 @@ export default function TakeExam() {
             <div className="flex justify-between">
               <span className="text-[var(--color-ink-2)]">Số câu đã hoàn thành:</span>
               <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">{answeredCount} / {totalCount} câu</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[var(--color-ink-2)]">Server đã lưu / Chưa lên server:</span>
+              <span className="font-bold tabular-nums">
+                <span className="text-emerald-700 dark:text-emerald-400">{serverSavedCount} đã lưu</span>
+                {' · '}
+                <span className={unsyncedCount > 0 ? 'text-sky-700 dark:text-sky-300' : 'text-[var(--color-muted)]'}>
+                  {unsyncedCount} chưa lên server
+                </span>
+              </span>
             </div>
             <div className="flex justify-between">
               <span className="text-[var(--color-ink-2)]">Số câu còn trống:</span>
@@ -5372,6 +6278,24 @@ export default function TakeExam() {
 
             return (
               <div className="space-y-2.5">
+                {unsyncedCount > 0 && (
+                  <div className="p-3 bg-sky-500/10 border border-sky-500/35 rounded-xl text-[11px] text-sky-900 dark:text-sky-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        Còn <b>{unsyncedCount} câu chưa đồng bộ lên server</b> (đã giữ bản nháp trên máy).
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isSyncingProgress || !isBrowserOnline}
+                        onClick={() => flushSaveProgress()}
+                        className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-[11px] disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {isSyncingProgress ? 'Đang lưu...' : 'Đồng bộ ngay'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {unansweredIndices.length > 0 && (
                   <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-[11px] text-amber-800 dark:text-amber-300 space-y-2">
                     <div className="flex items-start space-x-2">
@@ -5486,6 +6410,7 @@ export default function TakeExam() {
             <button
               type="button"
               onClick={() => {
+                allowIntentionalExitRef.current = true;
                 setShowExitConfirmModal(false);
                 setShowLobby(true);
                 setHasFaceCheckedIn(false);

@@ -5,6 +5,7 @@ const ExamSubmission = require('../models/examSubmission.model');
 const mongoose = require('mongoose');
 const { emitMasterEventAsync } = require('../services/masterWebhook.service');
 const similarityService = require('../services/submissionSimilarity.service');
+const { sendControllerError } = require('../utils/httpError.helper');
 
 // [GET] /api/grading/similarity/:sessionId?threshold=0.6
 // L\u1edbp 5: So s\u00e1nh \u0111\u1ed9 gi\u1ed1ng b\u00e0i n\u1ed9p (m\u00e3 ngu\u1ed3n/vi\u1ebft/t\u1ec7p n\u00e9n) \u2014 \u1ea9n danh theo m\u00e3 ph\u00e1ch tr\u01b0\u1edbc khi c\u00f4ng b\u1ed1 \u0111i\u1ec3m
@@ -19,7 +20,7 @@ exports.getSimilarityReport = async (req, res) => {
     const data = await similarityService.analyzeSessionSimilarity(sessionId, { threshold });
     return res.json({ success: true, data });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };
 
@@ -44,7 +45,7 @@ exports.autoGradeSession = async (req, res) => {
 
     return res.json({ success: true, ...result });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };
 
@@ -54,14 +55,14 @@ exports.getReviewWorkspace = async (req, res) => {
     const data = await gradingService.getReviewWorkspace(req.params.sessionId);
     return res.json({ success: true, data });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };
 
 // 3. Giảng viên Can thiệp Sửa Đáp án / Công nhận Thêm Đáp án Đúng
 exports.adjustQuestion = async (req, res) => {
   try {
-    const { sessionId, questionId, action, acceptedAnswers, reason } = req.body;
+    const { sessionId, questionId, action, acceptedAnswers, reason } = req.body || {};
     const result = await gradingService.adjustQuestion({
       sessionId,
       questionId,
@@ -79,7 +80,7 @@ exports.adjustQuestion = async (req, res) => {
 
     return res.json({ success: true, ...result });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };
 
@@ -96,7 +97,7 @@ exports.recalculateSession = async (req, res) => {
 
     return res.json({ success: true, ...result });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };
 
@@ -104,7 +105,7 @@ exports.recalculateSession = async (req, res) => {
 exports.approveGrades = async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { reviewNotes } = req.body;
+    const { reviewNotes } = req.body || {};
 
     const session = await ExamSession.findById(sessionId);
     if (!session) {
@@ -140,7 +141,7 @@ exports.approveGrades = async (req, res) => {
       approvedAt: session.approvedAt
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };
 
@@ -148,7 +149,7 @@ exports.approveGrades = async (req, res) => {
 exports.publishGrades = async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { appealDays, appealDeadlineHours, reviewNotes } = req.body;
+    const { appealDays, appealDeadlineHours, reviewNotes } = req.body || {};
 
     const result = await gradingService.approveAndPublishScores({
       sessionId,
@@ -166,14 +167,14 @@ exports.publishGrades = async (req, res) => {
 
     return res.json({ success: true, ...result });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };
 
 // 7. Giảng viên sửa kết quả câu hỏi hoặc điều chỉnh điểm chính thức cho 1 thí sinh cụ thể
 exports.overrideStudentScore = async (req, res) => {
   try {
-    const { sessionStudentId, officialScore, questionId, isCorrect } = req.body;
+    const { sessionStudentId, officialScore, questionId, isCorrect } = req.body || {};
 
     if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
       return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
@@ -244,7 +245,7 @@ exports.overrideStudentScore = async (req, res) => {
 
     return res.status(400).json({ success: false, message: 'Thiếu dữ liệu điều chỉnh điểm!' });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };
 
@@ -262,6 +263,6 @@ exports.applyDiscipline = async (req, res) => {
     });
     return res.json({ success: true, data: result, message: result.message });
   } catch (error) {
-    return res.status(error.status || 500).json({ success: false, message: error.message });
+    return sendControllerError(res, error);
   }
 };

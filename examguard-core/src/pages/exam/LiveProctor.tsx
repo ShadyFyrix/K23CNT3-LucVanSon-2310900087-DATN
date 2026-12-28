@@ -139,6 +139,9 @@ export default function LiveProctor() {
   const [filterMode, setFilterMode] = useState<'ALL' | 'FLAGGED' | 'IN_EXAM' | 'SUSPENDED'>('ALL');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [socketConnected, setSocketConnected] = useState(false);
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
   const [isRoomConfigOpen, setIsRoomConfigOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'MATRIX' | 'OVERLAY' | '3D' | 'CCTV'>('3D');
 
@@ -193,6 +196,8 @@ export default function LiveProctor() {
   // Multi-room monitoring states
   const [allSessions, setAllSessions] = useState<any[]>([]);
   const [showMultiRoomOverview, setShowMultiRoomOverview] = useState(false);
+  const [roomError, setRoomError] = useState<string | null>(null);
+  const [roomErrorStatus, setRoomErrorStatus] = useState<number | null>(null);
 
   // Giám sát Thể chất, CCTV Multi-Cam & Webcam Thí sinh Realtime (ONNX CPU + Socket.IO)
   const [postureAlerts, setPostureAlerts] = useState<Record<string, { event: string; severity: string; time: number }>>({});
@@ -208,7 +213,7 @@ export default function LiveProctor() {
 
   const fetchAllSessions = async () => {
     try {
-      const res = await apiClient.get('/api/exam/sessions');
+      const res = await apiClient.get('/api/exam/sessions?assignedToMe=1');
       if (res.data && res.data.success) {
         setAllSessions(res.data.data || []);
       }
@@ -219,6 +224,8 @@ export default function LiveProctor() {
 
   const fetchRoomState = async () => {
     try {
+      setRoomError(null);
+      setRoomErrorStatus(null);
       const targetId = sessionId || 'fallback_session';
       const [roomRes, statsRes] = await Promise.all([
         apiClient.get(`/api/proctor/live/${targetId}`),
@@ -244,6 +251,9 @@ export default function LiveProctor() {
           }));
         });
         setViolations(roomRes.data.data.recentViolations || []);
+      } else {
+        setSession(null);
+        setRoomError(roomRes.data?.message || 'Không tìm thấy ca thi hoặc liên kết giám sát không hợp lệ.');
       }
 
       if (statsRes.data && statsRes.data.success) {
@@ -251,6 +261,15 @@ export default function LiveProctor() {
       }
     } catch (err: any) {
       console.warn('Lỗi fetch proctor room:', err);
+      const status = err?.response?.status || null;
+      const msg =
+        err?.response?.data?.message ||
+        'Không tìm thấy ca thi hoặc liên kết phòng giám sát không hợp lệ.';
+      setSession(null);
+      setStudents([]);
+      setViolations([]);
+      setRoomErrorStatus(status);
+      setRoomError(msg);
     } finally {
       setLoading(false);
     }
@@ -299,6 +318,32 @@ export default function LiveProctor() {
       // ignore Notification API errors
     }
   };
+
+  // Theo dõi trạng thái mạng trình duyệt tức thời (window offline/online)
+  useEffect(() => {
+    const handleBrowserOffline = () => {
+      setIsBrowserOnline(false);
+      setSocketConnected(false);
+    };
+    const handleBrowserOnline = () => {
+      setIsBrowserOnline(true);
+      if (socketRef.current) {
+        if (!socketRef.current.connected) {
+          socketRef.current.connect();
+        } else {
+          setSocketConnected(true);
+        }
+      }
+      fetchRoomState();
+    };
+
+    window.addEventListener('offline', handleBrowserOffline);
+    window.addEventListener('online', handleBrowserOnline);
+    return () => {
+      window.removeEventListener('offline', handleBrowserOffline);
+      window.removeEventListener('online', handleBrowserOnline);
+    };
+  }, []);
 
   // Socket.IO Realtime Connection + Live AI Telemetry Health Polling
   useEffect(() => {
@@ -368,7 +413,7 @@ export default function LiveProctor() {
 
     socket.on('connect', () => {
       setSocketConnected(true);
-      if (sessionId) {
+      if (sessionId && /^[0-9a-fA-F]{24}$/.test(sessionId)) {
         socket.emit('join_session', { sessionId, role: 'proctor' });
       }
     });
@@ -455,12 +500,69 @@ export default function LiveProctor() {
     socket.on('proctor:student_update', (updateData: any) => {
       setStudents(prev =>
         prev.map(s => {
-          if (s._id === updateData.examStudentId || s.candidateCode === updateData.candidateCode) {
+          if (
+            String(s._id) === String(updateData.examStudentId) ||
+            (updateData.candidateCode && s.candidateCode === updateData.candidateCode)
+          ) {
             return {
               ...s,
               trustScore: updateData.trustScore !== undefined ? updateData.trustScore : s.trustScore,
-              status: updateData.status || s.status
+              status: updateData.status || s.status,
+              ...(updateData.status === 'SUSPENDED' ? { proctorOverrideUntil: undefined } : {}),
             };
+          }
+          return s;
+        })
+      );
+    });
+
+    // 2b. Nhận sự kiện đình chỉ thi realtime từ giám thị khác
+    socket.on('student:suspended', (suspData: any) => {
+      setStudents(prev =>
+        prev.map(s => {
+          if (
+            String(s._id) === String(suspData?.examStudentId) ||
+            (suspData?.candidateCode && s.candidateCode === suspData.candidateCode)
+          ) {
+            return {
+              ...s,
+              status: 'SUSPENDED',
+              trustScore: 0,
+              proctorOverrideUntil: undefined,
+            };
+          }
+          return s;
+        })
+      );
+    });
+
+    // 2c. Nhận sự kiện cộng bù giờ realtime từ giám thị khác
+    socket.on('student:extra_time', (extraData: any) => {
+      setStudents(prev =>
+        prev.map(s => {
+          if (
+            String(s._id) === String(extraData?.examStudentId) ||
+            (extraData?.candidateCode && s.candidateCode === extraData.candidateCode)
+          ) {
+            return {
+              ...s,
+              extraTimeMinutes: extraData.totalExtraMinutes ?? s.extraTimeMinutes,
+            };
+          }
+          return s;
+        })
+      );
+    });
+
+    // 2d. Nhận sự kiện thí sinh vừa nộp bài realtime
+    socket.on('student:submitted', (subData: any) => {
+      setStudents(prev =>
+        prev.map(s => {
+          if (
+            String(s._id) === String(subData?.examStudentId) ||
+            (subData?.candidateCode && s.candidateCode === subData.candidateCode)
+          ) {
+            return { ...s, status: 'SUBMITTED' };
           }
           return s;
         })
@@ -842,6 +944,52 @@ export default function LiveProctor() {
     );
   }
 
+  if (roomError || (sessionId && !session)) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center p-6 font-sans">
+        <div
+          role="alert"
+          className="max-w-lg w-full eg-cyber-card p-6 sm:p-8 text-center space-y-4 border-rose-500/30"
+        >
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+            <AlertTriangle className="w-7 h-7" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg sm:text-xl font-extrabold text-[var(--color-ink)]">
+              {roomErrorStatus === 403 ? 'Không có quyền giám sát ca thi này' : 'Không tìm thấy phòng giám sát ca thi'}
+            </h1>
+            <p className="text-xs sm:text-sm text-[var(--color-ink-2)] leading-relaxed">
+              {roomError || 'Liên kết ca thi không hợp lệ hoặc ca thi đã bị xóa khỏi hệ thống.'}
+            </p>
+            {sessionId && (
+              <p className="text-[11px] font-mono text-[var(--color-muted)] pt-1 break-all">
+                Mã tham chiếu: {sessionId}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => navigate('/exam-sessions')}
+              className="px-4 py-2.5 rounded-xl eg-btn-gradient text-white text-xs font-bold cursor-pointer shadow-sm"
+            >
+              Quay lại Lịch thi &amp; Ca thi
+            </button>
+            {allSessions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => navigate(`/live-proctor/${allSessions[0]._id}`)}
+                className="px-4 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-xs font-semibold hover:opacity-90 cursor-pointer"
+              >
+                Mở ca thi gần nhất ({allSessions[0].code})
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const rows = room?.rows || 5;
   const cols = room?.cols || 8;
 
@@ -861,7 +1009,12 @@ export default function LiveProctor() {
 
   const inExamCount = students.filter(s => s.status === 'IN_EXAM').length;
   const violationCount = students.filter(s => s.trustScore < 80).length;
-  const avgTrust = stats ? stats.avgTrustScore : Math.round(students.reduce((a, b) => a + b.trustScore, 0) / (students.length || 1));
+  const avgTrust =
+    students.length > 0
+      ? Math.round(students.reduce((a, b) => a + (b.trustScore ?? 100), 0) / students.length)
+      : stats
+      ? stats.avgTrustScore
+      : 100;
 
   const getSeverityBadge = (sev?: string) => {
     switch (sev) {
@@ -900,17 +1053,17 @@ export default function LiveProctor() {
                 </span>
                 <span
                   className={`inline-flex items-center space-x-1.5 rounded-full border px-2.5 py-0.5 text-xs font-mono font-bold bg-[var(--color-paper-2)] ${
-                    socketConnected
+                    isBrowserOnline && socketConnected
                       ? 'border-emerald-300 dark:border-emerald-700/60 text-emerald-700 dark:text-emerald-400'
                       : 'border-amber-300 dark:border-amber-700/60 text-amber-700 dark:text-amber-400'
                   }`}
                 >
-                  {socketConnected ? (
+                  {isBrowserOnline && socketConnected ? (
                     <Wifi className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                   ) : (
                     <WifiOff className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                   )}
-                  <span>{socketConnected ? 'Trực tuyến' : 'Đang kết nối lại'}</span>
+                  <span>{isBrowserOnline && socketConnected ? 'Trực tuyến' : 'Đang kết nối lại'}</span>
                 </span>
               </h1>
 
@@ -1585,20 +1738,20 @@ export default function LiveProctor() {
                           : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-300'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center space-x-1.5">
-                          <span className="font-bold text-[11px] flex items-center space-x-1">
+                      <div className="flex flex-wrap items-start justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                          <span className="font-bold text-[11px] flex items-center gap-1 min-w-0 break-words [overflow-wrap:anywhere]">
                             {v.isProctorPresence ? (
                               <>
                                 <ShieldCheck className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
                                 <span>Giám thị tại bàn</span>
                               </>
                             ) : (
-                              <span>{
+                              <span className="min-w-0 break-words [overflow-wrap:anywhere]">{
                                 ({
-                                  SPOOF_DETECTED: 'Giả mạo ảnh/màn hình',
+                                  SPOOF_DETECTED: 'Giả mạo ảnh / màn hình',
                                   EYE_GAZE_AWAY: 'Liếc mắt / Đảo con ngươi',
-                                  HEAD_POSE_PHONE: 'Cúi sâu nghi dùng ĐT',
+                                  HEAD_POSE_PHONE: 'Cúi sâu nghi dùng điện thoại',
                                   SUSPICIOUS_SIDE: 'Nghiêng đầu liếc bài',
                                   FACE_OCCLUDED: 'Che mặt / Vật lạ trên mặt',
                                   WINDOW_BLUR: 'Mất tiêu điểm cửa sổ',
@@ -1607,19 +1760,44 @@ export default function LiveProctor() {
                                   IMPERSONATION_DETECTED: 'Nghi vấn thi hộ',
                                   LOOK_AWAY: 'Nhìn lệch màn hình',
                                   PHONE_DETECTED: 'Phát hiện điện thoại',
-                                  BOOK_DETECTED: 'Phát hiện tài liệu',
+                                  EARPHONE_DETECTED: 'Phát hiện tai nghe / thiết bị âm thanh',
+                                  SUSPICIOUS_OBJECT: 'Phát hiện vật dụng khả nghi',
+                                  BOOK_DETECTED: 'Phát hiện tài liệu / sách',
+                                  PROCTOR_INSPECTION: 'Cán bộ coi thi kiểm tra bàn',
+                                  SEB_INTEGRITY_BREACH: 'Vi phạm phần mềm khóa màn hình',
+                                  MANUAL_WARNING: 'Cảnh báo thủ công từ giám thị',
                                   TAB_SWITCH: 'Chuyển tab trình duyệt',
-                                  COPY_PASTE: 'Dán nội dung ngoài bài thi',
-                                  DEVTOOLS_OPEN: 'Mở công cụ F12',
+                                  COPY_PASTE: 'Sao chép / Dán nội dung ngoài bài thi',
+                                  DEVTOOLS_OPEN: 'Mở công cụ DevTools (F12)',
                                   FULLSCREEN_EXIT: 'Thoát toàn màn hình',
                                   RIGHT_CLICK: 'Click chuột phải',
+                                  POSTURE_ABSENT: 'Rời khỏi vị trí ghế thi',
+                                  POSTURE_STANDING: 'Đứng dậy trong giờ thi',
+                                  POSTURE_COLLAPSE: 'Gục ngã xuống bàn / Sự cố y tế',
+                                  POSTURE_IRREGULAR_POSTURE: 'Tư thế ngồi bất thường',
+                                  POSTURE_TURN_SIDE: 'Xoay đầu / người nghi nhìn bài',
+                                  POSTURE_HAND_RAISE: 'Giơ tay gọi giám thị',
+                                  POSTURE_HEAD_DOWN: 'Cúi gục đầu xuống bàn',
+                                  CROWDING_DETECTED: 'Tụ tập / trao đổi gần nhau',
+                                  PROLONGED_IMMOBILITY: 'Bất động kéo dài (>45s)',
+                                  FORCE_CHECKIN_OVERRIDE: 'Giám thị đặc cách Check-in',
+                                  CHECKIN_LOCKED: 'Khóa cổng Check-in sau nhiều lần sai',
+                                  TWIN_VERIFICATION_REQUIRED: 'Yêu cầu xác nhận song sinh 2 lớp',
+                                  DEVICE_CHANGED: 'Đổi thiết bị / trình duyệt giữa giờ thi',
+                                  CAMERA_TELEMETRY_LOST: 'Mất tín hiệu webcam giám sát',
+                                  VIRTUAL_CAMERA_DETECTED: 'Phát hiện thiết bị camera ảo',
+                                  SCREEN_SHARE_STOPPED: 'Dừng chia sẻ màn hình giám sát',
+                                  SCREEN_SHARE_NOT_FULL: 'Chia sẻ thiếu toàn màn hình',
+                                  UNAUTHORIZED_APP: 'Ứng dụng ngoài danh sách cho phép',
+                                  REMOTE_CONTROL_APP_DETECTED: 'Phát hiện công cụ điều khiển từ xa / quay màn hình',
+                                  PEER_MOVEMENT_IGNORED: 'Thí sinh vừa nộp bài đi ngang',
                                 } as Record<string, string>)[v.type] || v.type
                               }</span>
                             )}
                           </span>
-                          {!v.isProctorPresence && getSeverityBadge(v.severity)}
+                          {!v.isProctorPresence && <span className="shrink-0">{getSeverityBadge(v.severity)}</span>}
                         </div>
-                        <span className="text-[11px] text-slate-500 font-mono">
+                        <span className="text-[11px] text-slate-500 font-mono shrink-0">
                           {new Date(v.createdAt).toLocaleTimeString('vi-VN')}
                         </span>
                       </div>

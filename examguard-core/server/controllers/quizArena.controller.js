@@ -1,10 +1,20 @@
+const mongoose = require('mongoose');
 const ExamSession = require('../models/examSession.model');
 const ExamStudent = require('../models/examStudent.model');
 const ExamPaper = require('../models/examPaper.model');
 const Student = require('../models/student.model');
+const User = require('../models/user.model');
 const { getOrCreateArena, activeArenas } = require('../services/quizArenaSocket.service');
 const { mysqlPool } = require('../configs/mysql');
 const { isStaffOrAdminUser } = require('../middlewares/examAuth.middleware');
+
+function canQueryModel(Model, method = 'findOne') {
+  return Boolean(
+    Model &&
+      typeof Model[method] === 'function' &&
+      (mongoose.connection.readyState === 1 || Model[method] !== mongoose.Model[method])
+  );
+}
 
 /**
  * Tra cứu sessionId từ mã PIN 6 số (dành cho trang /quiz-arena/play)
@@ -198,30 +208,81 @@ exports.syncArenaGrades = async (req, res) => {
 
     for (const p of participants) {
       // Quy đổi điểm đấu trường sang thang điểm 10
-      // Ví dụ: điểm tối đa ước lượng = totalQuestions * 1000
-      const maxPossibleScore = (arena.totalQuestions || 20) * 1000;
-      const normalizedScore = Math.min(10.0, Math.round(((p.score / maxPossibleScore) * 10) * 10) / 10);
+      const totalQ = Number(arena?.totalQuestions || session?.examPaper?.totalQuestions || 20) || 20;
+      const maxPossibleScore = Math.max(1000, totalQ * 1000);
+      const normalizedScore = Math.min(10.0, Math.round(((Number(p.score || 0) / maxPossibleScore) * 10) * 10) / 10);
 
-      // Cập nhật vào MongoDB ExamStudent
-      await ExamStudent.findOneAndUpdate(
-        { session: sessionId, student: p.studentId },
-        {
-          autoGradeScore: normalizedScore,
-          officialScore: normalizedScore,
-          status: 'SUBMITTED',
-          submittedAt: new Date(),
-          'arenaStats.currentScore': p.score,
-          'arenaStats.currentStreak': p.streak,
-          'arenaStats.maxStreak': p.maxStreak,
-          'arenaStats.heartsRemaining': p.hearts,
-          'arenaStats.currentRank': p.rank
+      // Phân giải hồ sơ Student từ User._id / Student._id / email / studentCode
+      const studentOr = [];
+      if (p.studentId && mongoose.Types.ObjectId.isValid(String(p.studentId))) {
+        studentOr.push({ _id: p.studentId }, { userId: p.studentId });
+      }
+      if (p.userId && mongoose.Types.ObjectId.isValid(String(p.userId))) {
+        studentOr.push({ userId: p.userId });
+      }
+      if (p.email) {
+        studentOr.push({ email: String(p.email).trim().toLowerCase() });
+      }
+      if (p.studentCode) {
+        studentOr.push({ studentCode: String(p.studentCode).trim() });
+      }
+
+      let stDoc = null;
+      if (studentOr.length > 0 && canQueryModel(Student, 'findOne')) {
+        stDoc = await Student.findOne({ $or: studentOr }).select('_id userId studentCode email fullName');
+      }
+      if (
+        !stDoc &&
+        p.studentId &&
+        mongoose.Types.ObjectId.isValid(String(p.studentId)) &&
+        canQueryModel(User, 'findById') &&
+        canQueryModel(Student, 'findOne')
+      ) {
+        const uDoc = await User.findById(p.studentId).select('email');
+        if (uDoc?.email) {
+          stDoc = await Student.findOne({ email: String(uDoc.email).trim().toLowerCase() }).select(
+            '_id userId studentCode email fullName'
+          );
         }
+      }
+
+      const esOr = [];
+      if (stDoc?._id) esOr.push({ student: stDoc._id });
+      if (stDoc?.userId) esOr.push({ user: stDoc.userId });
+      if (p.studentId && mongoose.Types.ObjectId.isValid(String(p.studentId))) {
+        esOr.push({ student: p.studentId }, { user: p.studentId });
+      }
+      if (p.userId && mongoose.Types.ObjectId.isValid(String(p.userId))) {
+        esOr.push({ user: p.userId });
+      }
+
+      if (esOr.length === 0) continue;
+
+      // Cập nhật vào MongoDB ExamStudent và chỉ đếm khi thực sự khớp bản ghi
+      const updatedExamStudent = await ExamStudent.findOneAndUpdate(
+        { session: sessionId, $or: esOr },
+        {
+          $set: {
+            autoGradeScore: normalizedScore,
+            adjustedScore: normalizedScore,
+            officialScore: normalizedScore,
+            status: 'SUBMITTED',
+            submittedAt: new Date(),
+            'arenaStats.currentScore': p.score,
+            'arenaStats.currentStreak': p.streak,
+            'arenaStats.maxStreak': p.maxStreak,
+            'arenaStats.heartsRemaining': p.hearts,
+            'arenaStats.currentRank': p.rank,
+          },
+        },
+        { returnDocument: 'after' }
       );
+
+      if (!updatedExamStudent) continue;
 
       // Đồng bộ sang bảng điểm MySQL theo ma_sv thực tế (tránh so ObjectId với INT id)
       try {
         if (mysqlPool) {
-          const stDoc = await Student.findById(p.studentId).select('studentCode');
           const maSv = stDoc?.studentCode || p.studentCode || null;
           if (maSv) {
             await mysqlPool.query(

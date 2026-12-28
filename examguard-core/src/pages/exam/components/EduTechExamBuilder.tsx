@@ -44,7 +44,9 @@ import {
   AlertTriangle,
   ShieldCheck,
   Sparkles,
-  Loader2
+  Loader2,
+  Paperclip,
+  Download
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../../../api/apiClient';
@@ -71,15 +73,26 @@ export interface TestCaseItem {
   passed?: boolean;
 }
 
+export interface QuestionAttachmentItem {
+  fileName: string;
+  fileUrl: string;
+  fileSize?: number;
+  mimeType?: string;
+}
+
 export interface BuilderQuestion {
   stt: number;
   type: QuestionBlockType;
   score: number;
   prompt: string;
   explanation?: string;
+  difficulty?: 'EASY' | 'MEDIUM' | 'HARD';
+  chapter?: string;
+  tags?: string[];
   timeLimitSeconds?: number; // Thời gian đếm ngược từng câu trong Quiz Arena (giây)
   options: string[];
   selectionMode: 'SINGLE' | 'MULTIPLE' | 'ALTERNATIVE';
+  scoringMode?: 'ALL_OR_NOTHING' | 'PARTIAL_CREDIT' | 'PARTIAL_NEGATIVE';
   correctAnswers: number[];
 
   // 1. Điền vào chỗ trống (Fill in the blank)
@@ -121,10 +134,11 @@ export interface BuilderQuestion {
   starterCode?: string;
   testCases?: TestCaseItem[];
 
-  // 7. Tự luận (Essay)
+  // 7. Tự luận / Thực hành (Essay)
   minWords?: number;
   submissionMethod?: 'TEXT_EDITOR' | 'FILE_UPLOAD' | 'HYBRID_TEXT_FILE';
   gradingGuide?: string;
+  attachments?: QuestionAttachmentItem[];
 }
 
 export interface BlockCatalogItem {
@@ -264,7 +278,7 @@ export const BLOCK_CATALOG: Record<QuestionBlockType, BlockCatalogItem> = {
       chLength: useTemplate ? 9 : 9,
       options: useTemplate ? ['AH = 5.5 cm; α = 45°', 'AH = 6.0 cm; α ≈ 56.3°', 'AH = 6.5 cm; α = 60°', 'AH = 7.0 cm; α = 50°'] : ['', '', '', ''],
       selectionMode: 'SINGLE',
-      correctAnswers: [0],
+      correctAnswers: useTemplate ? [1] : [0],
       proofGuidelines: useTemplate ? 'Áp dụng hệ thức lượng trong tam giác vuông: AH² = BH · CH = 4 · 9 = 36 ⇒ AH = 6 cm. tan(B) = AH / BH = 6 / 4 = 1.5 ⇒ B ≈ 56.3°.' : '',
       explanation: useTemplate ? 'Tính toán theo hệ thức lượng tam giác vuông.' : ''
     })
@@ -824,6 +838,8 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
   const [showQuizArenaPreview, setShowQuizArenaPreview] = useState<boolean>(false);
   const [previewQuizIndex, setPreviewQuizIndex] = useState<number>(0);
   const [previewQuizSelectedOpt, setPreviewQuizSelectedOpt] = useState<number | null>(null);
+  const [previewBlankInput, setPreviewBlankInput] = useState<string>('');
+  const [previewBlankCorrect, setPreviewBlankCorrect] = useState<boolean | null>(null);
   const [previewQuizRevealed, setPreviewQuizRevealed] = useState<boolean>(false);
   const [previewQuizTimer, setPreviewQuizTimer] = useState<number>(20);
   const [previewQuizScore, setPreviewQuizScore] = useState<number>(0);
@@ -1236,6 +1252,13 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
         selectionMode: gq.selectionMode === 'MULTIPLE' ? 'MULTIPLE' : 'SINGLE',
         correctAnswers: Array.isArray(gq.correctAnswers) ? gq.correctAnswers : [],
         explanation: gq.explanation || '',
+        difficulty: (['EASY', 'MEDIUM', 'HARD'].includes(String(gq.difficulty || '').toUpperCase())
+          ? String(gq.difficulty).toUpperCase()
+          : aiDifficulty !== 'MIXED'
+          ? aiDifficulty
+          : 'MEDIUM') as 'EASY' | 'MEDIUM' | 'HARD',
+        chapter: typeof gq.chapter === 'string' ? gq.chapter : (aiFocusTopic.trim() || ''),
+        tags: Array.isArray(gq.tags) ? gq.tags : [],
         blankTemplate: gq.blankTemplate || '',
         blankAnswers: Array.isArray(gq.blankAnswers) ? gq.blankAnswers : [],
         gradingGuide: gq.gradingGuide || '',
@@ -1371,6 +1394,8 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
     const targetQ = questions[targetIdx] || questions[0];
     setPreviewQuizIndex(targetIdx);
     setPreviewQuizSelectedOpt(null);
+    setPreviewBlankInput('');
+    setPreviewBlankCorrect(null);
     setPreviewQuizRevealed(false);
     setPreviewQuizTimer(targetQ?.timeLimitSeconds || 20);
     setPreviewQuizScore(0);
@@ -1384,11 +1409,45 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
       const nextQ = questions[nextIdx];
       setPreviewQuizIndex(nextIdx);
       setPreviewQuizSelectedOpt(null);
+      setPreviewBlankInput('');
+      setPreviewBlankCorrect(null);
       setPreviewQuizRevealed(false);
       setPreviewQuizTimer(nextQ?.timeLimitSeconds || 20);
     } else {
       playQuizSound('fanfare');
       toast.success('Đã hoàn thành bộ câu hỏi đấu trường!');
+    }
+  };
+
+  const handleSubmitQuizSimulatorBlank = () => {
+    if (previewQuizRevealed) return;
+    const currentQ = questions[previewQuizIndex];
+    if (!currentQ) return;
+    const typed = previewBlankInput.trim().toLowerCase();
+    const accepted = (currentQ.blankAnswers || [])
+      .map((a) => String(a || '').trim().toLowerCase())
+      .filter(Boolean);
+    const isCorrect = Boolean(typed) && accepted.includes(typed);
+    const totalTime = currentQ.timeLimitSeconds || 20;
+
+    setPreviewBlankCorrect(isCorrect);
+    setPreviewQuizRevealed(true);
+
+    if (isCorrect) {
+      const basePoints = 500;
+      const speedBonus = Math.round(500 * (previewQuizTimer / totalTime));
+      const newStreak = previewQuizStreak + 1;
+      setPreviewQuizStreak(newStreak);
+      const points = basePoints + speedBonus + (newStreak * 50);
+      setPreviewQuizScore(prev => prev + points);
+      if (newStreak >= 3) {
+        playQuizSound('streak');
+      } else {
+        playQuizSound('correct');
+      }
+    } else {
+      setPreviewQuizStreak(0);
+      playQuizSound('wrong');
     }
   };
 
@@ -1707,6 +1766,69 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
     reader.readAsDataURL(file);
   };
 
+  // Nghiệp vụ tải tệp nguyên liệu / tài liệu đề bài riêng cho từng câu hỏi (VD: logo.png, data.xlsx, starter.sql, template.pptx)
+  const [isUploadingAttachment, setIsUploadingAttachment] = useState(false);
+  const handleQuestionAttachmentUpload = async (file: File) => {
+    if (file.size === 0) {
+      toast.error('Tệp rỗng (0 byte), vui lòng chọn tệp hợp lệ!');
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      toast.error('Tệp nguyên liệu vượt quá giới hạn 50 MB!');
+      return;
+    }
+    const toastId = toast.loading(`Đang tải tệp nguyên liệu "${file.name}"...`);
+    setIsUploadingAttachment(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await apiClient.post('/exam/upload-question-attachment', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+      const d = res.data?.data;
+      if (d?.fileUrl) {
+        setQuestions(prev => {
+          const next = [...prev];
+          const curAtts = Array.isArray(next[currentSelectedIdx].attachments)
+            ? [...next[currentSelectedIdx].attachments!]
+            : [];
+          next[currentSelectedIdx] = {
+            ...next[currentSelectedIdx],
+            attachments: [
+              ...curAtts,
+              {
+                fileName: d.fileName || file.name,
+                fileUrl: d.fileUrl,
+                fileSize: d.fileSize || file.size,
+                mimeType: d.mimeType || file.type
+              }
+            ]
+          };
+          return next;
+        });
+        toast.success(`Đã đính kèm tài liệu "${d.fileName || file.name}" cho câu ${currentSelectedIdx + 1}!`, { id: toastId });
+      }
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể tải tệp nguyên liệu lúc này.', { id: toastId });
+    } finally {
+      setIsUploadingAttachment(false);
+    }
+  };
+
+  const handleRemoveQuestionAttachment = (attIdx: number) => {
+    setQuestions(prev => {
+      const next = [...prev];
+      const curAtts = Array.isArray(next[currentSelectedIdx].attachments)
+        ? next[currentSelectedIdx].attachments!.filter((_, idx) => idx !== attIdx)
+        : [];
+      next[currentSelectedIdx] = {
+        ...next[currentSelectedIdx],
+        attachments: curAtts
+      };
+      return next;
+    });
+  };
+
   // Nghiệp vụ tải file âm thanh lên Server bền vững (không mất khi F5)
   const handleAudioUploadLocal = async (file: File) => {
     const toastId = toast.loading(`Đang tải tệp âm thanh "${file.name}" lên máy chủ...`);
@@ -1833,11 +1955,38 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
     }
   };
 
+  const studioContainerRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  // Chuyển focus ban đầu vào overlay studio và trả focus về nút mở khi đóng
+  useEffect(() => {
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    const rafId = window.requestAnimationFrame(() => {
+      const container = studioContainerRef.current;
+      if (!container) return;
+      const firstFocusable = container.querySelector<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]):not(.hidden), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (firstFocusable && firstFocusable.offsetParent !== null) {
+        firstFocusable.focus();
+      } else {
+        container.focus();
+      }
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      try {
+        previousFocusRef.current?.focus?.();
+      } catch {}
+    };
+  }, []);
+
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         if (videoGuideModal?.open) {
           setVideoGuideModal(null);
         } else if (showStudentPreview) {
@@ -1848,18 +1997,57 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
           setShowQuizArenaPreview(false);
         } else if (isInsertDrawerOpen) {
           setIsInsertDrawerOpen(false);
+        } else {
+          onClose();
+        }
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const container = studioContainerRef.current;
+        if (!container) return;
+        const activeEl = document.activeElement as HTMLElement | null;
+        // Nhường bẫy focus nếu người dùng đang ở trong một <Modal> portal riêng nằm ngoài studioContainerRef
+        if (activeEl && !container.contains(activeEl) && activeEl.closest('[role="dialog"]')) {
+          return;
+        }
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]):not(.hidden), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (!activeEl || !container.contains(activeEl)) {
+          e.preventDefault();
+          first.focus();
+        } else if (!e.shiftKey && activeEl === last) {
+          e.preventDefault();
+          first.focus();
+        } else if (e.shiftKey && activeEl === first) {
+          e.preventDefault();
+          last.focus();
         }
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [videoGuideModal, showStudentPreview, showQuizGeneratorModal, showQuizArenaPreview, isInsertDrawerOpen]);
+  }, [videoGuideModal, showStudentPreview, showQuizGeneratorModal, showQuizArenaPreview, isInsertDrawerOpen, onClose]);
 
   const studioShell = (
-    <div className="fixed inset-0 z-[60] w-screen h-screen overflow-hidden flex flex-col font-sans bg-[var(--color-paper-2)] text-[var(--color-ink)]">
+    <div
+      ref={studioContainerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Trình soạn đề thi ExamGuard"
+      tabIndex={-1}
+      className="fixed inset-0 z-[60] w-screen h-screen overflow-hidden flex flex-col font-sans bg-[var(--color-paper-2)] text-[var(--color-ink)] focus:outline-none"
+    >
       {/* Ẩn input file OCR */}
       <input
         type="file"
@@ -3738,8 +3926,135 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                         className="w-full bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-lg p-2 text-xs text-[var(--color-ink)]"
                       />
                     </div>
+
+                    {/* Tệp tài liệu / Nguyên liệu đề bài cho câu hỏi thực hành */}
+                    <div className="pt-2 border-t border-[var(--color-rule)] space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[var(--color-ink-2)] flex items-center gap-1.5">
+                          <Paperclip className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          <span>Tệp tài liệu / nguyên liệu phát kèm câu này (VD: logo.png, data.xlsx, starter.sql):</span>
+                        </span>
+                        <label className="px-2.5 py-1 rounded-lg bg-[var(--color-electric)]/12 hover:bg-[var(--color-electric)]/20 text-blue-700 dark:text-[var(--color-azure)] border border-[var(--color-azure)]/35 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition">
+                          {isUploadingAttachment ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5" />
+                          )}
+                          <span>Đính kèm tài liệu</span>
+                          <input
+                            type="file"
+                            className="hidden"
+                            disabled={isUploadingAttachment}
+                            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.md,.json,.xml,.sql,.vpp,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.py,.cpp,.c,.h,.java,.cs"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) handleQuestionAttachmentUpload(f);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      {Array.isArray(currentSelectedQuestion.attachments) && currentSelectedQuestion.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {currentSelectedQuestion.attachments.map((att, attIdx) => (
+                            <div
+                              key={`${att.fileUrl}-${attIdx}`}
+                              className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[11px]"
+                            >
+                              <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <span className="font-medium text-[var(--color-ink)] truncate max-w-[220px]" title={att.fileName}>
+                                {att.fileName}
+                              </span>
+                              {att.fileSize ? (
+                                <span className="font-mono text-[10px] text-[var(--color-muted)]">
+                                  ({att.fileSize >= 1024 * 1024
+                                    ? `${(att.fileSize / (1024 * 1024)).toFixed(1)} MB`
+                                    : `${Math.max(1, Math.round(att.fileSize / 1024))} KB`})
+                                </span>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveQuestionAttachment(attIdx)}
+                                title="Gỡ tệp tài liệu này"
+                                aria-label={`Gỡ tệp ${att.fileName}`}
+                                className="p-0.5 rounded hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
+
+                {/* Question Bank Metadata: Difficulty, Chapter, Tags */}
+                <div className="p-3.5 rounded-xl bg-[var(--color-paper)] border border-[var(--color-rule)] grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label htmlFor="builder-q-difficulty" className="block text-[11px] font-bold text-[var(--color-ink-2)] mb-1">
+                      Độ khó câu hỏi
+                    </label>
+                    <select
+                      id="builder-q-difficulty"
+                      value={currentSelectedQuestion.difficulty || 'MEDIUM'}
+                      onChange={(e) => {
+                        const val = e.target.value as 'EASY' | 'MEDIUM' | 'HARD';
+                        setQuestions(prev => {
+                          const next = [...prev];
+                          next[currentSelectedIdx] = { ...next[currentSelectedIdx], difficulty: val };
+                          return next;
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-xs font-semibold text-[var(--color-ink)]"
+                    >
+                      <option value="EASY">Dễ (EASY)</option>
+                      <option value="MEDIUM">Trung bình (MEDIUM)</option>
+                      <option value="HARD">Khó (HARD)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="builder-q-chapter" className="block text-[11px] font-bold text-[var(--color-ink-2)] mb-1">
+                      Chương / Chủ đề
+                    </label>
+                    <input
+                      id="builder-q-chapter"
+                      type="text"
+                      value={currentSelectedQuestion.chapter || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQuestions(prev => {
+                          const next = [...prev];
+                          next[currentSelectedIdx] = { ...next[currentSelectedIdx], chapter: val };
+                          return next;
+                        });
+                      }}
+                      placeholder="VD: Chương 3 - OOP"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-xs text-[var(--color-ink)]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="builder-q-tags" className="block text-[11px] font-bold text-[var(--color-ink-2)] mb-1">
+                      Nhãn phân loại (cách nhau dấu phẩy)
+                    </label>
+                    <input
+                      id="builder-q-tags"
+                      type="text"
+                      value={(currentSelectedQuestion.tags || []).join(', ')}
+                      onChange={(e) => {
+                        const tags = e.target.value.split(',').map((t) => t.trim()).filter(Boolean);
+                        setQuestions(prev => {
+                          const next = [...prev];
+                          next[currentSelectedIdx] = { ...next[currentSelectedIdx], tags };
+                          return next;
+                        });
+                      }}
+                      placeholder="VD: oop, inheritance"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-xs text-[var(--color-ink)]"
+                    />
+                  </div>
+                </div>
 
                 {/* Quiz Arena Countdown Time Selector */}
                 <div className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
@@ -3804,7 +4119,27 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                           {currentSelectedQuestion.selectionMode === 'MULTIPLE' ? '(Tích chọn nhiều đáp án đúng)' : '(Bấm chữ cái để chọn đáp án đúng)'}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {currentSelectedQuestion.selectionMode === 'MULTIPLE' && (
+                          <select
+                            aria-label="Quy tắc chấm điểm câu nhiều đáp án"
+                            value={currentSelectedQuestion.scoringMode || 'PARTIAL_NEGATIVE'}
+                            onChange={(e) => {
+                              const mode = e.target.value as 'ALL_OR_NOTHING' | 'PARTIAL_CREDIT' | 'PARTIAL_NEGATIVE';
+                              setQuestions(prev => {
+                                const n = [...prev];
+                                n[currentSelectedIdx] = { ...n[currentSelectedIdx], scoringMode: mode };
+                                return n;
+                              });
+                            }}
+                            className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px] border border-amber-500/35 font-semibold cursor-pointer"
+                            title="Chọn công thức tính điểm cho câu nhiều lựa chọn"
+                          >
+                            <option value="PARTIAL_NEGATIVE">Trừ lùi: max(0, đúng − sai) / tổng đúng</option>
+                            <option value="PARTIAL_CREDIT">Từng phần nghiêm ngặt (dính sai = 0đ)</option>
+                            <option value="ALL_OR_NOTHING">Đúng tuyệt đối (thiếu/sai = 0đ)</option>
+                          </select>
+                        )}
                         <button
                           type="button"
                           aria-pressed={currentSelectedQuestion.selectionMode === 'MULTIPLE'}
@@ -3812,7 +4147,14 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                             const nextMode = currentSelectedQuestion.selectionMode === 'MULTIPLE' ? 'SINGLE' : 'MULTIPLE';
                             setQuestions(prev => {
                               const n = [...prev];
-                              n[currentSelectedIdx].selectionMode = nextMode;
+                              n[currentSelectedIdx] = {
+                                ...n[currentSelectedIdx],
+                                selectionMode: nextMode,
+                                scoringMode:
+                                  nextMode === 'MULTIPLE'
+                                    ? (n[currentSelectedIdx].scoringMode || 'PARTIAL_NEGATIVE')
+                                    : 'ALL_OR_NOTHING'
+                              };
                               return n;
                             });
                           }}
@@ -5444,7 +5786,61 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                     </h2>
                   </div>
 
-                  {/* Kahoot 4-Option Grid */}
+                  {/* FILL_IN_BLANK Interactive Input vs Kahoot 4-Option Grid */}
+                  {currentQ.type === 'FILL_IN_BLANK' ? (
+                    <div className="w-full bg-slate-900/90 border border-slate-700 rounded-2xl p-5 space-y-4 text-left">
+                      {currentQ.blankTemplate && (
+                        <p className="text-sm text-slate-200 leading-relaxed bg-slate-950/70 border border-slate-800 rounded-xl p-3.5">
+                          {currentQ.blankTemplate.replace(/\[blank_\d+\]/gi, ' [ _______ ] ')}
+                        </p>
+                      )}
+                      <div className="flex flex-col sm:flex-row gap-2.5">
+                        <input
+                          type="text"
+                          aria-label="Nhập đáp án điền vào chỗ trống"
+                          disabled={previewQuizRevealed}
+                          value={previewBlankInput}
+                          onChange={(e) => setPreviewBlankInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !previewQuizRevealed) {
+                              e.preventDefault();
+                              handleSubmitQuizSimulatorBlank();
+                            }
+                          }}
+                          placeholder="Nhập từ khóa điền vào chỗ trống..."
+                          className="flex-1 px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-white text-sm font-semibold placeholder:text-slate-500 focus:outline-none focus:border-amber-400 disabled:opacity-60"
+                        />
+                        <button
+                          type="button"
+                          disabled={previewQuizRevealed || !previewBlankInput.trim()}
+                          onClick={handleSubmitQuizSimulatorBlank}
+                          className="px-5 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase tracking-wide transition disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          Kiểm tra đáp án
+                        </button>
+                      </div>
+                      {previewQuizRevealed && (
+                        <div
+                          className={`p-3 rounded-xl border text-xs font-semibold ${
+                            previewBlankCorrect
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                              : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                          }`}
+                        >
+                          <div>
+                            {previewBlankCorrect
+                              ? 'Chính xác! Đáp án khớp với từ khóa chuẩn.'
+                              : 'Chưa khớp với từ khóa đáp án.'}
+                          </div>
+                          {(currentQ.blankAnswers || []).length > 0 && (
+                            <div className="text-slate-200 font-normal mt-1">
+                              Đáp án chấp nhận: <strong>{(currentQ.blankAnswers || []).join(', ')}</strong>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
                   <div className="w-full grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                     {(currentQ.options || []).map((opt, oIdx) => {
                       const KAHOOT_COLORS_ARENA = [
@@ -5500,6 +5896,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                       );
                     })}
                   </div>
+                  )}
 
                   {/* Explanation card after reveal */}
                   {previewQuizRevealed && currentQ.explanation && (

@@ -14,6 +14,7 @@ const ExamStudent = require('../models/examStudent.model');
 const ExamSubmission = require('../models/examSubmission.model');
 const ExamPaper = require('../models/examPaper.model');
 const Student = require('../models/student.model');
+const Teacher = require('../models/teacher.model');
 const Class = require('../models/class.model');
 const socketService = require('../services/socket.service');
 const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
@@ -30,6 +31,24 @@ const {
 } = require('../utils/studentListFileParser');
 const { escapeRegex, maskStreamUrl } = require('../configs/envValidator');
 const { isAdminUser } = require('../middlewares/examAuth.middleware');
+const { validateSafeCustomRegex } = require('../utils/submissionFile.helper');
+
+function checkCustomRegexPolicy(proctorConfig) {
+  const policy = proctorConfig?.submissionPolicy;
+  if (!policy || String(policy.filenameRule || '').trim().toUpperCase() !== 'CUSTOM_REGEX') {
+    return null;
+  }
+  const rawRegex = String(policy.customFilenameRegex || '').trim();
+  if (!rawRegex) return null;
+  const check = validateSafeCustomRegex(rawRegex);
+  if (!check.safe) {
+    return {
+      code: check.code || 'UNSAFE_CUSTOM_REGEX',
+      message: check.reason || 'Biểu thức chính quy customFilenameRegex không an toàn (nguy cơ ReDoS)!',
+    };
+  }
+  return null;
+}
 
 function sanitizeRoomCredentials(roomObj, isAdmin) {
   if (!roomObj || isAdmin) return roomObj;
@@ -505,15 +524,21 @@ exports.getExamRooms = async (req, res) => {
 // Tạo phòng thi mới
 exports.createExamRoom = async (req, res) => {
   try {
-    const { code, name, roomType, rows, cols, allowedIpSubnet, rtspCameraUrl } = req.body;
-    const existing = await ExamRoom.findOne({ code: code.toUpperCase() });
+    const { code, name, roomType, rows, cols, allowedIpSubnet, rtspCameraUrl } = req.body || {};
+    if (!code || !String(code).trim() || !name || !String(name).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng cung cấp đầy đủ Mã phòng và Tên phòng thi!',
+      });
+    }
+    const existing = await ExamRoom.findOne({ code: String(code).trim().toUpperCase() });
     if (existing) {
       return res.status(400).json({ success: false, message: `Mã phòng "${code}" đã tồn tại!` });
     }
 
     const room = await ExamRoom.create({
-      code: code.toUpperCase(),
-      name,
+      code: String(code).trim().toUpperCase(),
+      name: String(name).trim(),
       roomType: roomType || 'LAB_PC',
       rows: rows || 5,
       cols: cols || 8,
@@ -790,7 +815,7 @@ exports.createExamSession = async (req, res) => {
       classIds,
       studentIds,
       studentAssignments,
-    } = req.body;
+    } = req.body || {};
 
     if (!code || !title || !examPaper || !startTime) {
       return res.status(400).json({
@@ -850,6 +875,11 @@ exports.createExamSession = async (req, res) => {
       });
     }
 
+    const regexErr = checkCustomRegexPolicy(req.body?.proctorConfig);
+    if (regexErr) {
+      return res.status(400).json({ success: false, code: regexErr.code, message: regexErr.message });
+    }
+
     const session = await ExamSession.create({
       code: normalizedCode,
       title: title.trim(),
@@ -860,7 +890,7 @@ exports.createExamSession = async (req, res) => {
       endTime: timeCheck.end,
       durationMinutes: timeCheck.duration,
       examType: resolvedExamType,
-      proctorConfig: buildProctorConfig(resolvedExamType, req.body.proctorConfig),
+      proctorConfig: buildProctorConfig(resolvedExamType, req.body?.proctorConfig),
       proctor1: proctor1 || null,
       proctor2: proctor2 || null,
       inspector: inspector || null,
@@ -956,7 +986,7 @@ exports.updateExamSession = async (req, res) => {
       proctor2,
       inspector,
       proctorConfig,
-    } = req.body;
+    } = req.body || {};
 
     const isOngoing = session.status === 'CHECKING_IN' || session.status === 'IN_PROGRESS';
 
@@ -1005,6 +1035,10 @@ exports.updateExamSession = async (req, res) => {
       session.durationMinutes = timeCheck.duration;
       session.endTime = timeCheck.end;
       if (proctorConfig) {
+        const regexErr = checkCustomRegexPolicy(proctorConfig);
+        if (regexErr) {
+          return res.status(400).json({ success: false, code: regexErr.code, message: regexErr.message });
+        }
         const curCfg = session.proctorConfig?.toObject ? session.proctorConfig.toObject() : (session.proctorConfig || {});
         session.proctorConfig = buildProctorConfig(session.examType, { ...curCfg, ...proctorConfig });
       }
@@ -1109,6 +1143,10 @@ exports.updateExamSession = async (req, res) => {
       session.proctor2 = nextP2;
       session.inspector = nextInsp;
       if (proctorConfig) {
+        const regexErr = checkCustomRegexPolicy(proctorConfig);
+        if (regexErr) {
+          return res.status(400).json({ success: false, code: regexErr.code, message: regexErr.message });
+        }
         const curCfg = session.proctorConfig?.toObject ? session.proctorConfig.toObject() : (session.proctorConfig || {});
         session.proctorConfig = buildProctorConfig(nextExamType, { ...curCfg, ...proctorConfig });
       } else if (examType && examType !== session.examType) {
@@ -1208,11 +1246,60 @@ exports.deleteExamSession = async (req, res) => {
 // Lấy danh sách ca thi kèm tự động đánh giá vòng đời ca thi (Lifecycle Evaluation)
 exports.getExamSessions = async (req, res) => {
   try {
-    const { status, gradingStatus, search, proctorId } = req.query;
+    const { status, gradingStatus, search, proctorId, assignedToMe } = req.query;
     const filter = {};
     if (status && status !== 'ALL') filter.status = status;
     if (gradingStatus && gradingStatus !== 'ALL') filter.gradingStatus = gradingStatus;
-    if (proctorId) {
+
+    const wantAssignedToMe = assignedToMe === '1' || assignedToMe === 'true';
+    if (wantAssignedToMe && req.user) {
+      const candidateSet = new Set();
+      [req.user._id, req.user.id, req.user.teacherId].forEach((val) => {
+        if (val && mongoose.Types.ObjectId.isValid(val)) {
+          candidateSet.add(String(val));
+        }
+      });
+      try {
+        const teacherOr = [];
+        if (req.user._id && mongoose.Types.ObjectId.isValid(req.user._id)) {
+          teacherOr.push({ userId: req.user._id });
+        }
+        if (req.user.email) {
+          teacherOr.push({ email: String(req.user.email).trim().toLowerCase() });
+          teacherOr.push({ email: req.user.email });
+        }
+        if (teacherOr.length > 0) {
+          const linkedTeacher = await Teacher.findOne({ $or: teacherOr })
+            .select('_id userId')
+            .lean();
+          if (linkedTeacher) {
+            if (linkedTeacher._id && mongoose.Types.ObjectId.isValid(linkedTeacher._id)) {
+              candidateSet.add(String(linkedTeacher._id));
+            }
+            if (linkedTeacher.userId && mongoose.Types.ObjectId.isValid(linkedTeacher.userId)) {
+              candidateSet.add(String(linkedTeacher.userId));
+            }
+          }
+        }
+      } catch (_) {}
+
+      const candidateIds = Array.from(candidateSet).map((id) => new mongoose.Types.ObjectId(id));
+      if (candidateIds.length === 0) {
+        return res.json({ success: true, data: [] });
+      }
+      filter.$or = [
+        { proctor1: { $in: candidateIds } },
+        { proctor2: { $in: candidateIds } },
+        { inspector: { $in: candidateIds } },
+      ];
+    } else if (proctorId) {
+      if (!mongoose.Types.ObjectId.isValid(proctorId)) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_PROCTOR_ID',
+          message: 'Mã định danh cán bộ coi thi không hợp lệ!',
+        });
+      }
       filter.$or = [
         { proctor1: proctorId },
         { proctor2: proctorId },
@@ -1280,6 +1367,13 @@ exports.getExamSessions = async (req, res) => {
 exports.openExamSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(String(sessionId))) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_SESSION_ID',
+        message: 'Mã định danh ca thi không hợp lệ!',
+      });
+    }
     const { targetStatus } = req.body || {};
     const session = await ExamSession.findById(sessionId)
       .populate('proctor1', 'fullName name email')
@@ -1422,10 +1516,15 @@ exports.updateProctorConfig = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
     }
 
+    const incomingCfg = req.body?.proctorConfig || req.body || {};
+    const regexErr = checkCustomRegexPolicy(incomingCfg);
+    if (regexErr) {
+      return res.status(400).json({ success: false, code: regexErr.code, message: regexErr.message });
+    }
     const currentConfig = session.proctorConfig?.toObject ? session.proctorConfig.toObject() : (session.proctorConfig || {});
     session.proctorConfig = buildProctorConfig(session.examType, {
       ...currentConfig,
-      ...(req.body?.proctorConfig || req.body || {}),
+      ...incomingCfg,
     });
     await session.save();
 
@@ -1447,6 +1546,13 @@ exports.updateProctorConfig = async (req, res) => {
 // Lấy chi tiết ca thi kèm danh sách thí sinh và chỗ ngồi
 exports.getExamSessionDetail = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_SESSION_ID',
+        message: 'Mã định danh ca thi không hợp lệ!',
+      });
+    }
     const session = await ExamSession.findById(req.params.id)
       .populate('subject', 'name courseCode')
       .populate('examPaper', 'code title durationMinutes totalScore subject createdBy author questions.stt questions.type questions.score')
@@ -1496,7 +1602,7 @@ exports.getExamSessionDetail = async (req, res) => {
 exports.assignStudentsToSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { studentIds } = req.body;
+    const { studentIds } = req.body || {};
 
     if (!Array.isArray(studentIds)) {
       return res.status(400).json({ success: false, message: 'Danh sách sinh viên không hợp lệ!' });
@@ -1571,7 +1677,7 @@ exports.assignStudentsToSession = async (req, res) => {
 exports.updateExamStudent = async (req, res) => {
   try {
     const { sessionId, examStudentId } = req.params;
-    const { candidateCode, seatRow, seatCol, status } = req.body;
+    const { candidateCode, seatRow, seatCol, status } = req.body || {};
 
     const [examStudent, session] = await Promise.all([
       ExamStudent.findOne({ _id: examStudentId, session: sessionId }),
@@ -1659,8 +1765,9 @@ exports.updateExamStudent = async (req, res) => {
 exports.bulkGenerateCandidateCodes = async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { prefix, startNum = 1, sortBy = 'seat' } = req.body;
-    const effectivePadding = Math.max(1, Math.min(8, Number(req.body.padding ?? req.body.padLength ?? 3) || 3));
+    const body = req.body || {};
+    const { prefix, startNum = 1, sortBy = 'seat' } = body;
+    const effectivePadding = Math.max(1, Math.min(8, Number(body.padding ?? body.padLength ?? 3) || 3));
     const effectiveStartNum = Number(startNum) || 1;
     const normalizedSort = String(sortBy || 'seat').trim().toLowerCase();
 
@@ -1722,7 +1829,10 @@ exports.bulkGenerateCandidateCodes = async (req, res) => {
 exports.addStudentToSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { studentId, candidateCode, seatRow, seatCol } = req.body;
+    const { studentId, candidateCode, seatRow, seatCol } = req.body || {};
+    if (!studentId) {
+      return res.status(400).json({ success: false, message: 'Vui lòng chọn sinh viên cần thêm vào ca thi!' });
+    }
 
     const session = await ExamSession.findById(sessionId).populate('room');
     if (!session) return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
@@ -1805,7 +1915,7 @@ exports.addStudentToSession = async (req, res) => {
 exports.bulkAddStudentsToSession = async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { studentIds, studentAssignments } = req.body;
+    const { studentIds, studentAssignments } = req.body || {};
 
     const entries = Array.isArray(studentAssignments) && studentAssignments.length > 0
       ? studentAssignments

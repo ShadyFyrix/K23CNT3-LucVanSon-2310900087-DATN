@@ -19,6 +19,8 @@ const SIZE_WIDTHS: Record<SizePreset, number> = {
 
 const MIN_WIDTH = 168;
 const MAX_WIDTH = 440;
+const COLLAPSED_WIDTH = 152;
+const COLLAPSED_HEIGHT = 38;
 
 interface FloatingProctorCameraProps {
   bindVideoRef: (el: HTMLVideoElement | null) => void;
@@ -43,8 +45,14 @@ export const FloatingProctorCamera: React.FC<FloatingProctorCameraProps> = ({
   defaultMirrored = false,
   onRetryCamera,
 }) => {
-  const [width, setWidth] = useState<number>(SIZE_WIDTHS.M);
-  const [collapsed, setCollapsed] = useState<boolean>(false);
+  const [width, setWidth] = useState<number>(() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    return vw < 640 ? MIN_WIDTH : SIZE_WIDTHS.M;
+  });
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    return vw < 640;
+  });
   const [mirrored, setMirrored] = useState<boolean>(defaultMirrored);
 
   useEffect(() => {
@@ -53,11 +61,23 @@ export const FloatingProctorCamera: React.FC<FloatingProctorCameraProps> = ({
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    if (vw < 640) {
+      return {
+        x: Math.max(8, vw - COLLAPSED_WIDTH - 12),
+        y: Math.max(72, vh - COLLAPSED_HEIGHT - 12),
+      };
+    }
+    const initW = SIZE_WIDTHS.M;
+    const boxH = Math.round((initW * 9) / 16) + 40;
     return {
-      x: Math.max(16, vw - SIZE_WIDTHS.M - 20),
-      y: Math.max(72, vh - 230),
+      x: Math.max(8, vw - initW - 16),
+      y: Math.max(72, vh - boxH - 96),
     };
   });
+
+  const prevIsMobileRef = useRef<boolean>(
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
 
   const dragRef = useRef<{
     active: boolean;
@@ -78,17 +98,36 @@ export const FloatingProctorCamera: React.FC<FloatingProctorCameraProps> = ({
   const clampPos = (x: number, y: number, curWidth: number, isCollapsed: boolean) => {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const boxW = isCollapsed ? 185 : curWidth;
-    const boxH = isCollapsed ? 44 : Math.round((curWidth * 9) / 16) + 40;
+    const boxW = isCollapsed ? COLLAPSED_WIDTH : curWidth;
+    const boxH = isCollapsed ? COLLAPSED_HEIGHT : Math.round((curWidth * 9) / 16) + 40;
     return {
       x: Math.min(Math.max(8, x), Math.max(8, vw - boxW - 8)),
       y: Math.min(Math.max(60, y), Math.max(60, vh - boxH - 8)),
     };
   };
 
-  // Kẹp lại vị trí khi cửa sổ đổi kích thước hoặc vào/thoát Fullscreen
+  // Kẹp lại vị trí khi cửa sổ đổi kích thước hoặc vào/thoát Fullscreen (tự thu gọn khi sang mobile < 640px)
   useEffect(() => {
     const handleWindowResize = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const nowMobile = vw < 640;
+      if (nowMobile !== prevIsMobileRef.current) {
+        prevIsMobileRef.current = nowMobile;
+        if (nowMobile) {
+          const nextW = MIN_WIDTH;
+          setWidth(nextW);
+          setCollapsed(true);
+          setPos(clampPos(vw - COLLAPSED_WIDTH - 12, vh - COLLAPSED_HEIGHT - 12, nextW, true));
+          return;
+        }
+        const nextW = SIZE_WIDTHS.M;
+        const boxH = Math.round((nextW * 9) / 16) + 40;
+        setWidth(nextW);
+        setCollapsed(false);
+        setPos(clampPos(vw - nextW - 16, vh - boxH - 96, nextW, false));
+        return;
+      }
       setPos((prev) => clampPos(prev.x, prev.y, width, collapsed));
     };
     window.addEventListener('resize', handleWindowResize);
@@ -168,7 +207,7 @@ export const FloatingProctorCamera: React.FC<FloatingProctorCameraProps> = ({
       style={{
         left: `${pos.x}px`,
         top: `${pos.y}px`,
-        width: collapsed ? 'auto' : `${width}px`,
+        width: collapsed ? `${COLLAPSED_WIDTH}px` : `${width}px`,
       }}
       className="fixed z-40 select-none rounded-2xl border border-slate-700/80 bg-slate-950/92 text-slate-100 shadow-2xl shadow-black/40 backdrop-blur-md overflow-hidden transition-[box-shadow] hover:border-blue-500/60"
     >

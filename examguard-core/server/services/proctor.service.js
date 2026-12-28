@@ -9,7 +9,44 @@ const Teacher = require('../models/teacher.model');
 const User = require('../models/user.model');
 const faceAiService = require('./faceAi.service');
 const socketService = require('./socket.service');
-const { verifyCandidateOwnership } = require('../middlewares/examAuth.middleware');
+const {
+  verifyCandidateOwnership,
+  isExamOfficeUser,
+  isUserAssignedToSession,
+} = require('../middlewares/examAuth.middleware');
+
+function canQueryModel(Model, method = 'findOne') {
+  return Boolean(
+    Model &&
+      typeof Model[method] === 'function' &&
+      (mongoose.connection.readyState === 1 || Model[method] !== mongoose.Model[method])
+  );
+}
+
+async function buildAssignedSessionFilter(user) {
+  if (!user) return { _id: null };
+  const staffIds = [user._id, user.id, user.teacherId].filter(Boolean);
+  if ((user._id || user.email) && canQueryModel(Teacher, 'findOne')) {
+    try {
+      const orConds = [];
+      if (user._id) orConds.push({ userId: user._id });
+      if (user.email) orConds.push({ email: user.email });
+      if (orConds.length > 0) {
+        const tDoc = await Teacher.findOne({ $or: orConds }).select('_id').lean();
+        if (tDoc?._id) staffIds.push(tDoc._id);
+      }
+    } catch (_) {}
+  }
+  const uniqueIds = [...new Set(staffIds.map(String))];
+  if (uniqueIds.length === 0) return { _id: null };
+  return {
+    $or: [
+      { proctor1: { $in: uniqueIds } },
+      { proctor2: { $in: uniqueIds } },
+      { inspector: { $in: uniqueIds } },
+    ],
+  };
+}
 const { resolveEffectiveSessionConfig, getPenaltyForEvent } = require('../utils/proctorConfig.helper');
 
 /**
@@ -224,17 +261,57 @@ class ProctorService {
   /**
    * 1. Lấy trạng thái Realtime Phòng thi (Sơ đồ bàn, thí sinh & vi phạm)
    */
-  async getLiveRoomState(sessionId) {
+  async getLiveRoomState(sessionId, requestUser = null) {
+    const isFallbackLookup = !sessionId || sessionId === 'fallback_session' || sessionId === 'latest';
     let session = null;
-    if (sessionId && mongoose.Types.ObjectId.isValid(sessionId)) {
+
+    if (!isFallbackLookup) {
+      if (!mongoose.Types.ObjectId.isValid(sessionId)) {
+        const err = new Error('Mã định danh ca thi trên đường dẫn không hợp lệ!');
+        err.status = 400;
+        err.code = 'INVALID_SESSION_ID';
+        throw err;
+      }
       session = await ExamSession.findById(sessionId)
         .populate('room')
         .populate('subject', 'name courseCode')
         .populate('proctor1', 'fullName email')
         .populate('proctor2', 'fullName email')
         .populate('inspector', 'fullName email');
-    }
-    if (!session) {
+
+      if (!session) {
+        const err = new Error('Không tìm thấy ca thi yêu cầu hoặc ca thi đã bị xóa!');
+        err.status = 404;
+        err.code = 'SESSION_NOT_FOUND';
+        throw err;
+      }
+
+      if (requestUser && !isExamOfficeUser(requestUser)) {
+        const allowed = await isUserAssignedToSession(requestUser, session);
+        if (!allowed) {
+          const err = new Error('Truy cập bị từ chối: Bạn không được phân công coi thi hoặc thanh tra cho ca thi này!');
+          err.status = 403;
+          err.code = 'PROCTOR_NOT_ASSIGNED';
+          throw err;
+        }
+      }
+    } else if (requestUser && !isExamOfficeUser(requestUser)) {
+      const assignedFilter = await buildAssignedSessionFilter(requestUser);
+      session = await ExamSession.findOne(assignedFilter)
+        .sort({ createdAt: -1 })
+        .populate('room')
+        .populate('subject', 'name courseCode')
+        .populate('proctor1', 'fullName email')
+        .populate('proctor2', 'fullName email')
+        .populate('inspector', 'fullName email');
+
+      if (!session) {
+        const err = new Error('Truy cập bị từ chối: Bạn hiện chưa được phân công coi thi hoặc thanh tra cho ca thi nào!');
+        err.status = 403;
+        err.code = 'PROCTOR_NOT_ASSIGNED';
+        throw err;
+      }
+    } else {
       session = await ExamSession.findOne()
         .sort({ createdAt: -1 })
         .populate('room')
@@ -247,6 +324,7 @@ class ProctorService {
     if (!session) {
       const err = new Error('Chưa có ca thi nào trên hệ thống!');
       err.status = 404;
+      err.code = 'NO_EXAM_SESSION';
       throw err;
     }
 
@@ -267,6 +345,10 @@ class ProctorService {
       students,
       recentViolations
     };
+  }
+
+  buildAssignedSessionFilter(user) {
+    return buildAssignedSessionFilter(user);
   }
 
   /**
@@ -921,11 +1003,26 @@ class ProctorService {
    * 4. Thống kê phòng thi thời gian thực
    */
   async getLiveStatistics(sessionId) {
+    const isFallbackLookup = !sessionId || sessionId === 'fallback_session' || sessionId === 'latest';
     let targetSessionId = null;
-    if (sessionId && mongoose.Types.ObjectId.isValid(sessionId)) {
-      targetSessionId = sessionId;
+
+    if (!isFallbackLookup) {
+      if (!mongoose.Types.ObjectId.isValid(sessionId)) {
+        const err = new Error('Mã định danh ca thi trên đường dẫn không hợp lệ!');
+        err.status = 400;
+        err.code = 'INVALID_SESSION_ID';
+        throw err;
+      }
+      const exists = await ExamSession.findById(sessionId).select('_id').lean();
+      if (!exists) {
+        const err = new Error('Không tìm thấy ca thi yêu cầu!');
+        err.status = 404;
+        err.code = 'SESSION_NOT_FOUND';
+        throw err;
+      }
+      targetSessionId = exists._id;
     } else {
-      const latest = await ExamSession.findOne().sort({ createdAt: -1 });
+      const latest = await ExamSession.findOne().sort({ createdAt: -1 }).select('_id').lean();
       if (latest) targetSessionId = latest._id;
     }
 

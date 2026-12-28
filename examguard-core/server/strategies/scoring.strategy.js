@@ -61,12 +61,27 @@ class MultipleChoiceScoringStrategy extends BaseScoringStrategy {
     if (question.selectionMode === 'ALTERNATIVE') {
       isCorrect = studentArr.every((s) => sortedOfficial.includes(s));
       scoreEarned = isCorrect ? score : 0;
-    } else if (sortedOfficial.length > 1) {
-      const exactMatch = JSON.stringify(sortedOfficial) === JSON.stringify(studentArr);
+    } else if (sortedOfficial.length > 1 || question.selectionMode === 'MULTIPLE') {
+      const exactMatch =
+        sortedOfficial.length > 0 &&
+        JSON.stringify(sortedOfficial) === JSON.stringify(studentArr);
       if (exactMatch) {
         isCorrect = true;
         scoreEarned = score;
-      } else if (question.scoringMode === 'PARTIAL_CREDIT') {
+      } else if (question.scoringMode === 'PARTIAL_NEGATIVE' && sortedOfficial.length > 0) {
+        // Chuẩn khảo thí đại học: điểm = max(0, số đúng đã chọn - số sai đã chọn) / tổng số đáp án đúng * điểm câu
+        const rightChosen = studentArr.filter((s) => sortedOfficial.includes(s)).length;
+        const wrongChosen = studentArr.filter((s) => !sortedOfficial.includes(s)).length;
+        const netRight = Math.max(0, rightChosen - wrongChosen);
+        scoreEarned = Math.round((netRight / sortedOfficial.length) * score * 100) / 100;
+        isCorrect = false;
+        return {
+          isCorrect,
+          scoreEarned,
+          status: 'WRONG',
+          feedback: `Chọn đúng ${rightChosen}/${sortedOfficial.length}, sai ${wrongChosen} (điểm từng phần trừ lùi: ${scoreEarned}/${score}).`
+        };
+      } else if (question.scoringMode === 'PARTIAL_CREDIT' && sortedOfficial.length > 0) {
         const hasWrong = studentArr.some((s) => !sortedOfficial.includes(s));
         if (!hasWrong) {
           const matched = studentArr.filter((s) => sortedOfficial.includes(s)).length;

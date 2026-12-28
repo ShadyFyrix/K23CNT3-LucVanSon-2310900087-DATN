@@ -1,24 +1,24 @@
+const mongoose = require('mongoose');
 const userService = require('../services/user.service');
+const { sendControllerError } = require('../utils/httpError.helper');
 
+function isValidObjectId(id) {
+  return Boolean(id) && mongoose.Types.ObjectId.isValid(String(id));
+}
 
-exports.createUser = async(req,res)=>{
-  try{
-
-    const user = await userService.createUser(req.body);
-
+exports.createUser = async (req, res) => {
+  try {
+    const user = await userService.createUser(req.body || {});
     res.json({
-      success:true,
-      data:user
+      success: true,
+      data: user,
     });
-
-  }catch(err){
-    res.status(500).json({
-      success:false,
-      message:err.message
+  } catch (err) {
+    return sendControllerError(res, err, {
+      duplicateMessage: 'Email đã tồn tại trong hệ thống',
     });
   }
 };
-
 
 exports.getStaffDirectory = async (req, res) => {
   try {
@@ -37,95 +37,110 @@ exports.getStaffDirectory = async (req, res) => {
       data: staff,
     });
   } catch (err) {
-    return res.status(500).json({
-      success: false,
-      message: err.message,
-    });
+    return sendControllerError(res, err);
   }
 };
 
-
-exports.getUsers = async(req,res)=>{
-  try{
-
-    const data = await userService.getUsers(req.query);
-
+exports.getUsers = async (req, res) => {
+  try {
+    const data = await userService.getUsers(req.query || {});
     res.json({
-      success:true,
-      ...data
+      success: true,
+      ...data,
     });
-
-  }catch(err){
-    res.status(500).json({
-      success:false,
-      message:err.message
-    });
+  } catch (err) {
+    return sendControllerError(res, err);
   }
 };
 
-
-exports.getUserById = async(req,res)=>{
-  try{
-
+exports.getUserById = async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_USER_ID',
+        message: 'ID người dùng không hợp lệ!',
+      });
+    }
     const data = await userService.getUserById(req.params.id);
-
+    if (!data) {
+      return res.status(404).json({
+        success: false,
+        message: 'Không tìm thấy người dùng!',
+      });
+    }
     res.json({
-      success:true,
-      data
+      success: true,
+      data,
     });
+  } catch (err) {
+    return sendControllerError(res, err, { castCode: 'INVALID_USER_ID' });
+  }
+};
 
-  }catch(err){
-    res.status(500).json({
-      success:false,
-      message:err.message
+exports.updateUser = async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_USER_ID',
+        message: 'ID người dùng không hợp lệ!',
+      });
+    }
+    const data = await userService.updateUser(req.params.id, req.body || {});
+    if (!data) {
+      return res.status(404).json({
+        success: false,
+        message: 'Không tìm thấy người dùng!',
+      });
+    }
+    res.json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    return sendControllerError(res, err, {
+      castCode: 'INVALID_USER_ID',
+      duplicateMessage: 'Email đã tồn tại trong hệ thống',
     });
   }
 };
 
-
-exports.updateUser = async(req,res)=>{
-  try{
-
-    const data = await userService.updateUser(
-      req.params.id,
-      req.body
-    );
-
+exports.deleteUser = async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_USER_ID',
+        message: 'ID người dùng không hợp lệ!',
+      });
+    }
+    const deleted = await userService.deleteUser(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({
+        success: false,
+        message: 'Không tìm thấy người dùng!',
+      });
+    }
     res.json({
-      success:true,
-      data
+      success: true,
+      message: 'Đã xóa tài khoản người dùng thành công!',
     });
-
-  }catch(err){
-    res.status(500).json({
-      success:false,
-      message:err.message
-    });
+  } catch (err) {
+    return sendControllerError(res, err, { castCode: 'INVALID_USER_ID' });
   }
 };
-
-
-exports.deleteUser = async(req,res)=>{
-  try{
-
-    await userService.deleteUser(req.params.id);
-
-    res.json({
-      success:true
-    });
-
-  }catch(err){
-    res.status(500).json({
-      success:false,
-      message:err.message
-    });
-  }
-};
-
 
 exports.registerFace = async (req, res) => {
   try {
-    const data = await userService.registerFace(req.params.id, req.body);
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_USER_ID',
+        message: 'ID người dùng không hợp lệ!',
+      });
+    }
+    const data = await userService.registerFace(req.params.id, req.body || {});
     // Đồng bộ lại danh sách khuôn mặt trong bộ nhớ của Python Face AI
     try {
       const faceAiService = require('../services/faceAi.service');
@@ -134,34 +149,40 @@ exports.registerFace = async (req, res) => {
     res.json({
       success: true,
       message: 'Đăng ký khuôn mặt thành công',
-      data
+      data,
     });
   } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message
-    });
+    return sendControllerError(res, err, { castCode: 'INVALID_USER_ID' });
   }
 };
 
-
 exports.deleteFace = async (req, res) => {
   try {
-    const data = await userService.deleteFace(req.params.id);
-    // Đồng thời gọi sang faceAiService để xoá vector trong Python Face AI
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_USER_ID',
+        message: 'ID người dùng không hợp lệ!',
+      });
+    }
+    const result = await userService.deleteFace(req.params.id);
+    // Đồng thời gọi sang faceAiService để xóa toàn bộ alias vector & đồng bộ lại bộ nhớ Python Face AI
     try {
       const faceAiService = require('../services/faceAi.service');
-      await faceAiService.deleteFace(req.params.id);
+      const aliases = Array.isArray(result?.aliases) && result.aliases.length > 0 ? result.aliases : [req.params.id];
+      for (const alias of aliases) {
+        try {
+          await faceAiService.deleteFace(alias);
+        } catch (_) {}
+      }
+      await faceAiService.clearAllFaces();
     } catch (_) {}
     res.json({
       success: true,
-      message: 'Đã xóa dữ liệu khuôn mặt',
-      data
+      message: 'Đã xóa dữ liệu khuôn mặt thành công!',
+      data: result?.user || result?.student || result?.teacher || null,
     });
   } catch (err) {
-    res.status(500).json({
-      success: false,
-      message: err.message
-    });
+    return sendControllerError(res, err, { castCode: 'INVALID_USER_ID' });
   }
 };

@@ -46,11 +46,11 @@ export default function Courses() {
     try {
       const res = await apiClient.delete(`/courses/${deleteTarget.id}`);
       if (res.data.success) {
-        toast.success("Đã xóa học phần");
+        toast.success(res.data.message || "Đã xóa học phần");
         fetchCourses();
       }
-    } catch (err) {
-      toast.error("Không thể xóa học phần");
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || "Không thể xóa học phần");
     } finally {
       setDeleteTarget(null);
     }
@@ -99,9 +99,9 @@ export default function Courses() {
       {/* ─── 2. SEARCH TOOLBAR ─── */}
       <motion.div
         variants={itemVariants}
-        className="relative bg-white/95 dark:bg-[var(--color-paper-2)] p-4 rounded-2xl border border-slate-200/80 dark:border-white/10 shadow-lg flex gap-4 items-center"
+        className="relative bg-white/95 dark:bg-[var(--color-paper-2)] p-4 rounded-2xl border border-slate-200/80 dark:border-white/10 shadow-lg flex flex-wrap gap-3 items-center"
       >
-        <div className="relative flex-1">
+        <div className="relative flex-1 min-w-[220px]">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500 pointer-events-none" />
           <input
             type="text"
@@ -113,23 +113,46 @@ export default function Courses() {
             onChange={(e) => setSearchTerm(e.target.value)}
           />
         </div>
+        {searchTerm.trim() && (
+          <button
+            type="button"
+            onClick={() => setSearchTerm('')}
+            className="px-3.5 py-2 rounded-full text-xs font-bold text-[var(--color-electric)] bg-[var(--color-electric)]/10 border border-[var(--color-electric)]/25 hover:bg-[var(--color-electric)]/15 transition-colors cursor-pointer shrink-0"
+          >
+            Xóa bộ lọc
+          </button>
+        )}
         <span className="text-xs font-mono tabular-nums font-bold text-slate-500 dark:text-slate-400 px-2 shrink-0">
           {courses.length} Học phần
         </span>
       </motion.div>
 
       {/* ─── 3. COURSE CARDS GRID ─── */}
+      <h2 className="sr-only">Danh sách học phần đào tạo</h2>
       {loading ? (
         <div className="flex justify-center p-20">
           <Loader2 className="w-10 h-10 animate-spin text-[var(--color-azure)]" />
         </div>
       ) : courses.length === 0 ? (
-        <div className="eg-cyber-card p-12 text-center">
-          <BookOpen className="w-12 h-12 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
-          <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200">Chưa có học phần nào</h3>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Không tìm thấy học phần phù hợp với từ khóa hiện tại.
+        <div className="eg-cyber-card p-12 text-center space-y-3">
+          <BookOpen className="w-12 h-12 text-slate-400 dark:text-slate-600 mx-auto" />
+          <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200">
+            {searchTerm.trim() ? 'Không tìm thấy học phần phù hợp' : 'Chưa có học phần nào'}
+          </h3>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {searchTerm.trim()
+              ? 'Không có học phần nào khớp với từ khóa tìm kiếm hiện tại.'
+              : 'Danh mục học phần hiện đang trống.'}
           </p>
+          {searchTerm.trim() && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm('')}
+              className="mt-2 px-4 py-2 rounded-xl text-xs font-bold text-[var(--color-electric)] bg-[var(--color-electric)]/10 border border-[var(--color-electric)]/30 hover:bg-[var(--color-electric)]/15 transition-colors cursor-pointer"
+            >
+              Xóa bộ lọc
+            </button>
+          )}
         </div>
       ) : (
         <motion.div variants={containerVariants} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

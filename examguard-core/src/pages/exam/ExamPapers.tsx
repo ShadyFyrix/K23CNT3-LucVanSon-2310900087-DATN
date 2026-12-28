@@ -83,6 +83,9 @@ export default function ExamPapers() {
   const [papers, setPapers] = useState<ExamPaperItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [difficultyFilter, setDifficultyFilter] = useState<'ALL' | 'EASY' | 'MEDIUM' | 'HARD'>('ALL');
+  const [chapterFilter, setChapterFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [selectedPaper, setSelectedPaper] = useState<ExamPaperItem | null>(null);
   const [builderMode, setBuilderMode] = useState<'EDUTECH' | 'DUAL_VIEW'>('EDUTECH');
@@ -142,11 +145,16 @@ export default function ExamPapers() {
             correctAnswers: corrArr,
             correctAnswer: corrArr.length > 1 ? corrArr : (corrArr[0] ?? 0),
             selectionMode: q.selectionMode || (corrArr.length > 1 ? 'MULTIPLE' : 'SINGLE'),
+            scoringMode: q.scoringMode || (q.selectionMode === 'MULTIPLE' ? 'PARTIAL_NEGATIVE' : 'ALL_OR_NOTHING'),
             content: q.prompt || q.content || `Câu ${i + 1}`,
             explanation: q.explanation || '',
+            difficulty: q.difficulty || 'MEDIUM',
+            chapter: q.chapter || '',
+            tags: Array.isArray(q.tags) ? q.tags : [],
             gradingGuide: q.gradingGuide || '',
             minWords: q.minWords || 0,
             submissionMethod: q.submissionMethod || (q.type === 'ESSAY' ? 'TEXT_EDITOR' : 'AUTO'),
+            attachments: Array.isArray(q.attachments) ? q.attachments : [],
             image: q.imageUrl || q.image || null,
             imageCaption: q.imageCaption || '',
             blankTemplate: q.blankTemplate || '',
@@ -616,9 +624,15 @@ export default function ExamPapers() {
             score: q.score || 1.0,
             prompt: q.content || '',
             explanation: q.explanation || '',
+            difficulty: (['EASY', 'MEDIUM', 'HARD'].includes(String(q.difficulty || '').toUpperCase())
+              ? String(q.difficulty).toUpperCase()
+              : 'MEDIUM') as 'EASY' | 'MEDIUM' | 'HARD',
+            chapter: q.chapter || '',
+            tags: Array.isArray(q.tags) ? q.tags : [],
             timeLimitSeconds: q.timeLimitSeconds || 20,
             options: q.options || [],
             selectionMode: q.selectionMode || 'SINGLE',
+            scoringMode: q.scoringMode || 'ALL_OR_NOTHING',
             correctAnswers: Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0
               ? q.correctAnswers
               : Array.isArray(q.correctAnswer)
@@ -655,6 +669,7 @@ export default function ExamPapers() {
             testCases: q.testCases || [],
             minWords: q.minWords || 0,
             submissionMethod: q.submissionMethod || 'TEXT_EDITOR',
+            attachments: Array.isArray(q.attachments) ? q.attachments : [],
             gradingGuide: q.gradingGuide || ''
           };
         });
@@ -1102,11 +1117,54 @@ export default function ExamPapers() {
     }
   };
 
-  // Lọc danh sách đề thi theo tìm kiếm
-  const filtered = papers.filter(p =>
-    p.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.code.toLowerCase().includes(searchTerm.toLowerCase())
+  // Lọc danh sách đề thi theo tìm kiếm và metadata (độ khó, chương, nhãn tag)
+  const hasActivePaperFilters = Boolean(
+    searchTerm.trim() || difficultyFilter !== 'ALL' || chapterFilter.trim() || tagFilter.trim()
   );
+
+  const filtered = papers.filter((p) => {
+    const qs = Array.isArray(p.questions) ? p.questions : [];
+    const qLower = searchTerm.trim().toLowerCase();
+    if (qLower) {
+      const matchCore =
+        (p.title || '').toLowerCase().includes(qLower) ||
+        (p.code || '').toLowerCase().includes(qLower) ||
+        (p.subjectName || '').toLowerCase().includes(qLower);
+      const matchMeta = qs.some(
+        (q: any) =>
+          String(q?.chapter || '').toLowerCase().includes(qLower) ||
+          (Array.isArray(q?.tags) && q.tags.some((t: any) => String(t || '').toLowerCase().includes(qLower)))
+      );
+      if (!matchCore && !matchMeta) return false;
+    }
+
+    if (difficultyFilter !== 'ALL') {
+      const hasDiff = qs.some(
+        (q: any) => String(q?.difficulty || 'MEDIUM').toUpperCase() === difficultyFilter
+      );
+      if (!hasDiff) return false;
+    }
+
+    const chLower = chapterFilter.trim().toLowerCase();
+    if (chLower) {
+      const hasChapter = qs.some((q: any) =>
+        String(q?.chapter || '').toLowerCase().includes(chLower)
+      );
+      if (!hasChapter) return false;
+    }
+
+    const tgLower = tagFilter.trim().toLowerCase();
+    if (tgLower) {
+      const hasTag = qs.some(
+        (q: any) =>
+          Array.isArray(q?.tags) &&
+          q.tags.some((t: any) => String(t || '').toLowerCase().includes(tgLower))
+      );
+      if (!hasTag) return false;
+    }
+
+    return true;
+  });
 
   // Lọc câu hỏi trong ma trận đáp án của modal
   const filteredConfigQuestions = configuredQuestions.filter(q => {
@@ -1234,22 +1292,75 @@ export default function ExamPapers() {
           </div>
         </div>
 
-        {/* ── 3. TOOLBAR TÌM KIẾM TINH GỌN ── */}
-        <div className="eg-cyber-card p-3 px-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md min-w-[220px]">
-            <Search className="w-3.5 h-3.5 text-[var(--color-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
-            <input
-              type="text"
-              aria-label="Tìm kiếm mã đề, môn học hoặc tiêu đề"
-              placeholder="Tìm kiếm mã đề, môn học, tiêu đề..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-lg pl-9 pr-4 py-2 text-base sm:text-xs text-[var(--color-ink)] placeholder-[var(--color-muted)] focus:outline-none focus:border-[var(--color-focus)] transition-all"
-            />
+        {/* ── 3. TOOLBAR TÌM KIẾM & BỘ LỌC METADATA ── */}
+        <div className="eg-cyber-card p-3 px-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[200px] sm:max-w-md">
+              <Search className="w-3.5 h-3.5 text-[var(--color-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+              <input
+                type="text"
+                aria-label="Tìm kiếm mã đề, môn học, tiêu đề, chương hoặc tag"
+                placeholder="Tìm mã đề, môn học, tiêu đề, chương, tag..."
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+                className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-lg pl-9 pr-4 py-2 text-base sm:text-xs text-[var(--color-ink)] placeholder-[var(--color-muted)] focus:outline-none focus:border-[var(--color-focus)] transition-all"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <select
+                id="papers-filter-difficulty"
+                aria-label="Lọc đề thi theo độ khó"
+                value={difficultyFilter}
+                onChange={(e) => setDifficultyFilter(e.target.value as 'ALL' | 'EASY' | 'MEDIUM' | 'HARD')}
+                className="w-full sm:w-auto bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-lg px-2.5 py-2 text-base sm:text-xs text-[var(--color-ink)] focus:outline-none focus:border-[var(--color-focus)]"
+              >
+                <option value="ALL">Độ khó: Tất cả</option>
+                <option value="EASY">Dễ (EASY)</option>
+                <option value="MEDIUM">Trung bình (MEDIUM)</option>
+                <option value="HARD">Khó (HARD)</option>
+              </select>
+              <input
+                id="papers-filter-chapter"
+                type="text"
+                aria-label="Lọc đề thi theo chương"
+                placeholder="Lọc theo chương..."
+                value={chapterFilter}
+                onChange={(e) => setChapterFilter(e.target.value)}
+                className="w-full sm:w-36 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-lg px-2.5 py-2 text-base sm:text-xs text-[var(--color-ink)] placeholder-[var(--color-muted)] focus:outline-none focus:border-[var(--color-focus)]"
+              />
+              <input
+                id="papers-filter-tag"
+                type="text"
+                aria-label="Lọc đề thi theo nhãn tag"
+                placeholder="Lọc theo tag..."
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                className="w-full sm:w-32 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-lg px-2.5 py-2 text-base sm:text-xs text-[var(--color-ink)] placeholder-[var(--color-muted)] focus:outline-none focus:border-[var(--color-focus)]"
+              />
+              {hasActivePaperFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchTerm('');
+                    setDifficultyFilter('ALL');
+                    setChapterFilter('');
+                    setTagFilter('');
+                  }}
+                  className="px-2.5 py-2 rounded-lg border border-[var(--color-rule)] bg-[var(--color-paper)] hover:border-[var(--color-electric)] text-xs font-semibold text-[var(--color-ink)] cursor-pointer shrink-0"
+                >
+                  Xóa lọc
+                </button>
+              )}
+            </div>
           </div>
-          <span className="text-xs text-[var(--color-muted)] font-mono tabular-nums">
-            Hiển thị {filtered.length} / {papers.length} đề thi
-          </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--color-rule)]">
+            <h2 className="text-sm font-bold text-[var(--color-ink)] shrink-0">
+              Danh mục đề thi
+            </h2>
+            <span className="text-xs text-[var(--color-muted)] font-mono tabular-nums">
+              Hiển thị {filtered.length} / {papers.length} đề thi
+            </span>
+          </div>
         </div>
 
         {/* Danh sách đề thi */}
@@ -1330,6 +1441,65 @@ export default function ExamPapers() {
                         </span>
                       </div>
                     </div>
+
+                    {(() => {
+                      const qs = Array.isArray(paper.questions) ? paper.questions : [];
+                      const diffCounts = { EASY: 0, MEDIUM: 0, HARD: 0 };
+                      const chapterSet = new Set<string>();
+                      const tagSet = new Set<string>();
+                      for (const q of qs) {
+                        const d = String(q?.difficulty || '').toUpperCase();
+                        if (d === 'EASY' || d === 'MEDIUM' || d === 'HARD') diffCounts[d] += 1;
+                        if (q?.chapter && String(q.chapter).trim()) chapterSet.add(String(q.chapter).trim());
+                        if (Array.isArray(q?.tags)) {
+                          for (const t of q.tags) {
+                            if (t && String(t).trim()) tagSet.add(String(t).trim());
+                          }
+                        }
+                      }
+                      const chapters = Array.from(chapterSet).slice(0, 2);
+                      const tags = Array.from(tagSet).slice(0, 3);
+                      const hasAnyMeta =
+                        diffCounts.EASY > 0 || diffCounts.MEDIUM > 0 || diffCounts.HARD > 0 ||
+                        chapters.length > 0 || tags.length > 0;
+                      if (!hasAnyMeta) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {diffCounts.EASY > 0 && (
+                            <span className="px-2 py-0.5 rounded-md font-semibold bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/25">
+                              Dễ: {diffCounts.EASY}
+                            </span>
+                          )}
+                          {diffCounts.MEDIUM > 0 && (
+                            <span className="px-2 py-0.5 rounded-md font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/25">
+                              TB: {diffCounts.MEDIUM}
+                            </span>
+                          )}
+                          {diffCounts.HARD > 0 && (
+                            <span className="px-2 py-0.5 rounded-md font-semibold bg-rose-500/15 text-rose-800 dark:text-rose-300 border border-rose-500/25">
+                              Khó: {diffCounts.HARD}
+                            </span>
+                          )}
+                          {chapters.map((ch) => (
+                            <span
+                              key={ch}
+                              className="px-2 py-0.5 rounded-md font-medium bg-[var(--color-paper)] text-[var(--color-ink-2)] border border-[var(--color-rule)] truncate max-w-[160px]"
+                              title={ch}
+                            >
+                              {ch}
+                            </span>
+                          ))}
+                          {tags.map((tg) => (
+                            <span
+                              key={tg}
+                              className="px-2 py-0.5 rounded-md font-mono bg-sky-500/15 text-sky-800 dark:text-sky-300 border border-sky-500/25"
+                            >
+                              #{tg}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="mt-4 space-y-2">

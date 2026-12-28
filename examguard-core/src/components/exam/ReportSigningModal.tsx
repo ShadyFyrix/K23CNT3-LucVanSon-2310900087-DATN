@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../../api/apiClient';
+import { Modal } from '../Modal';
 
 interface ReportSignature {
   level: number;
@@ -203,33 +204,27 @@ export const ReportSigningModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-[var(--color-rule)] flex items-center justify-between bg-[var(--color-paper-2)]">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-[var(--color-ink)]">
-                Biên bản Ca thi & Ký số 3 cấp · {sessionCode}
-              </h2>
-              <p className="text-xs text-[var(--color-muted)]">
-                Thứ tự bắt buộc: Giám thị 1 → Giám thị 2 → Phòng khảo thí · Khung chữ ký hiển thị ở cuối Sheet 1 & chữ ký số X.509 nhúng trực tiếp trong tệp .xlsx
-              </p>
-            </div>
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      maxWidth="max-w-4xl"
+      title={
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
           </div>
-          <button
-            onClick={onClose}
-            className="p-2 rounded-lg hover:bg-[var(--color-paper)] text-[var(--color-muted)]"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="min-w-0">
+            <div className="text-base font-bold text-[var(--color-ink)]">
+              Biên bản Ca thi & Ký số 3 cấp · {sessionCode}
+            </div>
+            <p className="text-xs font-normal text-[var(--color-muted)] mt-0.5">
+              Thứ tự bắt buộc: Giám thị 1 → Giám thị 2 → Phòng khảo thí · Khung chữ ký hiển thị ở cuối Sheet 1 & chữ ký số X.509 nhúng trực tiếp trong tệp .xlsx
+            </p>
+          </div>
         </div>
-
-        {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-4">
+      }
+    >
+      <div className="space-y-4">
           {sessionInfo && sessionInfo.status !== 'COMPLETED' && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -507,8 +502,7 @@ export const ReportSigningModal: React.FC<Props> = ({
               })}
             </div>
           )}
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 };

@@ -15,6 +15,67 @@ const { spawn, spawnSync } = require('child_process');
 const EXECUTION_TIMEOUT_MS = 2000;
 const MAX_CODE_BYTES = 64 * 1024;
 const MAX_TEST_CASES = 20;
+const NODE_MAJOR_VERSION = Number(String(process.versions?.node || '0').split('.')[0]) || 0;
+const NODE_PERMISSION_FLAG =
+  NODE_MAJOR_VERSION >= 22
+    ? '--permission'
+    : NODE_MAJOR_VERSION >= 20
+    ? '--experimental-permission'
+    : null;
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function addPathVariants(set, p) {
+  if (!p) return;
+  const raw = String(p);
+  set.add(raw);
+  set.add(raw.replace(/\\/g, '/'));
+  set.add(raw.replace(/\//g, '\\'));
+  try {
+    if (fs.existsSync(raw)) {
+      const real = fs.realpathSync(raw);
+      set.add(real);
+      set.add(real.replace(/\\/g, '/'));
+      set.add(real.replace(/\//g, '\\'));
+    }
+  } catch {}
+}
+
+function sanitizeSandboxStderr(stderr, { tmpDir = '', filePath = '', replacement = '<solution>' } = {}) {
+  if (!stderr) return '';
+  let out = String(stderr);
+  const flags = process.platform === 'win32' ? 'gi' : 'g';
+
+  const fileVariants = new Set();
+  addPathVariants(fileVariants, filePath);
+  for (const variant of [...fileVariants].sort((a, b) => b.length - a.length)) {
+    if (variant) {
+      out = out.replace(new RegExp(escapeRegExp(variant), flags), replacement);
+    }
+  }
+
+  const dirVariants = new Set();
+  addPathVariants(dirVariants, tmpDir);
+  addPathVariants(dirVariants, os.tmpdir());
+  for (const variant of [...dirVariants].sort((a, b) => b.length - a.length)) {
+    if (variant) {
+      const trimmed = variant.replace(/[\\/]+$/, '');
+      if (trimmed) {
+        out = out.replace(new RegExp(escapeRegExp(trimmed), flags), '<sandbox>');
+      }
+    }
+  }
+
+  // Fallback: mask any remaining sandbox temp folder references (e.g. Windows 8.3 short paths)
+  out = out.replace(
+    /(?:[A-Za-z]:)?[^\r\n"':()]*[\\/]+eg-(?:py|js|cpp)-[A-Za-z0-9_-]+(?:[\\/]+(?:run_\d+\.(?:py|js)|main\.(?:cpp|c|exe|out)))?/gi,
+    (match) => (/run_\d+\.|main\./i.test(match) ? replacement : '<sandbox>')
+  );
+
+  return out;
+}
 
 function buildSandboxEnv() {
   const env = {
@@ -96,7 +157,8 @@ function runProcessWithTimeout(command, args, stdinText = '', timeoutMs = EXECUT
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      resolve({ code: -1, stdout, stderr: err.message, timedOut });
+      const safeErr = sanitizeSandboxStderr(err.message, { tmpDir: cwd });
+      resolve({ code: -1, stdout, stderr: safeErr, timedOut });
     });
 
     child.on('close', (code) => {
@@ -144,6 +206,68 @@ async function runJsTestCases(code, testCases) {
       const parsedArgsJson = JSON.stringify(parseInputValues(rawInput));
 
       const harness = `
+(() => {
+  const Module = require('module');
+  if (typeof Module.registerHooks === 'function') {
+    Module.registerHooks({
+      resolve(specifier) {
+        const err = new Error('PermissionError: Dynamic import "' + String(specifier || '') + '" bị chặn trong Sandbox!');
+        err.code = 'ERR_SANDBOX_BLOCKED';
+        throw err;
+      },
+      load(url) {
+        const err = new Error('PermissionError: ESM load "' + String(url || '') + '" bị chặn trong Sandbox!');
+        err.code = 'ERR_SANDBOX_BLOCKED';
+        throw err;
+      }
+    });
+  }
+  Module._load = function (request) {
+    const clean = String(request || '').replace(/^node:/, '');
+    const err = new Error('PermissionError: Module "' + clean + '" bị chặn trong môi trường Sandbox khảo thí!');
+    err.code = 'ERR_SANDBOX_BLOCKED';
+    throw err;
+  };
+  for (const g of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest', 'BroadcastChannel', 'Worker']) {
+    try { delete globalThis[g]; } catch {}
+  }
+  for (const fn of [
+    'getBuiltinModule', 'binding', '_linkedBinding', 'dlopen', 'kill', '_kill',
+    'chdir', 'reallyExit', 'loadEnvFile', '_debugProcess', '_debugEnd', '_rawDebug',
+    'openStdin', 'umask', 'initgroups', 'setuid', 'setgid', 'seteuid', 'setegid', 'setgroups'
+  ]) {
+    try {
+      Object.defineProperty(process, fn, {
+        value: () => {
+          const err = new Error('PermissionError: process.' + fn + ' bị chặn trong Sandbox!');
+          err.code = 'ERR_SANDBOX_BLOCKED';
+          throw err;
+        },
+        configurable: false,
+        writable: false
+      });
+    } catch {}
+  }
+  const scrubbedProps = {
+    env: Object.freeze(Object.create(null)),
+    mainModule: undefined,
+    execPath: '',
+    execArgv: Object.freeze([]),
+    argv: Object.freeze(['node', '<solution.js>']),
+    moduleLoadList: Object.freeze([]),
+    report: undefined,
+    cwd: () => '/'
+  };
+  for (const [prop, val] of Object.entries(scrubbedProps)) {
+    try {
+      Object.defineProperty(process, prop, {
+        value: val,
+        configurable: false,
+        writable: false
+      });
+    } catch {}
+  }
+})();
 const __egLines = ${JSON.stringify(rawInput.split(/\r?\n/))};
 let __egCursor = 0;
 globalThis.readline = () => (__egCursor < __egLines.length ? __egLines[__egCursor++] : '');
@@ -173,9 +297,13 @@ if (!__egHasOutput && ${JSON.stringify(fnName || '')}) {
 }
 `;
       fs.writeFileSync(scriptPath, harness, 'utf-8');
+      const realScriptPath = fs.existsSync(scriptPath) ? fs.realpathSync(scriptPath) : scriptPath;
+      const nodeArgs = NODE_PERMISSION_FLAG
+        ? [NODE_PERMISSION_FLAG, `--allow-fs-read=${realScriptPath}`, '--max-old-space-size=64', realScriptPath]
+        : ['--max-old-space-size=64', realScriptPath];
       const runRes = await runProcessWithTimeout(
         process.execPath,
-        ['--max-old-space-size=64', scriptPath],
+        nodeArgs,
         rawInput,
         EXECUTION_TIMEOUT_MS,
         tmpDir
@@ -186,7 +314,12 @@ if (!__egHasOutput && ${JSON.stringify(fnName || '')}) {
       if (runRes.timedOut) {
         error = 'Quá thời gian thực thi (Time Limit Exceeded > 2s)';
       } else if (runRes.code !== 0) {
-        error = (runRes.stderr || `Lỗi thực thi JavaScript (mã thoát ${runRes.code})`).trim();
+        const cleanStderr = sanitizeSandboxStderr(runRes.stderr, {
+          tmpDir,
+          filePath: scriptPath,
+          replacement: '<solution.js>'
+        });
+        error = (cleanStderr || `Lỗi thực thi JavaScript (mã thoát ${runRes.code})`).trim();
       }
 
       const passed = !error && actual === expected;
@@ -245,7 +378,66 @@ async function runPythonTestCases(code, testCases) {
         stdinToSend = '';
       }
 
-      fs.writeFileSync(scriptPath, fullScript, 'utf-8');
+      const pySandboxBootstrap = [
+        'def _eg_boot():',
+        '    import sys as _eg_sys, os as _eg_os',
+        '    _eg_abs = _eg_os.path.abspath',
+        '    _eg_nc = _eg_os.path.normcase',
+        '    _eg_sep = _eg_os.sep',
+        '    _eg_std = tuple(_eg_nc(_eg_abs(p)) + _eg_sep for p in {_eg_sys.prefix, _eg_sys.base_prefix, _eg_sys.exec_prefix, _eg_sys.base_exec_prefix} if p)',
+        '    for _m in ("winreg", "_winapi", "msvcrt", "_posixsubprocess", "subprocess", "socket", "_socket", "ssl", "_ssl", "ctypes", "_ctypes", "urllib", "http", "shutil", "webbrowser", "sqlite3", "_sqlite3", "mmap", "multiprocessing", "_multiprocessing", "_overlapped"):',
+        '        _eg_sys.modules.pop(_m, None)',
+        '    def _eg_in_std(p):',
+        '        if not isinstance(p, str): return False',
+        '        ap = _eg_nc(_eg_abs(p))',
+        '        if not ap.startswith(_eg_std): return False',
+        '        norm_sl = ap.replace("\\\\", "/").rstrip("/")',
+        '        if norm_sl.endswith("/site-packages") or "/site-packages/" in norm_sl or norm_sl.endswith("/dist-packages") or "/dist-packages/" in norm_sl:',
+        '            return False',
+        '        return True',
+        '    _eg_blocked_mods = frozenset({',
+        '        "_winapi", "winreg", "msvcrt", "_posixsubprocess", "subprocess",',
+        '        "socket", "_socket", "ssl", "_ssl", "ctypes", "_ctypes",',
+        '        "urllib", "http", "ftplib", "poplib", "imaplib", "smtplib",',
+        '        "telnetlib", "xmlrpc", "webbrowser", "sqlite3", "_sqlite3",',
+        '        "mmap", "shutil", "multiprocessing", "_multiprocessing",',
+        '        "pty", "fcntl", "resource", "syslog", "dbm", "_overlapped", "pdb", "antigravity"',
+        '    })',
+        '    _eg_blocked_prefixes = (',
+        '        "_winapi.", "_posixsubprocess.", "msvcrt.", "_overlapped.", "multiprocessing.",',
+        '        "subprocess.", "os.system", "os.spawn", "os.exec", "os.posix_spawn",',
+        '        "os.fork", "os.kill", "os.startfile", "os.remove", "os.unlink",',
+        '        "os.rmdir", "os.rename", "os.replace", "os.mkdir", "os.chmod", "os.chown",',
+        '        "os.link", "os.symlink", "os.truncate", "os.utime",',
+        '        "os.chdir", "os.putenv", "os.unsetenv", "shutil.", "socket.", "_socket.", "ssl.",',
+        '        "urllib.", "http.", "ftplib.", "poplib.", "imaplib.", "smtplib.", "xmlrpc.",',
+        '        "telnetlib.", "ctypes.", "winreg.", "mmap.", "webbrowser.", "sqlite3.",',
+        '        "gc.get_objects", "gc.get_referrers", "gc.get_referents",',
+        '        "sys._current_frames", "builtins.breakpoint", "pdb."',
+        '    )',
+        '    def _eg_guard(ev, args):',
+        '        if ev == "import":',
+        '            mod = str(args[0] or "") if args else ""',
+        '            top = mod.split(".", 1)[0]',
+        '            if mod in _eg_blocked_mods or top in _eg_blocked_mods:',
+        '                raise PermissionError("Sandbox blocked import: " + mod)',
+        '        elif ev == "open":',
+        '            p = args[0] if len(args) > 0 else None',
+        '            mode = args[1] if len(args) > 1 else ""',
+        '            if (mode and any(c in str(mode) for c in "wa+x")) or not _eg_in_std(p):',
+        '                raise PermissionError("Sandbox blocked file access")',
+        '        elif ev in ("os.listdir", "os.scandir"):',
+        '            if not args or not _eg_in_std(args[0]):',
+        '                raise PermissionError("Sandbox blocked directory listing")',
+        '        elif ev.startswith(_eg_blocked_prefixes):',
+        '            raise PermissionError("Sandbox blocked: " + ev)',
+        '    _eg_sys.addaudithook(_eg_guard)',
+        '_eg_boot()',
+        'del _eg_boot',
+        `exec(compile(${JSON.stringify(fullScript)}, "<solution.py>", "exec"), {"__name__": "__main__", "__builtins__": __builtins__})`,
+      ].join('\n');
+
+      fs.writeFileSync(scriptPath, pySandboxBootstrap, 'utf-8');
       const runRes = await runProcessWithTimeout(pyCmd, ['-I', '-B', scriptPath], stdinToSend, EXECUTION_TIMEOUT_MS, tmpDir);
 
       const actual = (runRes.stdout || '').trim();
@@ -253,7 +445,12 @@ async function runPythonTestCases(code, testCases) {
       if (runRes.timedOut) {
         error = 'Quá thời gian thực thi (Time Limit Exceeded > 2s)';
       } else if (runRes.code !== 0) {
-        error = (runRes.stderr || `Mã thoát ${runRes.code}`).trim();
+        const cleanStderr = sanitizeSandboxStderr(runRes.stderr, {
+          tmpDir,
+          filePath: scriptPath,
+          replacement: '<solution.py>'
+        });
+        error = (cleanStderr || `Mã thoát ${runRes.code}`).trim();
       }
 
       const passed = !error && actual === expected;
@@ -275,7 +472,69 @@ async function runPythonTestCases(code, testCases) {
   return { compilerUnavailable: false, results };
 }
 
+const BLOCKED_CPP_INCLUDE_PREFIXES = new Set([
+  'etc', 'proc', 'dev', 'var', 'root', 'home', 'tmp', 'usr', 'opt', 'mnt', 'boot', 'windows', 'users'
+]);
+
+function validateSafeCppOrCSource(code = '') {
+  const src = String(code || '');
+  if (/^\s*#\s*embed\b/m.test(src)) {
+    return {
+      safe: false,
+      reason: 'PermissionError: Chỉ thị #embed bị chặn trong môi trường Sandbox khảo thí!'
+    };
+  }
+  if (/^\s*#\s*include\s*"[^"]*"/m.test(src)) {
+    return {
+      safe: false,
+      reason: 'PermissionError: Chỉ thị #include "..." (tệp cục bộ) bị chặn trong môi trường Sandbox khảo thí!'
+    };
+  }
+  const angleIncludeRe = /^\s*#\s*include\s*<([^>]+)>/gm;
+  let m;
+  while ((m = angleIncludeRe.exec(src)) !== null) {
+    const hdr = String(m[1] || '').trim();
+    if (
+      !hdr ||
+      hdr.startsWith('/') ||
+      hdr.startsWith('\\') ||
+      hdr.includes('..') ||
+      hdr.includes('\\') ||
+      hdr.includes(':') ||
+      !/^[A-Za-z0-9_+.]+(?:\/[A-Za-z0-9_+.]+)?$/.test(hdr)
+    ) {
+      return {
+        safe: false,
+        reason: `PermissionError: Đường dẫn header không an toàn <#include <${hdr}>> bị chặn trong Sandbox!`
+      };
+    }
+    const firstSeg = hdr.split('/')[0].toLowerCase();
+    if (BLOCKED_CPP_INCLUDE_PREFIXES.has(firstSeg)) {
+      return {
+        safe: false,
+        reason: `PermissionError: Thư viện/đường dẫn hệ thống <#include <${hdr}>> bị chặn trong Sandbox!`
+      };
+    }
+  }
+  return { safe: true };
+}
+
 async function runCppOrCTestCases(code, lang, testCases) {
+  const safety = validateSafeCppOrCSource(code);
+  if (!safety.safe) {
+    return {
+      compilerUnavailable: false,
+      results: testCases.map((tc) => ({
+        input: String(tc.input ?? ''),
+        expected: String(tc.expectedOutput ?? '').trim(),
+        actual: `Lỗi biên dịch: ${safety.reason}`,
+        passed: false,
+        error: safety.reason,
+        isHidden: Boolean(tc.isHidden)
+      }))
+    };
+  }
+
   const compiler = lang === 'c' ? 'gcc' : 'g++';
   if (!checkBinaryAvailable(compiler)) {
     return {
@@ -291,13 +550,22 @@ async function runCppOrCTestCases(code, lang, testCases) {
   const exePath = path.join(tmpDir, process.platform === 'win32' ? 'main.exe' : 'main.out');
   const results = [];
 
+  const replacement = lang === 'c' ? '<solution.c>' : '<solution.cpp>';
+
   try {
     fs.writeFileSync(srcPath, code, 'utf-8');
-    const compileArgs = lang === 'c' ? [srcPath, '-O2', '-o', exePath] : [srcPath, '-std=c++17', '-O2', '-o', exePath];
+    const compileArgs = lang === 'c'
+      ? [srcPath, '-O2', '-fno-diagnostics-show-caret', '-o', exePath]
+      : [srcPath, '-std=c++17', '-O2', '-fno-diagnostics-show-caret', '-o', exePath];
     const compRes = await runProcessWithTimeout(compiler, compileArgs, '', 5000, tmpDir);
 
     if (compRes.code !== 0) {
-      const compileErr = (compRes.stderr || 'Lỗi biên dịch').trim();
+      const cleanCompileStderr = sanitizeSandboxStderr(compRes.stderr, {
+        tmpDir,
+        filePath: srcPath,
+        replacement
+      });
+      const compileErr = (cleanCompileStderr || 'Lỗi biên dịch').trim();
       for (const tc of testCases) {
         results.push({
           input: String(tc.input ?? ''),
@@ -325,7 +593,12 @@ async function runCppOrCTestCases(code, lang, testCases) {
       if (runRes.timedOut) {
         error = 'Quá thời gian thực thi (> 2s)';
       } else if (runRes.code !== 0) {
-        error = (runRes.stderr || `Runtime Error (${runRes.code})`).trim();
+        const cleanRunStderr = sanitizeSandboxStderr(runRes.stderr, {
+          tmpDir,
+          filePath: exePath,
+          replacement
+        });
+        error = (cleanRunStderr || `Runtime Error (${runRes.code})`).trim();
       }
       results.push({
         input: rawInput,
@@ -430,5 +703,7 @@ async function runCodeTests({ code = '', language = 'python', testCases = [] }) 
 
 module.exports = {
   runCodeTests,
-  checkBinaryAvailable
+  checkBinaryAvailable,
+  sanitizeSandboxStderr,
+  validateSafeCppOrCSource
 };

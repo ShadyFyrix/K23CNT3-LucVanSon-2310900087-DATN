@@ -1,4 +1,9 @@
+const mongoose = require('mongoose');
 const departmentService = require('../services/department.service');
+
+function isValidObjectId(id) {
+  return Boolean(id) && mongoose.Types.ObjectId.isValid(String(id));
+}
 
 exports.getDepartments = async (req, res) => {
   try {
@@ -11,7 +16,7 @@ exports.getDepartments = async (req, res) => {
 
 exports.createDepartment = async (req, res) => {
   try {
-    const department = await departmentService.createDepartment(req.body);
+    const department = await departmentService.createDepartment(req.body || {});
     res.status(201).json({ success: true, data: department });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -20,7 +25,13 @@ exports.createDepartment = async (req, res) => {
 
 exports.updateDepartment = async (req, res) => {
   try {
-    const department = await departmentService.updateDepartment(req.params.id, req.body);
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_DEPARTMENT_ID', message: 'ID khoa/đơn vị không hợp lệ!' });
+    }
+    const department = await departmentService.updateDepartment(req.params.id, req.body || {});
+    if (!department) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy khoa/đơn vị!' });
+    }
     res.json({ success: true, data: department });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -29,16 +40,30 @@ exports.updateDepartment = async (req, res) => {
 
 exports.deleteDepartment = async (req, res) => {
   try {
-    await departmentService.deleteDepartment(req.params.id);
-    res.json({ success: true, message: 'Department deleted successfully' });
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_DEPARTMENT_ID', message: 'ID khoa/đơn vị không hợp lệ!' });
+    }
+    const deleted = await departmentService.deleteDepartment(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy khoa/đơn vị!' });
+    }
+    res.json({ success: true, message: 'Đã xóa khoa/đơn vị thành công!' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    const status = error.status || (error.name === 'CastError' ? 400 : 500);
+    res.status(status).json({
+      success: false,
+      ...(error.code ? { code: error.code } : {}),
+      message: error.message
+    });
   }
 };
 
 exports.addMember = async (req, res) => {
   try {
-    const department = await departmentService.addMember(req.params.id, req.body.userId);
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_DEPARTMENT_ID', message: 'ID khoa/đơn vị không hợp lệ!' });
+    }
+    const department = await departmentService.addMember(req.params.id, (req.body || {}).userId);
     res.json({ success: true, data: department });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });

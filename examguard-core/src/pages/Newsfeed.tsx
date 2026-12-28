@@ -12,6 +12,7 @@ import { useAuth } from '../context/AuthContext';
 import { toast } from 'react-hot-toast';
 import { AceternityPageBanner } from '../components/ui/aceternity-examguard';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { Modal } from '../components/Modal';
 
 const CATEGORY_MAP: Record<string, { label: string; icon: any; color: string; badge: string }> = {
   announcement: { label: 'Thông báo khảo thí & Lịch thi', icon: Megaphone, color: 'text-amber-500 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60', badge: 'bg-amber-500' },
@@ -57,6 +58,7 @@ export default function Newsfeed() {
   // Create Modal State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
   const [deletingPost, setDeletingPost] = useState(false);
   const [newPost, setNewPost] = useState({
@@ -98,28 +100,22 @@ export default function Newsfeed() {
     fetchData();
   }, [fetchData]);
 
-  useEffect(() => {
-    if (!isCreateModalOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsCreateModalOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isCreateModalOpen]);
+  const hasActiveFilter = Boolean(searchTerm.trim() || activeCategory !== 'all');
 
   const handleCreatePost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPost.title.trim() || !newPost.content.trim()) {
       return toast.error("Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo");
     }
+    if (newPost.targetType === 'roles' && newPost.targetRoles.length === 0) {
+      return toast.error("Vui lòng chọn ít nhất một vai trò nhận thông báo");
+    }
 
     try {
       setSubmitting(true);
       const payload = {
         ...newPost,
-        attachments: newPost.attachmentUrl ? [newPost.attachmentUrl] : []
+        attachments: newPost.attachmentUrl.trim() ? [newPost.attachmentUrl.trim()] : []
       };
 
       const res = await apiClient.post('/posts', payload);
@@ -318,9 +314,9 @@ export default function Newsfeed() {
       {/* ─── 2. PINNED ANNOUNCEMENT BANNER ─── */}
       {pinnedPosts.length > 0 && (
         <motion.div variants={itemVariants} className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-black text-[var(--color-azure)] uppercase tracking-widest px-1">
+          <h2 className="flex items-center gap-2 text-xs font-black text-[var(--color-azure)] uppercase tracking-widest px-1">
             <Pin className="w-4 h-4 fill-[var(--color-azure)] text-[var(--color-azure)]" /> Thông báo Ghim Nổi Bật (<span className="tabular-nums">{pinnedPosts.length}</span>)
-          </div>
+          </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {pinnedPosts.map(post => (
               <div key={post._id} className="relative eg-cyber-card p-6 border-[var(--color-electric)]/40 flex flex-col justify-between">
@@ -414,20 +410,35 @@ export default function Newsfeed() {
           })}
         </div>
 
-        <div className="relative w-full md:w-72">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none" />
-          <input
-            type="text"
-            aria-label="Tìm kiếm thông báo"
-            placeholder="Tìm kiếm thông báo, điểm thi..."
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            className="w-full bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-full pl-10 pr-4 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:border-[var(--color-electric)] outline-none transition-all"
-          />
+        <div className="flex items-center gap-2 w-full md:w-auto">
+          <div className="relative flex-1 md:w-72">
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500 pointer-events-none" />
+            <input
+              type="text"
+              aria-label="Tìm kiếm thông báo"
+              placeholder="Tìm kiếm thông báo, điểm thi..."
+              value={searchTerm}
+              onChange={e => setSearchTerm(e.target.value)}
+              className="w-full bg-slate-100/80 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-full pl-10 pr-4 py-2 text-xs font-bold text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:border-[var(--color-electric)] outline-none transition-all"
+            />
+          </div>
+          {hasActiveFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setActiveCategory('all');
+              }}
+              className="px-3.5 py-2 rounded-full text-xs font-bold text-[var(--color-electric)] bg-[var(--color-electric)]/10 border border-[var(--color-electric)]/25 hover:bg-[var(--color-electric)]/15 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Xóa bộ lọc
+            </button>
+          )}
         </div>
       </motion.div>
 
       {/* ─── 4. POSTS LIST (ACCORDION SINGLE EXPANDED) ─── */}
+      <h2 className="sr-only">Danh sách bảng tin và thông báo khảo thí</h2>
       {loading ? (
         <div className="flex justify-center p-12">
           <div className="w-10 h-10 border-4 border-[var(--color-electric)] border-t-transparent rounded-full animate-spin"></div>
@@ -435,11 +446,26 @@ export default function Newsfeed() {
       ) : posts.length === 0 ? (
         <div className="eg-cyber-card p-12 text-center border-dashed border-slate-300 dark:border-white/20 space-y-3">
           <Newspaper className="w-12 h-12 text-slate-400 dark:text-slate-500 mx-auto" />
-          <h3 className="font-extrabold text-slate-800 dark:text-slate-100 text-base">Chưa có thông báo khảo thí nào</h3>
+          <h3 className="font-extrabold text-slate-800 dark:text-slate-100 text-base">
+            {hasActiveFilter ? 'Không tìm thấy thông báo phù hợp với bộ lọc' : 'Chưa có thông báo khảo thí nào'}
+          </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-            Hội đồng khảo thí và Giảng viên chưa đăng thông báo lịch thi hoặc công bố điểm. Bạn có thể bấm "Đăng thông báo mới" để tạo bài viết.
+            {hasActiveFilter
+              ? 'Thử thay đổi từ khóa tìm kiếm hoặc đặt lại bộ lọc chuyên mục để xem toàn bộ thông báo.'
+              : 'Hội đồng khảo thí và Giảng viên chưa đăng thông báo lịch thi hoặc công bố điểm. Bạn có thể bấm "Đăng thông báo mới" để tạo bài viết.'}
           </p>
-          {canCreatePost && (
+          {hasActiveFilter ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setActiveCategory('all');
+              }}
+              className="px-4 py-2 rounded-xl text-xs font-bold text-[var(--color-electric)] bg-[var(--color-electric)]/10 border border-[var(--color-electric)]/30 hover:bg-[var(--color-electric)]/15 transition-colors cursor-pointer mt-2"
+            >
+              Xóa bộ lọc
+            </button>
+          ) : canCreatePost ? (
             <button
               type="button"
               onClick={() => setIsCreateModalOpen(true)}
@@ -447,7 +473,7 @@ export default function Newsfeed() {
             >
               <Plus className="w-4 h-4" /> Tạo thông báo đầu tiên
             </button>
-          )}
+          ) : null}
         </div>
       ) : (
         <div className="space-y-4">
@@ -476,9 +502,9 @@ export default function Newsfeed() {
                     </div>
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="font-black text-slate-900 dark:text-white text-sm leading-tight">
+                        <p className="font-black text-slate-900 dark:text-white text-sm leading-tight">
                           {post.author?.fullName || 'Hội đồng Khảo thí'}
-                        </h4>
+                        </p>
                         <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase border ${cat.color} flex items-center gap-1`}>
                           <CategoryIcon className="w-3 h-3" />
                           {cat.label}
@@ -726,32 +752,21 @@ export default function Newsfeed() {
       )}
 
       {/* ─── 5. CREATE POST MODAL (FOR LECTURER / ADMIN) ─── */}
-      {isCreateModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="newsfeed-create-modal-title"
-          className="fixed inset-0 bg-slate-950/70 backdrop-blur-md z-50 flex items-center justify-center p-4"
-        >
-          <div className="bg-white dark:bg-[var(--color-paper)] rounded-2xl shadow-2xl border border-slate-200 dark:border-white/10 max-w-2xl w-full p-6 space-y-6 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 pb-4">
-              <div>
-                <h3 id="newsfeed-create-modal-title" className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
-                  <Megaphone className="w-5 h-5 text-[var(--color-azure)]" /> Đăng Thông Báo Khảo Thí & Học Vụ
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Đăng thông báo lịch thi, công bố bảng điểm, hoặc phổ biến quy chế thi cho toàn trường.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Đóng hộp thoại đăng thông báo"
-                onClick={() => setIsCreateModalOpen(false)}
-                className="p-2 hover:bg-slate-100 dark:hover:bg-white/10 rounded-xl text-slate-500 dark:text-slate-400 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <Modal
+        isOpen={isCreateModalOpen}
+        onClose={() => setIsCreateModalOpen(false)}
+        maxWidth="max-w-2xl"
+        title={
+          <span className="flex items-center gap-2">
+            <Megaphone className="w-5 h-5 text-[var(--color-azure)] shrink-0" />
+            <span>Đăng Thông Báo Khảo Thí & Học Vụ</span>
+          </span>
+        }
+      >
+        <div className="space-y-5">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Đăng thông báo lịch thi, công bố bảng điểm, hoặc phổ biến quy chế thi cho toàn trường.
+          </p>
 
             {/* QUICK TEMPLATE SELECTION FOR LECTURERS & ADMIN */}
             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-2">
@@ -833,6 +848,66 @@ export default function Newsfeed() {
                 </div>
               </div>
 
+              {/* TARGET AUDIENCE / ROLES SELECTOR */}
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="post-target-type" className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-[var(--color-azure)]" /> Đối tượng nhận thông báo
+                  </label>
+                  <select
+                    id="post-target-type"
+                    value={newPost.targetType}
+                    onChange={e => setNewPost({
+                      ...newPost,
+                      targetType: e.target.value,
+                      targetRoles: e.target.value === 'roles' ? newPost.targetRoles : []
+                    })}
+                    className="bg-white dark:bg-[var(--color-paper-2)] border border-slate-200 dark:border-white/10 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 dark:text-white outline-none"
+                  >
+                    <option value="all">Toàn trường (Công khai)</option>
+                    <option value="roles">Theo nhóm vai trò cụ thể</option>
+                  </select>
+                </div>
+
+                {newPost.targetType === 'roles' && (
+                  <div className="space-y-2 pt-1">
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block">
+                      Chọn các vai trò được phép xem bản tin này:
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {[
+                        { value: 'student', label: 'Sinh viên' },
+                        { value: 'teacher', label: 'Giảng viên / Giám thị' },
+                        { value: 'academic', label: 'Giáo vụ / Khảo thí' },
+                        { value: 'inspector', label: 'Thanh tra' }
+                      ].map((roleOpt) => {
+                        const checked = newPost.targetRoles.includes(roleOpt.value);
+                        return (
+                          <button
+                            key={roleOpt.value}
+                            type="button"
+                            aria-pressed={checked}
+                            onClick={() => {
+                              const nextRoles = checked
+                                ? newPost.targetRoles.filter((r) => r !== roleOpt.value)
+                                : [...newPost.targetRoles, roleOpt.value];
+                              setNewPost({ ...newPost, targetRoles: nextRoles });
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                              checked
+                                ? 'bg-[var(--color-electric)]/15 border-[var(--color-azure)] text-[var(--color-azure)]'
+                                : 'bg-white dark:bg-white/5 border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {roleOpt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* ACTION LINK / EXAM SESSION INTEGRATION */}
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200 dark:border-white/10 space-y-3">
                 <span className="text-xs font-black text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
@@ -888,16 +963,56 @@ export default function Newsfeed() {
                 />
               </div>
 
-              <div>
-                <label htmlFor="post-attachment-url" className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase mb-1.5">Link tài liệu đính kèm (nếu có)</label>
-                <input
-                  id="post-attachment-url"
-                  type="url"
-                  placeholder="https://drive.google.com/file/d/..."
-                  value={newPost.attachmentUrl}
-                  onChange={e => setNewPost({ ...newPost, attachmentUrl: e.target.value })}
-                  className="w-full bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-2xl px-4 py-2.5 text-xs font-bold text-slate-900 dark:text-white outline-none"
-                />
+              <div className="space-y-2">
+                <label htmlFor="post-attachment-url" className="block text-xs font-black text-slate-600 dark:text-slate-300 uppercase">
+                  Tệp / Link tài liệu đính kèm (nếu có)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="post-attachment-url"
+                    type="text"
+                    placeholder="https://... hoặc tải tệp trực tiếp bên cạnh"
+                    value={newPost.attachmentUrl}
+                    onChange={e => setNewPost({ ...newPost, attachmentUrl: e.target.value })}
+                    className="flex-1 bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 rounded-2xl px-4 py-2.5 text-xs font-bold text-slate-900 dark:text-white outline-none"
+                  />
+                  <label
+                    htmlFor="post-attachment-file"
+                    className={`px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-xs font-bold text-slate-800 dark:text-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition ${
+                      uploadingAttachment ? 'opacity-60 pointer-events-none' : ''
+                    }`}
+                  >
+                    <Paperclip className="w-3.5 h-3.5 text-[var(--color-azure)]" />
+                    <span>{uploadingAttachment ? 'Đang tải...' : 'Tải tệp lên'}</span>
+                    <input
+                      id="post-attachment-file"
+                      type="file"
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.png,.jpg,.jpeg,.webp,.zip"
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        try {
+                          setUploadingAttachment(true);
+                          const fd = new FormData();
+                          fd.append('file', f);
+                          const upRes = await apiClient.post('/posts/upload-attachment', fd, {
+                            headers: { 'Content-Type': 'multipart/form-data' }
+                          });
+                          if (upRes.data?.success && upRes.data?.data?.url) {
+                            setNewPost((prev) => ({ ...prev, attachmentUrl: upRes.data.data.url }));
+                            toast.success(`Đã đính kèm tệp "${f.name}"`);
+                          }
+                        } catch (err: any) {
+                          toast.error(err?.response?.data?.message || 'Không thể tải tệp đính kèm');
+                        } finally {
+                          setUploadingAttachment(false);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
 
               <div className="flex gap-3 pt-4 border-t border-slate-200 dark:border-white/10">
@@ -917,9 +1032,8 @@ export default function Newsfeed() {
                 </button>
               </div>
             </form>
-          </div>
         </div>
-      )}
+      </Modal>
 
       <ConfirmDialog
         isOpen={Boolean(deleteTargetId)}

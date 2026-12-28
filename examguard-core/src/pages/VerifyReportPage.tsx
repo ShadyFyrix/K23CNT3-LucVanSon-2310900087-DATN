@@ -17,6 +17,41 @@ import axios from 'axios';
 
 type MatchState = 'UNCHECKED' | 'COMPUTING' | 'MATCH' | 'MISMATCH' | 'UNAVAILABLE';
 
+const CP1252_REVERSE_MAP: Record<number, number> = {
+  0x20ac: 0x80, 0x201a: 0x82, 0x0192: 0x83, 0x201e: 0x84,
+  0x2026: 0x85, 0x2020: 0x86, 0x2021: 0x87, 0x02c6: 0x88,
+  0x2030: 0x89, 0x0160: 0x8a, 0x2039: 0x8b, 0x0152: 0x8c,
+  0x017d: 0x8e, 0x2018: 0x91, 0x2019: 0x92, 0x201c: 0x93,
+  0x201d: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97,
+  0x02dc: 0x98, 0x2122: 0x99, 0x0161: 0x9a, 0x203a: 0x9b,
+  0x0153: 0x9c, 0x017e: 0x9e, 0x0178: 0x9f,
+};
+
+function normalizeCertText(input?: string): string {
+  if (!input) return '';
+  const bytes: number[] = [];
+  let hasHighByte = false;
+  for (let i = 0; i < input.length; i++) {
+    const cp = input.charCodeAt(i);
+    if (cp <= 0xff) {
+      if (cp >= 0x80) hasHighByte = true;
+      bytes.push(cp);
+    } else if (CP1252_REVERSE_MAP[cp] !== undefined) {
+      hasHighByte = true;
+      bytes.push(CP1252_REVERSE_MAP[cp]);
+    } else {
+      return input;
+    }
+  }
+  if (!hasHighByte) return input;
+  try {
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bytes));
+    return decoded && !decoded.includes('\uFFFD') ? decoded : input;
+  } catch {
+    return input;
+  }
+}
+
 async function computeFileSha256Hex(file: File): Promise<string> {
   const buf = await file.arrayBuffer();
   const digest = await window.crypto.subtle.digest('SHA-256', buf);
@@ -94,7 +129,7 @@ export default function VerifyReportPage() {
     <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)] py-8 px-4">
       <div className="max-w-3xl mx-auto space-y-5">
         {/* Top brand bar */}
-        <div className="flex items-center justify-between border-b border-[var(--color-rule)] pb-4">
+        <header className="flex items-center justify-between border-b border-[var(--color-rule)] pb-4">
           <div className="flex items-center gap-3">
             <img src="/logo.png" alt="ExamGuard AI" className="w-10 h-10 object-contain" />
             <div>
@@ -110,7 +145,9 @@ export default function VerifyReportPage() {
           >
             Đăng nhập hệ thống
           </Link>
-        </div>
+        </header>
+
+        <main className="space-y-5">
 
         {loading ? (
           <div className="p-10 rounded-2xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] flex flex-col items-center gap-2 text-xs text-[var(--color-muted)]">
@@ -222,7 +259,7 @@ export default function VerifyReportPage() {
                           {s.roleLabel}: {s.signerName}
                         </div>
                         <div className="text-[11px] text-[var(--color-muted)] font-mono">
-                          {s.certSubject} · {s.providerType}
+                          {normalizeCertText(s.certSubject)} · {s.providerType}
                         </div>
                       </div>
                       <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
@@ -309,6 +346,7 @@ export default function VerifyReportPage() {
             </div>
           </>
         )}
+        </main>
       </div>
     </div>
   );

@@ -106,6 +106,7 @@ const ExamStudentSchema = new mongoose.Schema({
   proctorOverrideUntil: { type: Date, default: null }, // Khi giám thị kiểm tra trực tiếp
   lastProctorFrameAt: { type: Date, default: null }, // Dấu thời gian frame webcam giám sát gần nhất
   lastTelemetryLostAlertAt: { type: Date, default: null }, // Chống spam cảnh báo mất tín hiệu camera
+  webhookCooldowns: { type: Map, of: Date, default: {} }, // Khóa nguyên tử chống TOCTOU webhook theo loại vi phạm
   shuffleMapping: { type: Map, of: Array, default: {} }, // Lưu thứ tự đảo câu/đáp án
   
   // Quản lý thí sinh đến muộn & mở bàn đặc cách (>15 phút)

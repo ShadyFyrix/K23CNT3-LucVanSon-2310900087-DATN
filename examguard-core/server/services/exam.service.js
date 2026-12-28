@@ -147,11 +147,24 @@ class ExamService {
           correctAnswer: corrAns,
           correctAnswers: corrList,
           selectionMode: q.selectionMode || (corrList.length > 1 ? 'MULTIPLE' : 'SINGLE'),
-          scoringMode: q.scoringMode || 'ALL_OR_NOTHING',
+          scoringMode: ['ALL_OR_NOTHING', 'PARTIAL_CREDIT', 'PARTIAL_NEGATIVE'].includes(q.scoringMode)
+            ? q.scoringMode
+            : 'ALL_OR_NOTHING',
           score: Number(q.score) > 0 ? Number(q.score) : 0.5,
           minWords: q.minWords || 0,
           submissionMethod: q.submissionMethod || 'TEXT_EDITOR',
           allowAttachment: Boolean(q.allowAttachment),
+          attachments: Array.isArray(q.attachments)
+            ? q.attachments
+                .filter((att) => att && att.fileUrl && att.fileName)
+                .slice(0, 10)
+                .map((att) => ({
+                  fileName: String(att.fileName).trim(),
+                  fileUrl: String(att.fileUrl).trim(),
+                  fileSize: Math.max(0, Number(att.fileSize) || 0),
+                  mimeType: String(att.mimeType || '').trim()
+                }))
+            : [],
           timeLimitSeconds: q.timeLimitSeconds ? Number(q.timeLimitSeconds) : 20,
           explanation: q.explanation || (isEssay ? 'Câu hỏi tự luận' : `Đáp án câu số ${idx + 1}`)
         };
@@ -543,6 +556,27 @@ class ExamService {
     examStudent.adjustedScore = finalAdjusted;
     examStudent.submittedAt = nowTs;
     await examStudent.save();
+
+    try {
+      const socketService = require('./socket.service');
+      const sidStr = String(session._id || examStudent.session || '');
+      if (sidStr) {
+        const subPayload = {
+          examStudentId: String(examStudent._id),
+          studentId: String(examStudent.student?._id || examStudent.student || ''),
+          candidateCode: examStudent.candidateCode,
+          status: 'SUBMITTED',
+          trustScore: examStudent.trustScore,
+          submittedAt: nowTs.toISOString(),
+        };
+        if (typeof socketService.emitRoomBroadcast === 'function') {
+          socketService.emitRoomBroadcast(sidStr, 'student:submitted', subPayload);
+        }
+        if (typeof socketService.emitStudentUpdate === 'function') {
+          socketService.emitStudentUpdate(sidStr, subPayload);
+        }
+      }
+    } catch (_) {}
 
     const response = {
       success: true,

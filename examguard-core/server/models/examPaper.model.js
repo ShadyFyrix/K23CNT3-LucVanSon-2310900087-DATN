@@ -35,13 +35,24 @@ const QuestionSchema = new mongoose.Schema({
   },
   scoringMode: {
     type: String,
-    enum: ['ALL_OR_NOTHING', 'PARTIAL_CREDIT'],
+    enum: ['ALL_OR_NOTHING', 'PARTIAL_CREDIT', 'PARTIAL_NEGATIVE'],
     default: 'ALL_OR_NOTHING'
   },
   explanation: { 
     type: String, 
     default: '' // Lời giải thích chi tiết vì sao đáp án đúng (công bố cho SV sau duyệt)
   },
+  difficulty: {
+    type: String,
+    enum: ['EASY', 'MEDIUM', 'HARD'],
+    default: 'MEDIUM'
+  },
+  chapter: {
+    type: String,
+    trim: true,
+    default: ''
+  },
+  tags: [{ type: String, trim: true }],
   timeLimitSeconds: { 
     type: Number, 
     default: 20 // Thời gian giới hạn đếm ngược mỗi câu khi thi Quiz Arena (giây)
@@ -70,6 +81,12 @@ const QuestionSchema = new mongoose.Schema({
     default: 'AUTO' // Tùy biến phương thức nộp bài: Chọn đáp án, Gõ text, Nộp ảnh bài làm giấy/file, hoặc Kết hợp
   },
   allowAttachment: { type: Boolean, default: true },
+  attachments: [{
+    fileName: { type: String, required: true },
+    fileUrl: { type: String, required: true },
+    fileSize: { type: Number, default: 0 },
+    mimeType: { type: String, default: '' }
+  }],
   gradingGuide: { type: String, default: '' },
   suggestedKeywords: [{ type: String }],
   minWords: { type: Number, default: 0 },

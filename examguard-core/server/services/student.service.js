@@ -1,10 +1,21 @@
+const mongoose = require('mongoose');
 const Student = require('../models/student.model');
 const Class = require('../models/class.model');
 const User = require('../models/user.model');
 const Role = require('../models/role.model');
+const ExamStudent = require('../models/examStudent.model');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { escapeRegex } = require('../configs/envValidator');
+const { createHttpError } = require('../utils/httpError.helper');
+
+function canQueryModel(Model, method = 'countDocuments') {
+  return Boolean(
+    Model &&
+      typeof Model[method] === 'function' &&
+      (mongoose.connection.readyState === 1 || Model[method] !== mongoose.Model[method])
+  );
+}
 
 const PROTECTED_ROLES = new Set(['admin', 'superadmin', 'system_admin', 'administrator', 'teacher', 'academic']);
 async function isNonStudentUser(userDoc) {
@@ -16,7 +27,30 @@ async function isNonStudentUser(userDoc) {
   return PROTECTED_ROLES.has(rName) || (populated?.role?.permissions || []).includes('all');
 }
 
-exports.createStudent = async (data) => {
+exports.createStudent = async (rawData = {}) => {
+  const data = { ...(rawData || {}) };
+  for (const field of ['department', 'batch', 'class', 'birthday']) {
+    if (data[field] === '' || (typeof data[field] === 'string' && data[field].trim() === '')) {
+      delete data[field];
+    }
+  }
+
+  // Validate Student schema & check duplicate BEFORE creating a User doc (prevents orphan Users)
+  const probePayload = { ...data };
+  delete probePayload.password;
+  const probeStudent = new Student(probePayload);
+  await probeStudent.validate();
+
+  const dupConditions = [];
+  if (probeStudent.studentCode) dupConditions.push({ studentCode: probeStudent.studentCode });
+  if (probeStudent.email) dupConditions.push({ email: probeStudent.email });
+  if (dupConditions.length > 0) {
+    const dupStudent = await Student.findOne({ $or: dupConditions });
+    if (dupStudent) {
+      throw createHttpError(409, 'Mã sinh viên hoặc email đã tồn tại trong hệ thống!', 'DUPLICATE_STUDENT');
+    }
+  }
+
   const studentEmail = data.email?.toLowerCase().trim();
   const passwordToSet = data.password && data.password.trim()
     ? data.password.trim()
@@ -117,8 +151,28 @@ exports.getStudentById = async (id) => {
     .populate('userId', 'fullName email avatar isFaceRegistered');
 };
 
-exports.updateStudent = async (id, data) => {
+exports.updateStudent = async (id, rawData = {}) => {
+  const data = { ...(rawData || {}) };
+  for (const field of ['department', 'batch', 'class', 'birthday']) {
+    if (data[field] === '' || (typeof data[field] === 'string' && data[field].trim() === '')) {
+      delete data[field];
+    }
+  }
+
   const oldStudent = await Student.findById(id);
+  if (!oldStudent) {
+    throw createHttpError(404, 'Không tìm thấy sinh viên!', 'STUDENT_NOT_FOUND');
+  }
+
+  const dupConditions = [];
+  if (data.studentCode) dupConditions.push({ studentCode: String(data.studentCode).trim() });
+  if (data.email) dupConditions.push({ email: String(data.email).trim().toLowerCase() });
+  if (dupConditions.length > 0) {
+    const dupStudent = await Student.findOne({ $or: dupConditions, _id: { $ne: id } });
+    if (dupStudent) {
+      throw createHttpError(409, 'Mã sinh viên hoặc email đã tồn tại trong hệ thống!', 'DUPLICATE_STUDENT');
+    }
+  }
 
   // Đồng bộ hoặc tạo User account khi Admin cập nhật mật khẩu/email
   const targetEmail = (data.email || oldStudent?.email)?.toLowerCase().trim();
@@ -185,7 +239,7 @@ exports.updateStudent = async (id, data) => {
   const updatedStudent = await Student.findByIdAndUpdate(
     id,
     data,
-    { returnDocument: 'after' }
+    { returnDocument: 'after', runValidators: true }
   );
 
   // Đồng bộ thay đổi lớp học
@@ -238,6 +292,19 @@ exports.bulkCreateStudentAccounts = async () => {
 
 exports.deleteStudent = async (id) => {
   const student = await Student.findById(id);
+  if (!student) {
+    throw createHttpError(404, 'Không tìm thấy sinh viên!', 'STUDENT_NOT_FOUND');
+  }
+  const examRecordCount = canQueryModel(ExamStudent, 'countDocuments')
+    ? await ExamStudent.countDocuments({ student: id })
+    : 0;
+  if (examRecordCount > 0) {
+    throw createHttpError(
+      409,
+      `Không thể xóa hồ sơ sinh viên đã có dữ liệu tham gia ${examRecordCount} ca thi trong hệ thống khảo thí!`,
+      'STUDENT_IN_USE'
+    );
+  }
   if (student?.class) {
     await Class.findByIdAndUpdate(student.class, { $pull: { students: id } });
   }

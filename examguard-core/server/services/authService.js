@@ -59,7 +59,10 @@ const loginUser = async (email, password) => {
   }
 
   if (user.status && user.status !== 'active') {
-    throw new Error('Tài khoản đã bị khóa hoặc chưa được kích hoạt');
+    const err = new Error('Tài khoản đã bị khóa hoặc chưa được kích hoạt');
+    err.status = 403;
+    err.code = 'ACCOUNT_LOCKED';
+    throw err;
   }
 
   const isMatch = await bcrypt.compare(password, user.password);
@@ -186,7 +189,10 @@ const refreshToken = async (token) => {
     }
 
     if (user.status && user.status !== 'active') {
-      throw new Error('Tài khoản đã bị khóa');
+      const err = new Error('Tài khoản đã bị khóa');
+      err.status = 403;
+      err.code = 'ACCOUNT_LOCKED';
+      throw err;
     }
 
     // Kiểm tra TokenBlacklist để đảm bảo phiên đã bị thu hồi / đổi mật khẩu / logout không thể làm mới
@@ -227,6 +233,7 @@ const refreshToken = async (token) => {
       },
     };
   } catch (err) {
+    if (err && err.status === 403) throw err;
     throw new Error('Refresh Token không hợp lệ hoặc đã hết hạn');
   }
 };

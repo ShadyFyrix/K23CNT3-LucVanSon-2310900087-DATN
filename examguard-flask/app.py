@@ -68,7 +68,7 @@ def _global_internal_auth_guard():
         return None
     return verify_flask_request()
 
-# Custom JSON Encoder để xử lý datetime, Decimal và ObjectId
+# Custom JSON Encoder để xử lý datetime, timedelta, Decimal và ObjectId
 def serialize_data(data):
     if isinstance(data, list):
         return [serialize_data(item) for item in data]
@@ -76,6 +76,12 @@ def serialize_data(data):
         return {key: serialize_data(val) for key, val in data.items()}
     elif isinstance(data, (datetime.datetime, datetime.date, datetime.time)):
         return data.isoformat()
+    elif isinstance(data, datetime.timedelta):
+        total_seconds = int(data.total_seconds())
+        sign = "-" if total_seconds < 0 else ""
+        hours, remainder = divmod(abs(total_seconds), 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{sign}{hours:02d}:{minutes:02d}:{seconds:02d}"
     elif isinstance(data, Decimal):
         return float(data)
     elif isinstance(data, ObjectId):
@@ -372,6 +378,94 @@ def get_stats():
 # ------------------------------------------------------------------------------
 # 9. ĐỒNG BỘ DỮ LIỆU TỪ MONGODB SANG MYSQL (POLYGLOT PERSISTENCE SYNC)
 # ------------------------------------------------------------------------------
+_DEFAULT_FACE_STATUS_ENUM = ("NOT_ENROLLED", "PENDING_APPROVAL", "APPROVED", "REJECTED")
+_DEFAULT_EXAM_TYPE_ENUM = ("LAB_PC", "BYOD_LAPTOP", "ONLINE_QUIZ")
+_DEFAULT_SESSION_STATUS_ENUM = ("UPCOMING", "ACTIVE", "FINISHED")
+
+
+def _get_mysql_enum_values(cursor, table_name, column_name, default_values):
+    """Inspect INFORMATION_SCHEMA.COLUMNS COLUMN_TYPE for ENUM values with safe fallback."""
+    try:
+        cursor.execute(
+            """
+            SELECT COLUMN_TYPE AS column_type FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = %s
+              AND COLUMN_NAME = %s;
+            """,
+            (table_name, column_name),
+        )
+        row = cursor.fetchone()
+        col_type = None
+        if isinstance(row, dict):
+            col_type = row.get("column_type") or row.get("COLUMN_TYPE")
+        if isinstance(col_type, str) and col_type.lower().startswith("enum("):
+            parsed = re.findall(r"'((?:[^'\\]|\\.|'')*)'", col_type)
+            if parsed:
+                return tuple(v.replace("''", "'") for v in parsed)
+    except Exception:
+        pass
+    return tuple(default_values)
+
+
+def _pick_enum_candidate(candidates, allowed_values):
+    allowed_list = list(allowed_values)
+    allowed_lower = {v.lower(): v for v in allowed_list}
+    for cand in candidates:
+        if cand in allowed_list:
+            return cand
+        matched = allowed_lower.get(str(cand).lower())
+        if matched is not None:
+            return matched
+    return allowed_list[0]
+
+
+def _resolve_face_status(doc, allowed_values):
+    is_registered = bool(
+        doc.get("isFaceRegistered") or doc.get("faceRegistered") or doc.get("isFaceKyc")
+    )
+    raw_status = str(doc.get("faceStatus") or doc.get("face_status") or "").strip().upper()
+
+    if is_registered:
+        candidates = ("APPROVED", "NOT_ENROLLED", "PENDING_APPROVAL", "REJECTED")
+    elif raw_status in ("PENDING", "PENDING_APPROVAL"):
+        candidates = ("PENDING_APPROVAL", "NOT_ENROLLED", "APPROVED", "REJECTED")
+    elif raw_status == "REJECTED":
+        candidates = ("REJECTED", "NOT_ENROLLED", "PENDING_APPROVAL", "APPROVED")
+    elif raw_status == "APPROVED":
+        candidates = ("APPROVED", "NOT_ENROLLED", "PENDING_APPROVAL", "REJECTED")
+    else:
+        candidates = ("NOT_ENROLLED", "PENDING_APPROVAL", "APPROVED", "REJECTED")
+
+    return _pick_enum_candidate(candidates, allowed_values)
+
+
+def _resolve_exam_type(raw_type, allowed_values):
+    raw = str(raw_type or "").strip().upper()
+    if raw in ("LAB_PC", "LAB"):
+        candidates = ("LAB_PC", "ONLINE_QUIZ", "ONLINE_EXAM", "BYOD_LAPTOP")
+    elif raw in ("BYOD_LAPTOP", "BYOD"):
+        candidates = ("BYOD_LAPTOP", "ONLINE_QUIZ", "ONLINE_EXAM", "LAB_PC")
+    elif raw in ("ONLINE_QUIZ", "ONLINE_EXAM", "ONLINE", ""):
+        candidates = ("ONLINE_QUIZ", "ONLINE_EXAM", "LAB_PC", "BYOD_LAPTOP")
+    else:
+        candidates = (raw, "ONLINE_QUIZ", "ONLINE_EXAM", "LAB_PC", "BYOD_LAPTOP")
+    return _pick_enum_candidate(candidates, allowed_values)
+
+
+def _resolve_session_status(raw_status, allowed_values):
+    raw = str(raw_status or "SCHEDULED").strip().upper()
+    if raw in ("IN_PROGRESS", "ONGOING", "ACTIVE"):
+        candidates = ("ACTIVE", "ongoing", "UPCOMING", "scheduled")
+    elif raw in ("COMPLETED", "FINISHED"):
+        candidates = ("FINISHED", "completed", "UPCOMING", "scheduled")
+    elif raw == "CANCELLED":
+        candidates = ("FINISHED", "cancelled", "completed", "UPCOMING", "scheduled")
+    else:
+        candidates = ("UPCOMING", "scheduled", "ACTIVE", "ongoing")
+    return _pick_enum_candidate(candidates, allowed_values)
+
+
 @app.route("/api/flask/sync-from-mongo", methods=["POST"])
 def sync_from_mongo():
     synced_items = {
@@ -404,6 +498,19 @@ def sync_from_mongo():
                 )
                 if (cursor.fetchone() or {}).get("cnt", 0) == 0:
                     cursor.execute(f"ALTER TABLE sinh_vien_ca_thi ADD COLUMN {col_name} {col_def};")
+
+            gv_face_enum = _get_mysql_enum_values(
+                cursor, "giang_vien", "face_status", _DEFAULT_FACE_STATUS_ENUM
+            )
+            sv_face_enum = _get_mysql_enum_values(
+                cursor, "sinh_vien", "face_status", _DEFAULT_FACE_STATUS_ENUM
+            )
+            ca_type_enum = _get_mysql_enum_values(
+                cursor, "ca_thi", "hinh_thuc_thi", _DEFAULT_EXAM_TYPE_ENUM
+            )
+            ca_status_enum = _get_mysql_enum_values(
+                cursor, "ca_thi", "trang_thai_ca", _DEFAULT_SESSION_STATUS_ENUM
+            )
 
             # 1. Đồng bộ Khoa (departments -> khoa)
             dept_map = {}
@@ -467,20 +574,21 @@ def sync_from_mongo():
                 email = str(t.get("email") or (f"{mgv}@examguard.edu.vn" if mgv else "")).strip()
                 if not mgv or not email:
                     continue
-                cursor.execute("SELECT id FROM users WHERE username = %s;", (email,))
+                uname = email[:50]
+                cursor.execute("SELECT id FROM users WHERE username = %s;", (uname,))
                 u = cursor.fetchone()
                 if not u:
                     unusable_hash = f"!disabled_{secrets.token_hex(24)}"
                     cursor.execute(
                         "INSERT INTO users (username, password_hash, role, ho_ten, email) VALUES (%s, %s, 'teacher', %s, %s);",
-                        (email[:50], unusable_hash, name[:100], email[:100]),
+                        (uname, unusable_hash, name[:100], email[:100]),
                     )
                     user_id = cursor.lastrowid
                     synced_items["users"] += 1
                 else:
                     user_id = u["id"]
                 khoa_id = dept_map.get(str(t.get("department") or ""), default_khoa_id)
-                f_status = "APPROVED" if (t.get("isFaceRegistered") or t.get("faceRegistered")) else "PENDING"
+                f_status = _resolve_face_status(t, gv_face_enum)
                 cursor.execute(
                     """
                     INSERT INTO giang_vien (user_id, ma_gv, ho_ten, email, khoa_id, face_status)
@@ -499,13 +607,14 @@ def sync_from_mongo():
                 email = str(s.get("email") or (f"{msv}@sinhvien.edu.vn" if msv else "")).strip()
                 if not msv:
                     continue
-                cursor.execute("SELECT id FROM users WHERE username = %s;", (email,))
+                uname = email[:50]
+                cursor.execute("SELECT id FROM users WHERE username = %s;", (uname,))
                 u = cursor.fetchone()
                 if not u:
                     unusable_hash = f"!disabled_{secrets.token_hex(24)}"
                     cursor.execute(
                         "INSERT INTO users (username, password_hash, role, ho_ten, email) VALUES (%s, %s, 'student', %s, %s);",
-                        (email[:50], unusable_hash, name[:100], email[:100]),
+                        (uname, unusable_hash, name[:100], email[:100]),
                     )
                     user_id = cursor.lastrowid
                     synced_items["users"] += 1
@@ -518,7 +627,7 @@ def sync_from_mongo():
                     or class_map.get(str(raw_class).upper())
                     or default_lop_id
                 )
-                f_status = "APPROVED" if (s.get("isFaceRegistered") or s.get("faceRegistered") or s.get("isFaceKyc")) else "PENDING"
+                f_status = _resolve_face_status(s, sv_face_enum)
                 cursor.execute(
                     """
                     INSERT INTO sinh_vien (user_id, ma_sv, ho_ten, email, lop_id, face_status)
@@ -562,20 +671,15 @@ def sync_from_mongo():
                     continue
                 st_dt = sess.get("startTime") if isinstance(sess.get("startTime"), datetime.datetime) else datetime.datetime.now()
                 en_dt = sess.get("endTime") if isinstance(sess.get("endTime"), datetime.datetime) else st_dt + datetime.timedelta(minutes=60)
-                ex_type = str(sess.get("examType") or "LAB_PC")
-                if ex_type not in ("LAB_PC", "BYOD_LAPTOP", "ONLINE_EXAM"):
-                    ex_type = "ONLINE_EXAM"
-                st_ca = str(sess.get("status") or "SCHEDULED").lower()
-                if st_ca == "in_progress":
-                    st_ca = "ongoing"
-                elif st_ca not in ("scheduled", "ongoing", "completed", "cancelled"):
-                    st_ca = "scheduled"
+                ex_type = _resolve_exam_type(sess.get("examType"), ca_type_enum)
+                st_ca = _resolve_session_status(sess.get("status"), ca_status_enum)
                 cursor.execute(
                     """
                     INSERT INTO ca_thi (ma_ca_thi, ten_ca_thi, hinh_thuc_thi, de_thi_mongo_id, mon_hoc_id, hoc_ky_id, phong_thi_id, ngay_thi, gio_bat_dau, gio_ket_thuc, trang_thai_ca)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON DUPLICATE KEY UPDATE
                       ten_ca_thi = VALUES(ten_ca_thi),
+                      hinh_thuc_thi = VALUES(hinh_thuc_thi),
                       trang_thai_ca = VALUES(trang_thai_ca);
                     """,
                     (
@@ -606,9 +710,9 @@ def sync_from_mongo():
                 sbd = str(es.get("candidateCode") or f"SBD-{sv_id}")[:20]
                 ma_phach = str(es.get("blindCode") or "")[:30] or None
                 seat_label = f"R{es.get('seatRow', 1)}-C{es.get('seatCol', 1)}"
-                mysql_status = status_map.get(str(es.get("status") or "ASSIGNED"), "not_checkin")
+                mysql_status = status_map.get(str(es.get("status") or "ASSIGNED").strip().upper(), "not_checkin")
                 trust = int(es.get("trustScore") if es.get("trustScore") is not None else 100)
-                disc = str(es.get("disciplinePenalty") or "NONE")
+                disc = str(es.get("disciplinePenalty") or "NONE").strip().upper()
                 if disc not in ("NONE", "REPRIMAND_25", "WARNING_50", "SUSPENSION_0"):
                     disc = "NONE"
                 score_val = es.get("officialScore")

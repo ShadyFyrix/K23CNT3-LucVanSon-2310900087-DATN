@@ -83,11 +83,11 @@ export default function Teachers() {
       try {
         const res = await apiClient.delete(`/teachers/${confirmAction.target._id}`);
         if (res.data.success) {
-          toast.success("Đã xóa");
+          toast.success(res.data.message || "Đã xóa hồ sơ giảng viên thành công!");
           fetchTeachers();
         }
-      } catch (error) {
-        toast.error("Lỗi xóa dữ liệu");
+      } catch (error: any) {
+        toast.error(error?.response?.data?.message || "Lỗi xóa dữ liệu");
       } finally {
         setConfirmAction(null);
       }
@@ -195,12 +195,22 @@ export default function Teachers() {
             onChange={e => setSearchTerm(e.target.value)}
           />
         </div>
+        {searchTerm.trim() && (
+          <button
+            type="button"
+            onClick={() => setSearchTerm('')}
+            className="px-3.5 py-2 rounded-full text-xs font-bold text-[var(--color-electric)] bg-[var(--color-electric)]/10 border border-[var(--color-electric)]/25 hover:bg-[var(--color-electric)]/15 transition-colors cursor-pointer shrink-0"
+          >
+            Xóa bộ lọc
+          </button>
+        )}
         <span className="text-xs font-mono tabular-nums font-bold text-slate-500 dark:text-slate-400 px-2 shrink-0">
           {teachers.length} Giảng viên
         </span>
       </motion.div>
 
       {/* ─── 3. TEACHER BENTO CARDS GRID ─── */}
+      <h2 className="sr-only">Danh sách đội ngũ giảng viên</h2>
       {loading ? (
         <div className="flex justify-center py-20"><Loader2 className="w-10 h-10 animate-spin text-[var(--color-azure)]" /></div>
       ) : teachers.length === 0 ? (
@@ -333,12 +343,28 @@ export default function Teachers() {
                   <button
                     type="button"
                     onClick={() => {
+                      const isTeacherKyc = Boolean(
+                        teacher.isFaceKyc ||
+                          teacher.userId?.isFaceRegistered ||
+                          (Array.isArray(teacher.faceEmbedding) && teacher.faceEmbedding.length > 0)
+                      );
+                      const linkedUserId =
+                        typeof teacher.userId === 'object' && teacher.userId?._id
+                          ? teacher.userId._id
+                          : typeof teacher.userId === 'string'
+                          ? teacher.userId
+                          : undefined;
                       setSelectedTeacherForFace({
                         _id: teacher._id,
+                        userId: linkedUserId,
+                        entityType: 'TEACHER',
                         fullName: teacher.fullName,
                         email: teacher.email,
                         department: teacher.department?.name || 'Giảng viên',
-                        code: teacher.teacherCode
+                        code: teacher.teacherCode,
+                        isFaceRegistered: isTeacherKyc,
+                        isFaceKyc: isTeacherKyc,
+                        facePhoto: teacher.facePhoto || teacher.userId?.facePhoto,
                       });
                       setIsFaceModalOpen(true);
                     }}
@@ -413,9 +439,11 @@ export default function Teachers() {
             setSelectedTeacherForFace(null);
           }}
           user={selectedTeacherForFace}
-          onSuccess={() => {
+          onSuccess={(action) => {
             fetchTeachers();
-            toast.success(`Đã cập nhật khuôn mặt cho giảng viên ${selectedTeacherForFace.fullName}!`);
+            if (action !== 'delete') {
+              toast.success(`Đã cập nhật khuôn mặt cho giảng viên ${selectedTeacherForFace.fullName}!`);
+            }
           }}
         />
       )}

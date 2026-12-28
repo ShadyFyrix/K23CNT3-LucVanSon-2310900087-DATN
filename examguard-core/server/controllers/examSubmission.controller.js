@@ -19,6 +19,8 @@ const ExamPaper = require('../models/examPaper.model');
 const ExamViolation = require('../models/examViolation.model');
 const Student = require('../models/student.model');
 const examService = require('../services/exam.service');
+const socketService = require('../services/socket.service');
+const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
 const { isStaffOrAdminUser, verifyCandidateOwnership, isUserAssignedToSession, isExamOfficeUser } = require('../middlewares/examAuth.middleware');
 const { evaluateProctorReadiness } = require('../utils/examSessionSchedule.helper');
 const { recordSessionEvent } = require('../services/examTimeline.service');
@@ -124,6 +126,41 @@ function computeCandidateEndTime(session, examStudent, startTime) {
   const baseEnd = session.endTime ? new Date(session.endTime) : new Date(startTime.getTime() + baseDurationMs);
   const extraMs = Math.max(0, Number(examStudent?.extraTimeMinutes) || 0) * 60 * 1000;
   return new Date(baseEnd.getTime() + extraMs);
+}
+
+function isRetryableMongoWriteError(err) {
+  return Boolean(
+    err &&
+      (err.code === 11000 ||
+        err.code === 112 ||
+        err.name === 'VersionError' ||
+        String(err.message || '').includes('E11000'))
+  );
+}
+
+async function ensureExamSubmissionDoc({ examStudentId, sessionId, studentId }) {
+  let doc = await ExamSubmission.findOne({ examStudent: examStudentId });
+  if (doc) return doc;
+  try {
+    doc = await ExamSubmission.findOneAndUpdate(
+      { examStudent: examStudentId },
+      {
+        $setOnInsert: {
+          examStudent: examStudentId,
+          session: sessionId,
+          student: studentId,
+          answers: {},
+        },
+      },
+      { upsert: true, returnDocument: 'after' }
+    );
+    return doc;
+  } catch (err) {
+    if (isRetryableMongoWriteError(err)) {
+      return await ExamSubmission.findOne({ examStudent: examStudentId });
+    }
+    throw err;
+  }
 }
 
 // Lấy đề thi đã bảo mật (Sanitization Pipeline: XÓA ĐÁP ÁN ĐÚNG & LỜI GIẢI THÍCH)
@@ -544,21 +581,22 @@ exports.getSanitizedQuestions = async (req, res) => {
       });
     }
 
-    // 2B. KIỂM TRA ĐỔI THIẾT BỊ / TRÌNH DUYỆT (Device Session Re-Check-In) & CỔNG CHECK-IN ZERO-KNOWLEDGE
-    const incomingDeviceId = req.headers['x-device-session-id'] || req.query?.deviceSessionId || '';
+    // 2B. KIỂM TRA ĐỔI THIẾT BỊ / TRÌNH DUYỆT / ĐA TAB (Device Session Conflict) & CỔNG CHECK-IN ZERO-KNOWLEDGE
+    const incomingDeviceId = String(req.headers['x-device-session-id'] || req.query?.deviceSessionId || '').trim();
+    const takeoverRequested = req.query?.takeoverDevice === '1' || req.query?.takeoverDevice === 'true';
     const requireCheckInEnabled = config.enableFaceCheckIn !== false;
     const studentHasKyc = Boolean(
       examStudent.student &&
       (examStudent.student.isFaceKyc || (Array.isArray(examStudent.student.faceEmbedding) && examStudent.student.faceEmbedding.length > 0))
     );
 
-    if (
-      requireCheckInEnabled &&
-      examStudent.deviceSessionId &&
-      incomingDeviceId &&
-      incomingDeviceId !== examStudent.deviceSessionId &&
-      ['CHECKED_IN', 'IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status)
-    ) {
+    const isDeviceMismatch =
+      Boolean(examStudent.deviceSessionId) &&
+      Boolean(incomingDeviceId) &&
+      incomingDeviceId !== String(examStudent.deviceSessionId) &&
+      ['CHECKED_IN', 'IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status);
+
+    if (isDeviceMismatch) {
       try {
         await ExamViolation.create({
           session: session._id,
@@ -571,74 +609,151 @@ exports.getSanitizedQuestions = async (req, res) => {
           metadata: {
             previousDeviceId: examStudent.deviceSessionId,
             newDeviceId: incomingDeviceId,
+            takeoverRequested,
           },
         });
       } catch (_) {}
 
-      examStudent.status = 'ASSIGNED';
-      examStudent.deviceSessionId = '';
-      await examStudent.save();
+      if (requireCheckInEnabled) {
+        examStudent.status = 'ASSIGNED';
+        examStudent.deviceSessionId = '';
+        await examStudent.save();
 
-      return res.json({
-        success: true,
-        data: {
+        socketService.emitSessionRevoked(examStudent._id, {
+          candidateCode: examStudent.candidateCode,
+          supersededByDeviceId: incomingDeviceId,
           requireFaceCheckIn: true,
-          deviceChanged: true,
-          isCheckInLocked: Boolean(examStudent.isCheckInLocked),
-          checkInAttemptCount: examStudent.checkInAttemptCount || 0,
-          maxCheckInAttempts: config.maxCheckInAttempts || 3,
-          checkInLockReason: examStudent.checkInLockReason || '',
-          studentHasKyc,
-          biometricMonitorMode: examStudent.biometricMonitorMode || 'KYC_1_TO_1',
-          proctorConfig: config,
-          todaySessions,
-          nextSession,
-          hasActiveExamNow,
-          message: 'Phát hiện đổi thiết bị/trình duyệt giữa giờ thi! Yêu cầu xác thực khuôn mặt 1:1 lại trước khi tiếp tục.',
-          examStudent: {
-            id: examStudent._id,
-            candidateCode: examStudent.candidateCode,
-            seatRow: examStudent.seatRow,
-            seatCol: examStudent.seatCol,
-            seatPin: examStudent.seatPin,
-            trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
-            status: examStudent.status,
+          reason: 'Phát hiện mở bài thi trên tab/thiết bị mới! Phiên làm bài trên tab cũ đã bị thu hồi để xác thực khuôn mặt lại.',
+        });
+
+        return res.json({
+          success: true,
+          data: {
+            requireFaceCheckIn: true,
+            deviceChanged: true,
             isCheckInLocked: Boolean(examStudent.isCheckInLocked),
             checkInAttemptCount: examStudent.checkInAttemptCount || 0,
-          },
-          student: {
-            id: examStudent.student._id,
-            name: examStudent.student.fullName || examStudent.student.name || 'Thí sinh',
-            studentCode: examStudent.student.studentCode,
-            email: examStudent.student.email,
-            className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3',
-            isFaceKyc: studentHasKyc,
-          },
-          session: {
-            id: session._id,
-            code: session.code,
-            title: session.title,
-            examType: session.examType,
+            maxCheckInAttempts: config.maxCheckInAttempts || 3,
+            checkInLockReason: examStudent.checkInLockReason || '',
+            studentHasKyc,
+            biometricMonitorMode: examStudent.biometricMonitorMode || 'KYC_1_TO_1',
             proctorConfig: config,
-            subjectName: session.subject?.name || session.title,
-            durationMinutes,
-            roomCode: session.room?.code || 'ONLINE',
-            roomName: session.room?.name || 'Phòng thi trực tuyến',
-            startTime: startTime.toISOString(),
-            endTime: endTime.toISOString()
-          },
-          examPaper: {
-            id: examPaper._id,
-            code: examPaper.code,
-            title: examPaper.title,
-            paperType: examPaper.paperType || 'STRUCTURED_QUIZ',
-            structureType: examPaper.structureType || 'PURE_MCQ',
-            totalQuestions: examPaper.totalQuestions || (examPaper.questions ? examPaper.questions.length : 0),
-            submissionMode: examPaper.submissionMode || 'OMR_BUBBLE_SHEET'
-          },
-          savedAnswers: {},
-          questions: []
-        }
+            todaySessions,
+            nextSession,
+            hasActiveExamNow,
+            message: 'Phát hiện đổi thiết bị/trình duyệt giữa giờ thi! Yêu cầu xác thực khuôn mặt 1:1 lại trước khi tiếp tục.',
+            examStudent: {
+              id: examStudent._id,
+              candidateCode: examStudent.candidateCode,
+              seatRow: examStudent.seatRow,
+              seatCol: examStudent.seatCol,
+              seatPin: examStudent.seatPin,
+              trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
+              status: examStudent.status,
+              isCheckInLocked: Boolean(examStudent.isCheckInLocked),
+              checkInAttemptCount: examStudent.checkInAttemptCount || 0,
+            },
+            student: {
+              id: examStudent.student._id,
+              name: examStudent.student.fullName || examStudent.student.name || 'Thí sinh',
+              studentCode: examStudent.student.studentCode,
+              email: examStudent.student.email,
+              className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3',
+              isFaceKyc: studentHasKyc,
+            },
+            session: {
+              id: session._id,
+              code: session.code,
+              title: session.title,
+              examType: session.examType,
+              proctorConfig: config,
+              subjectName: session.subject?.name || session.title,
+              durationMinutes,
+              roomCode: session.room?.code || 'ONLINE',
+              roomName: session.room?.name || 'Phòng thi trực tuyến',
+              startTime: startTime.toISOString(),
+              endTime: endTime.toISOString()
+            },
+            examPaper: {
+              id: examPaper._id,
+              code: examPaper.code,
+              title: examPaper.title,
+              paperType: examPaper.paperType || 'STRUCTURED_QUIZ',
+              structureType: examPaper.structureType || 'PURE_MCQ',
+              totalQuestions: examPaper.totalQuestions || (examPaper.questions ? examPaper.questions.length : 0),
+              submissionMode: examPaper.submissionMode || 'OMR_BUBBLE_SHEET'
+            },
+            savedAnswers: {},
+            questions: []
+          }
+        });
+      }
+
+      // Chế độ tắt Face Check-in: chặn mở đề song song trên tab thứ 2 trừ khi xác nhận chuyển phiên (takeoverDevice=1)
+      if (!takeoverRequested) {
+        return res.json({
+          success: true,
+          data: {
+            multiTabConflict: true,
+            deviceChanged: true,
+            proctorConfig: config,
+            todaySessions,
+            nextSession,
+            hasActiveExamNow,
+            message: 'Bài thi đang được mở trên một tab hoặc trình duyệt khác! Vui lòng quay lại tab cũ hoặc xác nhận chuyển phiên làm bài sang tab này (tab cũ sẽ bị khóa ngay lập tức).',
+            examStudent: {
+              id: examStudent._id,
+              candidateCode: examStudent.candidateCode,
+              seatRow: examStudent.seatRow,
+              seatCol: examStudent.seatCol,
+              seatPin: examStudent.seatPin,
+              trustScore: examStudent.trustScore !== undefined ? examStudent.trustScore : 100,
+              status: examStudent.status,
+            },
+            student: {
+              id: examStudent.student._id,
+              name: examStudent.student.fullName || examStudent.student.name || 'Thí sinh',
+              studentCode: examStudent.student.studentCode,
+              email: examStudent.student.email,
+              className: examStudent.student.class?.name || examStudent.student.class?.code || 'K23CNT3',
+              isFaceKyc: studentHasKyc,
+            },
+            session: {
+              id: session._id,
+              code: session.code,
+              title: session.title,
+              examType: session.examType,
+              proctorConfig: config,
+              subjectName: session.subject?.name || session.title,
+              durationMinutes,
+              roomCode: session.room?.code || 'ONLINE',
+              roomName: session.room?.name || 'Phòng thi trực tuyến',
+              startTime: startTime.toISOString(),
+              endTime: endTime.toISOString()
+            },
+            examPaper: {
+              id: examPaper._id,
+              code: examPaper.code,
+              title: examPaper.title,
+              paperType: examPaper.paperType || 'STRUCTURED_QUIZ',
+              structureType: examPaper.structureType || 'PURE_MCQ',
+              totalQuestions: examPaper.totalQuestions || (examPaper.questions ? examPaper.questions.length : 0),
+              submissionMode: examPaper.submissionMode || 'OMR_BUBBLE_SHEET'
+            },
+            savedAnswers: {},
+            questions: []
+          }
+        });
+      }
+
+      // Người dùng xác nhận chuyển phiên sang tab mới -> cập nhật deviceSessionId & khóa tab cũ ngay qua Socket.IO
+      examStudent.deviceSessionId = incomingDeviceId;
+      await examStudent.save();
+      socketService.emitSessionRevoked(examStudent._id, {
+        candidateCode: examStudent.candidateCode,
+        supersededByDeviceId: incomingDeviceId,
+        requireFaceCheckIn: false,
+        reason: 'Phiên làm bài đã được chuyển sang tab/thiết bị mới. Tab cũ đã bị khóa để chống làm bài song song.',
       });
     }
 
@@ -801,9 +916,20 @@ exports.getSanitizedQuestions = async (req, res) => {
         score: q.score,
         options: safeOptions,
         selectionMode: q.selectionMode || 'SINGLE',
+        scoringMode: q.scoringMode || 'ALL_OR_NOTHING',
         minWords: q.minWords,
         submissionMethod: q.submissionMethod || 'TEXT_EDITOR',
         allowAttachment: Boolean(q.allowAttachment),
+        attachments: Array.isArray(q.attachments)
+          ? q.attachments
+              .filter((att) => att && att.fileUrl && att.fileName)
+              .map((att) => ({
+                fileName: att.fileName,
+                fileUrl: att.fileUrl,
+                fileSize: att.fileSize || 0,
+                mimeType: att.mimeType || ''
+              }))
+          : [],
         blankTemplate: q.blankTemplate || '',
         audioUrl: q.audioUrl || null,
         audioName: q.audioName || null,
@@ -840,9 +966,10 @@ exports.getSanitizedQuestions = async (req, res) => {
         examStudent.startedAt = new Date();
         isFirstPaperDelivery = true;
       }
-      if (incomingDeviceId && !examStudent.deviceSessionId) {
-        examStudent.deviceSessionId = String(incomingDeviceId);
-      }
+      studentDocDirty = true;
+    }
+    if (incomingDeviceId && !examStudent.deviceSessionId) {
+      examStudent.deviceSessionId = String(incomingDeviceId);
       studentDocDirty = true;
     }
     if (studentDocDirty) {
@@ -948,7 +1075,7 @@ exports.getSanitizedQuestions = async (req, res) => {
 // Thí sinh auto-save tiến độ bài làm
 exports.saveProgress = async (req, res) => {
   try {
-    const { sessionStudentId, answers } = req.body;
+    const { sessionStudentId, answers } = req.body || {};
     if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
       return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
     }
@@ -965,7 +1092,25 @@ exports.saveProgress = async (req, res) => {
     }
 
     if (!['IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status)) {
-      return res.status(403).json({ success: false, message: 'Bài thi chưa mở, đã nộp hoặc bị khóa!' });
+      return res.status(403).json({
+        success: false,
+        code: 'EXAM_NOT_ACTIVE',
+        status: examStudent.status,
+        message: 'Bài thi chưa mở, đã nộp hoặc bị khóa!'
+      });
+    }
+
+    const saveDeviceId = String(req.headers?.['x-device-session-id'] || req.body?.deviceSessionId || '').trim();
+    if (
+      saveDeviceId &&
+      examStudent.deviceSessionId &&
+      saveDeviceId !== String(examStudent.deviceSessionId)
+    ) {
+      return res.status(409).json({
+        success: false,
+        code: 'SESSION_SUPERSEDED',
+        message: 'Phiên làm bài trên tab này đã bị thu hồi do bài thi đang mở trên tab/thiết bị khác!'
+      });
     }
 
     const session = examStudent.session;
@@ -1013,57 +1158,84 @@ exports.saveProgress = async (req, res) => {
       }
     }
 
-    let submission = await ExamSubmission.findOne({ examStudent: sessionStudentId });
     const incomingAnswers = answers && typeof answers === 'object' ? answers : {};
-    if (!submission) {
-      submission = new ExamSubmission({
-        examStudent: sessionStudentId,
-        session: examStudent.session?._id || examStudent.session,
-        student: examStudent.student?._id || examStudent.student,
-        answers: incomingAnswers
-      });
-    } else {
-      // Bảo toàn metadata tệp niêm phong trên server (storageName, sha256, blindFileName, uploadHistory)
-      // nếu client gửi lại object đáp án tự luận kết hợp file
-      const merged = {};
-      for (const [k, v] of Object.entries(incomingAnswers)) {
-        const prev = submission.answers?.get ? submission.answers.get(k) : submission.answers?.[k];
-        if (
-          prev &&
-          typeof prev === 'object' &&
-          prev.storageName &&
-          v &&
-          typeof v === 'object' &&
-          v.fileUrl &&
-          v.fileUrl === prev.fileUrl
-        ) {
-          merged[k] = {
-            ...prev,
-            ...v,
-            storageName: prev.storageName,
-            sha256: prev.sha256,
-            blindFileName: prev.blindFileName,
-            fileExt: prev.fileExt,
-            filenameRuleMatched: prev.filenameRuleMatched,
-            archiveSummary: prev.archiveSummary,
-            uploadHistory: prev.uploadHistory,
-          };
-        } else {
-          merged[k] = v;
-        }
-      }
-      // Bảo toàn tệp chung toàn bài (__WHOLE_EXAM__) đã niêm phong trên server (cả 1 tệp lẫn mảng files[])
-      // Việc thêm/gỡ tệp chung đi qua endpoint upload/delete riêng để tránh auto-save ghi đè mất storageName.
-      const prevWhole = submission.answers?.get
-        ? submission.answers.get(WHOLE_EXAM_FILE_KEY)
-        : submission.answers?.[WHOLE_EXAM_FILE_KEY];
-      if (normalizeWholeExamFiles(prevWhole).length > 0) {
-        merged[WHOLE_EXAM_FILE_KEY] = prevWhole;
-      }
-      submission.answers = merged;
-    }
+    const sessionRef = examStudent.session?._id || examStudent.session;
+    const studentRef = examStudent.student?._id || examStudent.student;
 
-    await submission.save();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const submission = await ExamSubmission.findOne({ examStudent: sessionStudentId });
+        let merged = incomingAnswers;
+
+        if (submission) {
+          // Bảo toàn các câu hỏi đã lưu trước đó khi client gửi payload cập nhật cục bộ (trừ khi replaceAll === true)
+          const existingAnswersObj =
+            submission.answers instanceof Map
+              ? Object.fromEntries(submission.answers.entries())
+              : submission.answers && typeof submission.answers === 'object'
+              ? { ...submission.answers }
+              : {};
+          merged = req.body?.replaceAll === true ? {} : { ...existingAnswersObj };
+
+          // Bảo toàn metadata tệp niêm phong trên server (storageName, sha256, blindFileName, uploadHistory)
+          // nếu client gửi lại object đáp án tự luận kết hợp file
+          for (const [k, v] of Object.entries(incomingAnswers)) {
+            if (k === WHOLE_EXAM_FILE_KEY) continue;
+            const prev = submission.answers?.get ? submission.answers.get(k) : submission.answers?.[k];
+            if (
+              prev &&
+              typeof prev === 'object' &&
+              prev.storageName &&
+              v &&
+              typeof v === 'object' &&
+              v.fileUrl &&
+              v.fileUrl === prev.fileUrl
+            ) {
+              merged[k] = {
+                ...prev,
+                ...v,
+                storageName: prev.storageName,
+                sha256: prev.sha256,
+                blindFileName: prev.blindFileName,
+                fileExt: prev.fileExt,
+                filenameRuleMatched: prev.filenameRuleMatched,
+                archiveSummary: prev.archiveSummary,
+                uploadHistory: prev.uploadHistory,
+              };
+            } else {
+              merged[k] = v;
+            }
+          }
+          // Bảo toàn tệp chung toàn bài (__WHOLE_EXAM__) đã niêm phong trên server (cả 1 tệp lẫn mảng files[])
+          // Việc thêm/gỡ tệp chung đi qua endpoint upload/delete riêng để tránh auto-save ghi đè mất storageName.
+          const prevWhole = submission.answers?.get
+            ? submission.answers.get(WHOLE_EXAM_FILE_KEY)
+            : submission.answers?.[WHOLE_EXAM_FILE_KEY];
+          if (normalizeWholeExamFiles(prevWhole).length > 0) {
+            merged[WHOLE_EXAM_FILE_KEY] = prevWhole;
+          }
+        }
+
+        await ExamSubmission.findOneAndUpdate(
+          { examStudent: sessionStudentId },
+          {
+            $set: { answers: merged },
+            $setOnInsert: {
+              examStudent: sessionStudentId,
+              session: sessionRef,
+              student: studentRef,
+            },
+          },
+          { upsert: true, returnDocument: 'after' }
+        );
+        break;
+      } catch (writeErr) {
+        if (isRetryableMongoWriteError(writeErr) && attempt < 4) {
+          continue;
+        }
+        throw writeErr;
+      }
+    }
 
     return res.json({ success: true, message: 'Đã tự động lưu bài làm', savedAt: new Date() });
   } catch (error) {
@@ -1097,42 +1269,54 @@ exports.logAudioPlay = async (req, res) => {
     const qDoc = (examPaper?.questions || []).find((q) => String(q._id) === String(questionId));
     const playLimit = Math.max(1, Number(qDoc?.playLimit) || 2);
 
-    let submission = await ExamSubmission.findOne({ examStudent: examStudent._id });
-    if (!submission) {
-      submission = new ExamSubmission({
-        examStudent: examStudent._id,
-        session: session?._id || examStudent.session,
-        student: examStudent.student?._id || examStudent.student,
-        answers: {},
-        audioPlayCounts: new Map()
-      });
+    const qKey = String(questionId).trim();
+    if (!qKey || /[.$\0]/.test(qKey)) {
+      return res.status(400).json({ success: false, message: 'questionId không hợp lệ!' });
     }
 
-    const qKey = String(questionId);
-    const currentCount = Number(
-      submission.audioPlayCounts instanceof Map
-        ? submission.audioPlayCounts.get(qKey)
-        : submission.audioPlayCounts?.[qKey]
-    ) || 0;
+    await ensureExamSubmissionDoc({
+      examStudentId: examStudent._id,
+      sessionId: session?._id || examStudent.session,
+      studentId: examStudent.student?._id || examStudent.student,
+    });
 
-    if (currentCount >= playLimit) {
+    // Cập nhật điều kiện nguyên tử để chống race condition vượt quá playLimit khi gửi nhiều request song song
+    const fieldPath = `audioPlayCounts.${qKey}`;
+    const updatedSubmission = await ExamSubmission.findOneAndUpdate(
+      {
+        examStudent: examStudent._id,
+        $or: [
+          { [fieldPath]: { $exists: false } },
+          { [fieldPath]: { $lt: playLimit } },
+        ],
+      },
+      { $inc: { [fieldPath]: 1 } },
+      { returnDocument: 'after' }
+    );
+
+    if (!updatedSubmission) {
+      const latest = await ExamSubmission.findOne({ examStudent: examStudent._id });
+      const currentCount =
+        Number(
+          latest?.audioPlayCounts?.get
+            ? latest.audioPlayCounts.get(qKey)
+            : latest?.audioPlayCounts?.[qKey]
+        ) || playLimit;
       return res.status(400).json({
         success: false,
         code: 'AUDIO_PLAY_LIMIT_REACHED',
         playCount: currentCount,
         playLimit,
-        message: `Bạn đã dùng hết ${playLimit} lượt nghe cho câu hỏi này!`
+        message: `Bạn đã dùng hết ${playLimit} lượt nghe cho câu hỏi này!`,
       });
     }
 
-    const nextCount = currentCount + 1;
-    if (!submission.audioPlayCounts) submission.audioPlayCounts = new Map();
-    if (typeof submission.audioPlayCounts.set === 'function') {
-      submission.audioPlayCounts.set(qKey, nextCount);
-    } else {
-      submission.audioPlayCounts[qKey] = nextCount;
-    }
-    await submission.save();
+    const nextCount =
+      Number(
+        updatedSubmission.audioPlayCounts?.get
+          ? updatedSubmission.audioPlayCounts.get(qKey)
+          : updatedSubmission.audioPlayCounts?.[qKey]
+      ) || 1;
 
     return res.json({ success: true, playCount: nextCount, playLimit });
   } catch (error) {
@@ -1145,7 +1329,7 @@ const { emitMasterEventAsync } = require('../services/masterWebhook.service');
 // Nộp bài thi & Kích hoạt Chấm Tự Động Trắc Nghiệm Tức Thì (Ủy quyền cho ExamService - SRP & Strategy Pattern)
 exports.submitExam = async (req, res) => {
   try {
-    const { sessionStudentId, answers } = req.body;
+    const { sessionStudentId, answers } = req.body || {};
     if (!sessionStudentId || !mongoose.Types.ObjectId.isValid(String(sessionStudentId))) {
       return res.status(400).json({ success: false, message: 'sessionStudentId không hợp lệ!' });
     }
@@ -1309,24 +1493,69 @@ exports.getStudentExamResult = async (req, res) => {
       : (session.proctorConfig?.externalAppMode === true ? 'WHOLE_EXAM' : 'PER_QUESTION');
     let questionsWithFeedback = [];
 
+    const resolveOfficialAnswers = (qType, qrCorrectAnswer, originalQ) => {
+      const origCorrectAnswers =
+        Array.isArray(originalQ?.correctAnswers) && originalQ.correctAnswers.length > 0
+          ? originalQ.correctAnswers.map(Number).filter((n) => !Number.isNaN(n))
+          : [];
+      let resolvedCorrectAnswer = null;
+      if (qType === 'ESSAY' || qType === 'CODING_PROBLEM') {
+        resolvedCorrectAnswer = null;
+      } else if (qType === 'FILL_IN_BLANK') {
+        resolvedCorrectAnswer = qrCorrectAnswer ?? originalQ?.blankAnswers ?? null;
+      } else if (
+        origCorrectAnswers.length > 0 &&
+        (originalQ?.selectionMode === 'MULTIPLE' ||
+          originalQ?.selectionMode === 'ALTERNATIVE' ||
+          qrCorrectAnswer === null ||
+          qrCorrectAnswer === undefined)
+      ) {
+        resolvedCorrectAnswer = origCorrectAnswers;
+      } else if (qrCorrectAnswer !== null && qrCorrectAnswer !== undefined) {
+        resolvedCorrectAnswer = qrCorrectAnswer;
+      } else if (origCorrectAnswers.length > 0) {
+        resolvedCorrectAnswer = origCorrectAnswers;
+      } else {
+        resolvedCorrectAnswer = originalQ?.correctAnswer ?? null;
+      }
+
+      const resolvedCorrectAnswers =
+        origCorrectAnswers.length > 0
+          ? origCorrectAnswers
+          : Array.isArray(resolvedCorrectAnswer) && qType !== 'FILL_IN_BLANK'
+          ? resolvedCorrectAnswer.map(Number).filter((n) => !Number.isNaN(n))
+          : [];
+
+      return {
+        correctAnswer: resolvedCorrectAnswer,
+        correctAnswers: resolvedCorrectAnswers,
+      };
+    };
+
     if (submission && submission.questionResults && submission.questionResults.length > 0) {
       questionsWithFeedback = submission.questionResults.map((qr, idx) => {
         const originalQ = (examPaper?.questions || []).find(q => q._id && q._id.toString() === (qr.questionId ? qr.questionId.toString() : ''));
         const qStt = qr.stt || originalQ?.stt || idx + 1;
+        const qType = qr.type || originalQ?.type || 'MULTIPLE_CHOICE';
         const maskedAnswer = maskSubmissionAnswerForRole(qr.studentAnswer, {
           isIdentityRevealed,
           blindCode: examStudent.blindCode,
           questionStt: qStt,
           isOwnerStudent,
         });
+        const { correctAnswer, correctAnswers } = resolveOfficialAnswers(qType, qr.correctAnswer, originalQ);
         return {
           stt: qStt,
           questionId: qr.questionId || (originalQ?._id ? originalQ._id.toString() : ''),
-          type: qr.type,
+          type: qType,
           content: originalQ ? originalQ.content : '',
           options: originalQ ? originalQ.options : [],
+          selectionMode: originalQ?.selectionMode || 'SINGLE',
+          scoringMode: originalQ?.scoringMode || 'ALL_OR_NOTHING',
+          codeLanguage: originalQ?.codeLanguage || '',
           studentAnswer: maskedAnswer,
-          correctAnswer: qr.correctAnswer,
+          correctAnswer,
+          correctAnswers,
           isCorrect: qr.isCorrect,
           scoreEarned: qr.scoreEarned,
           maxScore: qr.maxScore,
@@ -1350,14 +1579,20 @@ exports.getStudentExamResult = async (req, res) => {
         });
         let isCorrect = (q.type === 'ESSAY' || q.type === 'CODING_PROBLEM') ? null : false;
         let scoreEarned = 0;
-        if (q.type === 'MULTIPLE_CHOICE') {
-          if (Array.isArray(q.correctAnswer)) {
-            isCorrect = q.correctAnswer.includes(Number(studentChoice));
-          } else {
-            isCorrect = studentChoice !== undefined && studentChoice !== null && Number(studentChoice) === Number(q.correctAnswer);
+        let evalFeedback = '';
+        if (q.type !== 'ESSAY' && q.type !== 'CODING_PROBLEM') {
+          try {
+            const strategy = ScoringStrategyFactory.getStrategy(q.type);
+            const evalResult = strategy.evaluate(q, rawChoice);
+            isCorrect = evalResult.isCorrect;
+            scoreEarned = evalResult.scoreEarned;
+            evalFeedback = evalResult.feedback || '';
+          } catch (_) {
+            isCorrect = false;
+            scoreEarned = 0;
           }
-          scoreEarned = isCorrect ? (q.score || 0.25) : 0;
         }
+        const { correctAnswer, correctAnswers } = resolveOfficialAnswers(q.type, null, q);
 
         return {
           stt: qStt,
@@ -1365,12 +1600,16 @@ exports.getStudentExamResult = async (req, res) => {
           type: q.type,
           content: q.content,
           options: q.options || [],
+          selectionMode: q.selectionMode || 'SINGLE',
+          scoringMode: q.scoringMode || 'ALL_OR_NOTHING',
+          codeLanguage: q.codeLanguage || '',
           studentAnswer: studentChoice,
-          correctAnswer: q.correctAnswer,
+          correctAnswer,
+          correctAnswers,
           isCorrect,
           scoreEarned,
           maxScore: q.score || 0.25,
-          explanation: q.explanation || ''
+          explanation: evalFeedback || q.explanation || ''
         };
       });
     }
@@ -1513,6 +1752,12 @@ exports.getStudentExamSchedule = async (req, res) => {
         : null;
       const isGateOpen = !isEnded && (!openEntryDate || now.getTime() >= openEntryDate.getTime());
 
+      const isPublished = s.gradingStatus === 'PUBLISHED';
+      const resolvedScore =
+        item.officialScore !== null && item.officialScore !== undefined
+          ? item.officialScore
+          : item.adjustedScore;
+
       return {
         id: item._id,
         candidateCode: item.candidateCode,
@@ -1521,7 +1766,7 @@ exports.getStudentExamSchedule = async (req, res) => {
         seatPin: item.seatPin,
         status: item.status,
         trustScore: item.trustScore,
-        officialScore: item.officialScore !== null ? item.officialScore : item.adjustedScore,
+        officialScore: isPublished && resolvedScore !== undefined ? resolvedScore : null,
         earlyCheckInMinutes: sEarlyMin,
         lateLockMinutes: Math.max(1, Number(sCfg.lateLockMinutes || 15)),
         enableEarlyEntryLimit: sCfg.enableEarlyEntryLimit !== false,
@@ -1596,7 +1841,7 @@ exports.uploadSubmissionFile = async (req, res) => {
 
     const examStudent = await ExamStudent.findById(sessionStudentId)
       .populate('session')
-      .populate('student', 'studentCode fullName name email');
+      .populate('student', 'studentCode fullName name email userId user');
     if (!examStudent) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy thí sinh trong ca thi!' });
     }
@@ -1745,14 +1990,13 @@ exports.uploadSubmissionFile = async (req, res) => {
     const storageRelPath = `${relDir}/${finalFileName}`;
     const uploadedAt = new Date().toISOString();
 
-    let submission = await ExamSubmission.findOne({ examStudent: examStudent._id });
-    if (!submission) {
-      submission = new ExamSubmission({
-        examStudent: examStudent._id,
-        session: session._id,
-        student: examStudent.student?._id || examStudent.student,
-        answers: new Map(),
-      });
+    const submission = await ensureExamSubmissionDoc({
+      examStudentId: examStudent._id,
+      sessionId: session._id,
+      studentId: examStudent.student?._id || examStudent.student,
+    });
+    if (!submission.answers) {
+      submission.answers = new Map();
     }
 
     const prevAnswer = submission.answers.get(String(questionId));
@@ -1960,7 +2204,7 @@ exports.downloadSubmissionFile = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Tham số tệp bài nộp không hợp lệ!' });
     }
 
-    const examStudent = await ExamStudent.findById(examStudentId).populate('session');
+    const examStudent = await ExamStudent.findById(examStudentId).populate(['session', 'student']);
     if (!examStudent || !examStudent.session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy bài thi của thí sinh!' });
     }
@@ -1972,7 +2216,7 @@ exports.downloadSubmissionFile = async (req, res) => {
       if (!isStaff) {
         return res.status(403).json({ success: false, message: 'Bạn không có quyền tải bài làm của thí sinh khác!' });
       }
-      if (!isExamOfficeUser(req.user) && !isUserAssignedToSession(req.user, examStudent.session)) {
+      if (!isExamOfficeUser(req.user) && !(await isUserAssignedToSession(req.user, examStudent.session))) {
         return res.status(403).json({
           success: false,
           message: 'Chỉ Giảng viên/Giám thị được phân công ca thi này hoặc Phòng Khảo thí mới được tải tệp bài nộp!',
@@ -2067,7 +2311,7 @@ exports.deleteSubmissionFile = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Tham số xóa tệp không hợp lệ!' });
     }
 
-    const examStudent = await ExamStudent.findById(examStudentId).populate('session');
+    const examStudent = await ExamStudent.findById(examStudentId).populate(['session', 'student']);
     if (!examStudent || !examStudent.session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy bài thi của thí sinh!' });
     }
@@ -2185,6 +2429,13 @@ exports.deleteSubmissionFile = async (req, res) => {
 exports.exportSessionSebConfig = async (req, res) => {
   try {
     const sessionId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(String(sessionId))) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_SESSION_ID',
+        message: 'Mã định danh ca thi không hợp lệ!',
+      });
+    }
     const session = await ExamSession.findById(sessionId).lean();
     if (!session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
@@ -2221,6 +2472,13 @@ function getServerBaseUrl(req) {
 
 exports.exportLockdownKit = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(String(req.params.id))) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_SESSION_ID',
+        message: 'Mã định danh ca thi không hợp lệ!',
+      });
+    }
     const session = await ExamSession.findById(req.params.id).lean();
     if (!session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });

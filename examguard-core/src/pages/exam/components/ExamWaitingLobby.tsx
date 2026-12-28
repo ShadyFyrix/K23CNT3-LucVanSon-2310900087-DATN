@@ -323,6 +323,18 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
               <p className="text-xs text-[var(--color-muted)]">
                 {query.trim() ? 'Thử mã ca, tên môn hoặc tên phòng khác.' : 'Hãy liên hệ với Cán bộ Khảo thí nếu bạn chưa được xếp lịch thi.'}
               </p>
+              {(query.trim() || filterTab !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    setFilterTab('ALL');
+                  }}
+                  className="mt-1 px-4 py-2 rounded-xl text-xs font-bold text-[var(--color-electric)] bg-[var(--color-electric)]/10 border border-[var(--color-electric)]/30 hover:bg-[var(--color-electric)]/15 transition-colors cursor-pointer"
+                >
+                  Xóa bộ lọc
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

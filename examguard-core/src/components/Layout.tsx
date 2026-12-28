@@ -36,6 +36,15 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { ConfirmDialog } from './ConfirmDialog';
 
+export function foldVietnamese(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
 interface NavItem {
   name: string;
   path: string;
@@ -127,6 +136,9 @@ const getRoleDisplayName = (user: any): string => {
       case 'academic':
       case 'giáo vụ':
         return 'Giáo vụ Đào tạo';
+      case 'inspector':
+      case 'thanh tra':
+        return 'Thanh tra Khảo thí';
       default:
         return rawRole;
     }
@@ -209,11 +221,14 @@ export function Layout({ children }: { children: ReactNode }) {
   }, []);
 
   // Xác định danh sách menu theo vai trò người dùng
+  const isAdmin = hasRole('admin') || hasRole('superadmin');
+  const isInspector = hasRole('inspector') && !isAdmin && !hasRole('academic');
+
   const roleNavGroups = useMemo<NavGroup[]>(() => {
     if (loading || !user) return [];
 
-    const isStudent = hasRole('student') && !hasRole('admin');
-    const isTeacher = hasRole('teacher') && !hasRole('admin');
+    const isStudent = hasRole('student') && !isAdmin;
+    const isTeacher = hasRole('teacher') && !isAdmin && !hasRole('academic');
 
     if (isStudent) {
       return [
@@ -230,6 +245,25 @@ export function Layout({ children }: { children: ReactNode }) {
           title: 'Thông tin',
           items: [
             { name: 'Bản tin', path: '/newsfeed', icon: Newspaper, category: 'Thông tin' },
+          ]
+        }
+      ];
+    }
+
+    if (isInspector) {
+      return [
+        {
+          title: 'Tổng quan',
+          items: [
+            { name: 'Tổng quan', path: '/', icon: LayoutDashboard, category: 'Tổng quan' },
+            { name: 'Bản tin', path: '/newsfeed', icon: Newspaper, category: 'Tổng quan' },
+          ]
+        },
+        {
+          title: 'Thanh tra Khảo thí',
+          items: [
+            { name: 'Timeline & Biên bản', path: '/exam-timeline', icon: ClipboardCheck, category: 'Thanh tra' },
+            { name: 'Cổng cá nhân', path: '/student', icon: GraduationCap, category: 'Cá nhân' },
           ]
         }
       ];
@@ -267,8 +301,18 @@ export function Layout({ children }: { children: ReactNode }) {
       ];
     }
 
+    if (!isAdmin) {
+      const adminOnlyPaths = new Set(['/users', '/permissions', '/settings']);
+      return defaultNavGroups
+        .map((group) => ({
+          ...group,
+          items: group.items.filter((item) => !adminOnlyPaths.has(item.path)),
+        }))
+        .filter((group) => group.items.length > 0);
+    }
+
     return defaultNavGroups;
-  }, [user, loading, hasRole]);
+  }, [user, loading, hasRole, isAdmin, isInspector]);
 
   useEffect(() => {
     if (roleNavGroups.length > 0) {
@@ -296,8 +340,18 @@ export function Layout({ children }: { children: ReactNode }) {
     );
 
     if (!paletteSearch.trim()) return actions;
-    const q = paletteSearch.toLowerCase().trim();
-    return actions.filter((a) => a.name.toLowerCase().includes(q) || a.category.toLowerCase().includes(q));
+    const rawQ = paletteSearch.toLowerCase().trim();
+    const foldedQ = foldVietnamese(paletteSearch);
+    return actions.filter((a) => {
+      const nameLow = a.name.toLowerCase();
+      const catLow = a.category.toLowerCase();
+      if (nameLow.includes(rawQ) || catLow.includes(rawQ)) return true;
+      return (
+        foldVietnamese(a.name).includes(foldedQ) ||
+        foldVietnamese(a.category).includes(foldedQ) ||
+        foldVietnamese(a.path).includes(foldedQ)
+      );
+    });
   }, [roleNavGroups, paletteSearch, isDark]);
 
   // Giữ activeIndex hợp lệ và cuộn theo bàn phím
@@ -353,6 +407,20 @@ export function Layout({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex h-screen overflow-hidden font-sans relative bg-[var(--color-paper)] text-[var(--color-ink)]">
+      {/* Skip-to-Content Link for Keyboard Navigation */}
+      <a
+        href="#main-content"
+        onClick={(e) => {
+          const mainEl = document.getElementById('main-content');
+          if (mainEl) {
+            e.preventDefault();
+            mainEl.focus();
+          }
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-[var(--color-accent)] focus:text-white focus:text-xs focus:font-bold focus:shadow-lg"
+      >
+        Bỏ qua điều hướng tới nội dung chính
+      </a>
 
       {/* ── LOGOUT DIALOG ── */}
       <ConfirmDialog
@@ -609,7 +677,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   {user?.fullName || 'Quản trị'}
                 </p>
                 <p className="text-[10.5px] text-[var(--color-rail-muted)] truncate">
-                  {hasRole('admin') ? 'Ban Khảo thí' : getRoleDisplayName(user)}
+                  {isAdmin ? 'Ban Khảo thí' : getRoleDisplayName(user)}
                 </p>
               </div>
             )}
@@ -787,9 +855,11 @@ export function Layout({ children }: { children: ReactNode }) {
             <div className="hidden lg:inline-flex eg-state-cell eg-state-cell--safe font-mono">
               <span className="h-1.5 w-1.5 rounded-full bg-current" />
               <span>
-                {hasRole('student') && !hasRole('admin')
+                {hasRole('student') && !isAdmin
                   ? 'Thí sinh · Sẵn sàng'
-                  : hasRole('teacher') && !hasRole('admin')
+                  : isInspector
+                  ? 'Thanh tra · Kết nối'
+                  : hasRole('teacher') && !isAdmin && !hasRole('academic')
                   ? 'Giám thị 3D · Kết nối'
                   : 'Cụm khảo thí · Kết nối'}
               </span>
@@ -859,7 +929,11 @@ export function Layout({ children }: { children: ReactNode }) {
         </header>
 
         {/* Scrollable Page Body */}
-        <main className="flex-1 overflow-y-auto pt-14 md:pt-0 bg-[var(--color-paper)] transition-colors duration-200">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex-1 overflow-y-auto pt-14 md:pt-0 bg-[var(--color-paper)] transition-colors duration-200 focus:outline-none"
+        >
           <div className="w-full max-w-[1600px] mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
             {children}
           </div>

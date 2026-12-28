@@ -72,6 +72,18 @@ export function ExamRoom3D({
   const [hoveredDesk, setHoveredDesk] = useState<any>(null);
   const [mousePos, setMousePos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
+  // Refs đồng bộ cho vòng lặp requestAnimationFrame (tránh stale React closure trong animate())
+  const cameraModeRef = useRef<'OVERVIEW' | 'PROCTOR' | 'CCTV' | 'FREE'>(cameraMode);
+  const autoRotateRef = useRef<boolean>(autoRotate);
+
+  useEffect(() => {
+    cameraModeRef.current = cameraMode;
+  }, [cameraMode]);
+
+  useEffect(() => {
+    autoRotateRef.current = autoRotate;
+  }, [autoRotate]);
+
   // Map vị trí sinh viên
   const seatMap = useMemo(() => {
     const map: Record<string, StudentSeat> = {};
@@ -289,17 +301,22 @@ export function ExamRoom3D({
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
 
-      // Tự động xoay nếu bật
-      if (autoRotate && cameraMode === 'FREE') {
-        sphericalRef.current.theta += 0.003;
+      const currentMode = cameraModeRef.current;
+      const isRotating = autoRotateRef.current;
+
+      // Tự động xoay khi bật ở chế độ toàn cảnh / tự do
+      if (isRotating && (currentMode === 'OVERVIEW' || currentMode === 'FREE')) {
+        sphericalRef.current.theta += 0.004;
       }
 
-      // Cập nhật vị trí camera từ spherical coordinates
-      if (cameraMode === 'FREE' || cameraMode === 'OVERVIEW') {
+      // Chỉ cập nhật camera từ spherical coordinates khi ở FREE/OVERVIEW; giữ nguyên vị trí preset PROCTOR/CCTV
+      if (currentMode === 'FREE' || currentMode === 'OVERVIEW') {
         const { radius, theta, phi } = sphericalRef.current;
         camera.position.x = radius * Math.sin(phi) * Math.sin(theta);
         camera.position.y = radius * Math.cos(phi);
         camera.position.z = radius * Math.sin(phi) * Math.cos(theta);
+        camera.lookAt(targetLookAtRef.current);
+      } else {
         camera.lookAt(targetLookAtRef.current);
       }
 
@@ -523,6 +540,8 @@ export function ExamRoom3D({
 
   // ── XỬ LÝ CHỌN GÓC CAMERA CÀI SẴN (CAMERA PRESETS) ──
   const setCameraPreset = (mode: 'OVERVIEW' | 'PROCTOR' | 'CCTV' | 'FREE') => {
+    cameraModeRef.current = mode;
+    autoRotateRef.current = false;
     setCameraMode(mode);
     setAutoRotate(false);
 
@@ -532,17 +551,16 @@ export function ExamRoom3D({
     } else if (mode === 'PROCTOR') {
       // Góc nhìn từ bục giảng giám thị nhìn xuống toàn bộ lớp học
       const roomLength = rows * 3.0 + 10;
-      sphericalRef.current = { radius: 2.5, theta: 0, phi: Math.PI / 2.2 };
       cameraRef.current?.position.set(0, 3.2, -roomLength / 2 + 3.5);
-      cameraRef.current?.lookAt(0, 1.2, 5);
       targetLookAtRef.current.set(0, 1.2, 5);
+      cameraRef.current?.lookAt(targetLookAtRef.current);
     } else if (mode === 'CCTV') {
       // Góc nhìn Camera an ninh CCTV trên cao góc phòng
       const roomWidth = cols * 2.8 + 8;
       const roomLength = rows * 3.0 + 10;
       cameraRef.current?.position.set(-roomWidth / 2 + 1, 9.5, -roomLength / 2 + 1);
-      cameraRef.current?.lookAt(0, 1.0, 2);
       targetLookAtRef.current.set(0, 1.0, 2);
+      cameraRef.current?.lookAt(targetLookAtRef.current);
     }
   };
 
@@ -550,7 +568,10 @@ export function ExamRoom3D({
   const handleMouseDown = (e: React.MouseEvent) => {
     isDraggingRef.current = true;
     prevMouseRef.current = { x: e.clientX, y: e.clientY };
-    if (cameraMode !== 'FREE') setCameraMode('FREE');
+    if (cameraModeRef.current !== 'FREE') {
+      cameraModeRef.current = 'FREE';
+      setCameraMode('FREE');
+    }
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
@@ -678,7 +699,17 @@ export function ExamRoom3D({
           type="button"
           aria-pressed={autoRotate}
           aria-label={autoRotate ? 'Dừng xoay phòng 3D tự động' : 'Bật xoay phòng 3D tự động'}
-          onClick={() => setAutoRotate(!autoRotate)}
+          onClick={() => {
+            const next = !autoRotateRef.current;
+            autoRotateRef.current = next;
+            setAutoRotate(next);
+            if (next && (cameraModeRef.current === 'PROCTOR' || cameraModeRef.current === 'CCTV')) {
+              cameraModeRef.current = 'OVERVIEW';
+              setCameraMode('OVERVIEW');
+              sphericalRef.current = { radius: 25, theta: Math.PI / 4, phi: Math.PI / 3.2 };
+              targetLookAtRef.current.set(0, 0, 0);
+            }
+          }}
           className={`min-w-[34px] min-h-[34px] p-1.5 flex items-center justify-center rounded-xl text-xs font-bold transition cursor-pointer ${
             autoRotate ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40' : 'text-slate-300 hover:text-white hover:bg-slate-800'
           }`}

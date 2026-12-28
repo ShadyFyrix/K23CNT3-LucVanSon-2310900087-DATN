@@ -4,11 +4,11 @@ import { toast } from 'react-hot-toast';
 import {
   User, GraduationCap, DollarSign, Globe, Landmark,
   MapPin, Award, Github, Linkedin, Shield,
-  Clock, KeyRound, Eye, EyeOff, ShieldCheck
+  Clock, KeyRound, Eye, EyeOff, ShieldCheck, Loader2
 } from 'lucide-react';
 
 interface TeacherFormProps {
-  onSubmit: (data: any) => void;
+  onSubmit: (data: any) => void | Promise<void>;
   onCancel: () => void;
   initialData?: any;
 }
@@ -40,8 +40,10 @@ export function TeacherForm({ onSubmit, onCancel, initialData }: TeacherFormProp
   const [showPassword, setShowPassword] = useState(false);
   const [showAvatarUrlInput, setShowAvatarUrlInput] = useState(false);
   const [avatarUrlDraft, setAvatarUrlDraft] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -107,8 +109,9 @@ export function TeacherForm({ onSubmit, onCancel, initialData }: TeacherFormProp
     }
   }, [initialData]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || isSubmitting) return;
 
     const specArray = typeof formData.specialization === 'string'
       ? formData.specialization.split(',')
@@ -139,7 +142,14 @@ export function TeacherForm({ onSubmit, onCancel, initialData }: TeacherFormProp
       delete payload.birthday;
     }
 
-    onSubmit(payload);
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      await onSubmit(payload);
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   const SectionTitle = ({ icon: Icon, title }: any) => (
@@ -417,9 +427,16 @@ export function TeacherForm({ onSubmit, onCancel, initialData }: TeacherFormProp
 
       {/* FOOTER BUTTONS */}
       <div className="flex gap-3 pt-6 border-t border-slate-200 dark:border-slate-800 sticky bottom-0 bg-white dark:bg-slate-900 z-10">
-        <button type="button" onClick={onCancel} className="flex-1 py-3.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold rounded-2xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer">Hủy bỏ</button>
-        <button type="submit" className="flex-[2] py-3.5 bg-indigo-600 text-white font-bold rounded-2xl shadow-xl hover:bg-indigo-700 transition-all cursor-pointer">
-          {initialData ? 'Cập nhật hồ sơ' : 'Kích hoạt giảng viên mới'}
+        <button type="button" onClick={onCancel} disabled={isSubmitting} className="flex-1 py-3.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold rounded-2xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-all cursor-pointer disabled:opacity-50">Hủy bỏ</button>
+        <button type="submit" disabled={isSubmitting} className="flex-[2] py-3.5 bg-indigo-600 text-white font-bold rounded-2xl shadow-xl hover:bg-indigo-700 transition-all cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2">
+          {isSubmitting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Đang lưu...</span>
+            </>
+          ) : (
+            initialData ? 'Cập nhật hồ sơ' : 'Kích hoạt giảng viên mới'
+          )}
         </button>
       </div>
     </form>

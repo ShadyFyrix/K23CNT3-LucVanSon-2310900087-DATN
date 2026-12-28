@@ -27,7 +27,7 @@ const connectDB = async () => {
     const conn = await mongoose.connect(mongoUri);
     console.log(`✅ MongoDB connected [${conn.connection.name}]:`, conn.connection.host);
 
-    // Đảm bảo 4 vai trò cốt lõi tồn tại (không ghi đè quyền đã tùy chỉnh hay xóa custom role)
+    // Đảm bảo 5 vai trò cốt lõi tồn tại (không ghi đè quyền đã tùy chỉnh hay xóa custom role)
     await seedRolesAndBlueprintData();
 
   } catch (error) {
@@ -76,6 +76,12 @@ const DEFAULT_ROLES = [
     isSystem: true
   },
   {
+    name: 'inspector',
+    description: 'Thanh tra Khảo thí — Giám sát Timeline ca thi, rà soát biên bản kiểm tra và hậu kiểm vi phạm',
+    permissions: ['dashboard.view', 'reports.view', 'exams.view', 'posts.view'],
+    isSystem: true
+  },
+  {
     name: 'student',
     description: 'Sinh viên — Đăng ký Face ID (KYC), xem lịch thi, check-in, làm bài thi và tra cứu kết quả',
     permissions: [
@@ -98,10 +104,40 @@ const seedRolesAndBlueprintData = async () => {
     for (const rData of DEFAULT_ROLES) {
       let existingRole = await Role.findOne({ name: rData.name });
       if (!existingRole) {
+        existingRole = await Role.findOne({ name: { $regex: new RegExp(`^${rData.name}$`, 'i') } });
+      }
+      if (!existingRole) {
         existingRole = await Role.create(rData);
         console.log(`✨ Đã tạo Vai trò [${rData.name}]: ${rData.description}`);
+      } else if (rData.isSystem && !existingRole.isSystem) {
+        existingRole.isSystem = true;
+        if (!existingRole.description && rData.description) {
+          existingRole.description = rData.description;
+        }
+        if (typeof existingRole.save === 'function') {
+          await existingRole.save();
+        }
+        console.log(`🔒 Đã đồng bộ cờ isSystem=true cho Vai trò hệ thống [${rData.name}]`);
       }
       roleMap[rData.name] = existingRole;
+    }
+
+    // Đảm bảo index teacherCode_1 trên collection teachers là unique + sparse (chống chèn trùng mã GV từ index cũ)
+    try {
+      if (mongoose.connection.readyState === 1 && Teacher?.collection && typeof Teacher.collection.indexes === 'function') {
+        const existingIndexes = await Teacher.collection.indexes();
+        const tcIdx = existingIndexes.find((idx) => idx.name === 'teacherCode_1');
+        if (tcIdx && !tcIdx.unique) {
+          await Teacher.collection.dropIndex('teacherCode_1');
+          await Teacher.collection.createIndex(
+            { teacherCode: 1 },
+            { name: 'teacherCode_1', unique: true, sparse: true }
+          );
+          console.log('🔒 Đã nâng cấp index teacherCode_1 trên teachers thành unique + sparse');
+        }
+      }
+    } catch (idxErr) {
+      console.warn('⚠️ Không thể kiểm tra/nâng cấp index teacherCode_1:', idxErr.message);
     }
 
     // Chỉ seed tài khoản & dữ liệu mẫu khi KHÔNG ở production và có bật ENABLE_DEMO_SEED=true
@@ -452,5 +488,8 @@ const seedRolesAndBlueprintData = async () => {
     console.error("❌ Lỗi khởi tạo dữ liệu ExamGuard AI:", err);
   }
 };
+
+connectDB.DEFAULT_ROLES = DEFAULT_ROLES;
+connectDB.seedRolesAndBlueprintData = seedRolesAndBlueprintData;
 
 module.exports = connectDB;

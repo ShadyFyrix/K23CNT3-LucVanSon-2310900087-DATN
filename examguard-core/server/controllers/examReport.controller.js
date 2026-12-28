@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const ExamSession = require('../models/examSession.model');
+const Teacher = require('../models/teacher.model');
 const ExamReportVersion = require('../models/examReportVersion.model');
 const ConsolidatedReport = require('../models/consolidatedReport.model');
 const {
@@ -24,7 +25,7 @@ const {
   verifyOoxmlSignatures,
   sha256Hex,
 } = require('../services/ooxmlSignature.service');
-const { getOrCreateTestCA } = require('../services/testCert.service');
+const { getOrCreateTestCA, repairUtf8Mojibake } = require('../services/testCert.service');
 const socketService = require('../services/socket.service');
 
 const REPORTS_DIR = path.join(__dirname, '..', '..', 'uploads', 'exam-reports');
@@ -76,40 +77,82 @@ exports.getTimelineData = async (req, res) => {
       ? [String(req.query.sessionId).trim()]
       : [];
 
-    let targetSessionIds = rawIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+    let targetSessionIds = [];
 
-    if (targetSessionIds.length === 0) {
-      // Default: list recent sessions accessible to current user
-      const filter = isExamOfficeUser(req.user)
-        ? {}
-        : {
-            $or: [
-              { proctor1: req.user._id },
-              { proctor2: req.user._id },
-              { inspector: req.user._id },
-            ],
-          };
+    if (rawIds.length > 0) {
+      const invalidIds = rawIds.filter((id) => !mongoose.Types.ObjectId.isValid(id));
+      if (invalidIds.length > 0) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_SESSION_ID',
+          message: 'Mã định danh ca thi trên đường dẫn không hợp lệ!',
+        });
+      }
+
+      const foundSessions = await ExamSession.find({ _id: { $in: rawIds } })
+        .select('proctor1 proctor2 inspector code')
+        .lean();
+
+      if (foundSessions.length === 0) {
+        return res.status(404).json({
+          success: false,
+          code: 'SESSION_NOT_FOUND',
+          message: 'Không tìm thấy ca thi tương ứng với mã định danh yêu cầu!',
+        });
+      }
+
+      if (!isExamOfficeUser(req.user)) {
+        for (const s of foundSessions) {
+          const ok = await isUserAssignedToSession(req.user, s);
+          if (!ok) {
+            return res.status(403).json({
+              success: false,
+              code: 'PROCTOR_NOT_ASSIGNED',
+              message: `Bạn không được phân công vào ca thi ${s.code} nên không có quyền xem dữ liệu chi tiết.`,
+            });
+          }
+        }
+      }
+
+      targetSessionIds = foundSessions.map((s) => String(s._id));
+    } else {
+      // Default (không truyền sessionId): liệt kê tối đa 10 ca thi gần nhất mà người dùng có quyền xem
+      let filter = {};
+      if (!isExamOfficeUser(req.user)) {
+        const candidateIds = [req.user?._id, req.user?.id, req.user?.teacherId]
+          .filter((x) => x && mongoose.Types.ObjectId.isValid(x))
+          .map((x) => new mongoose.Types.ObjectId(String(x)));
+        try {
+          if (req.user) {
+            const teacherOr = [];
+            if (req.user._id && mongoose.Types.ObjectId.isValid(req.user._id)) {
+              teacherOr.push({ userId: req.user._id });
+            }
+            if (req.user.email) {
+              teacherOr.push({ email: String(req.user.email).trim().toLowerCase() });
+              teacherOr.push({ email: req.user.email });
+            }
+            if (teacherOr.length > 0) {
+              const tDoc = await Teacher.findOne({ $or: teacherOr }).select('_id').lean();
+              if (tDoc?._id) candidateIds.push(new mongoose.Types.ObjectId(String(tDoc._id)));
+            }
+          }
+        } catch (_) {}
+
+        filter = {
+          $or: [
+            { proctor1: { $in: candidateIds } },
+            { proctor2: { $in: candidateIds } },
+            { inspector: { $in: candidateIds } },
+          ],
+        };
+      }
       const recent = await ExamSession.find(filter)
         .sort({ startTime: -1 })
         .limit(10)
         .select('_id')
         .lean();
       targetSessionIds = recent.map((s) => String(s._id));
-    } else if (!isExamOfficeUser(req.user)) {
-      // Strictly verify every requested session is assigned to this user
-      const sessions = await ExamSession.find({ _id: { $in: targetSessionIds } })
-        .select('proctor1 proctor2 inspector code')
-        .lean();
-      for (const s of sessions) {
-        const ok = await isUserAssignedToSession(req.user, s);
-        if (!ok) {
-          return res.status(403).json({
-            success: false,
-            code: 'PROCTOR_NOT_ASSIGNED',
-            message: `Bạn không được phân công vào ca thi ${s.code} nên không có quyền xem dữ liệu chi tiết.`,
-          });
-        }
-      }
     }
 
     const dataset = await buildCanonicalDatasetForSessions(targetSessionIds);
@@ -153,6 +196,15 @@ exports.listSessionReportVersions = async (req, res) => {
       .select('-snapshotData')
       .lean();
 
+    const normalizedVersions = versions.map((v) => ({
+      ...v,
+      signatures: (v.signatures || []).map((s) => ({
+        ...s,
+        certSubject: repairUtf8Mojibake(s.certSubject),
+        certIssuer: repairUtf8Mojibake(s.certIssuer),
+      })),
+    }));
+
     const session = await ExamSession.findById(sessionId)
       .populate('proctor1', 'fullName name email')
       .populate('proctor2', 'fullName name email')
@@ -164,7 +216,7 @@ exports.listSessionReportVersions = async (req, res) => {
       data: {
         session,
         readiness: evaluateProctorReadiness(session),
-        versions,
+        versions: normalizedVersions,
       },
     });
   } catch (error) {
@@ -1094,7 +1146,7 @@ exports.publicVerifyByQrToken = async (req, res) => {
             signedAt: s.signedAt,
             signedAtVn: formatVnDateTime(s.signedAt),
             providerType: s.providerType,
-            certSubject: s.certSubject,
+            certSubject: repairUtf8Mojibake(s.certSubject),
             certSerial: s.certSerial,
           })),
         },
@@ -1139,7 +1191,7 @@ exports.publicVerifyByQrToken = async (req, res) => {
                   signedAt: consolidated.signature.signedAt,
                   signedAtVn: formatVnDateTime(consolidated.signature.signedAt),
                   providerType: consolidated.signature.providerType,
-                  certSubject: consolidated.signature.certSubject,
+                  certSubject: repairUtf8Mojibake(consolidated.signature.certSubject),
                   certSerial: consolidated.signature.certSerial,
                 },
               ]

@@ -494,9 +494,11 @@ export default function StudentDashboard() {
                     <div>
                       <div className="text-[11px] uppercase font-semibold text-[var(--color-muted)]">Điểm chính thức</div>
                       <div className="text-2xl font-bold text-[var(--color-electric)] mt-0.5 font-mono tabular-nums">
-                        {item.officialScore !== null && item.officialScore !== undefined
-                          ? `${item.officialScore.toFixed(1)} / 10`
-                          : 'Đang chấm'}
+                        {item.session?.gradingStatus === 'PUBLISHED' &&
+                        item.officialScore !== null &&
+                        item.officialScore !== undefined
+                          ? `${Number(item.officialScore).toFixed(1)} / 10`
+                          : 'Chờ công bố'}
                       </div>
                     </div>
                     {item.trustScore !== undefined && (

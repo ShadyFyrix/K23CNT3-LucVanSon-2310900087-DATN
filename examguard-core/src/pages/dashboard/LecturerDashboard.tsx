@@ -44,7 +44,7 @@ export default function LecturerDashboard() {
     try {
       setLoading(true);
       const [sessionsRes, papersRes] = await Promise.allSettled([
-        apiClient.get('/exams/sessions'),
+        apiClient.get('/exams/sessions?assignedToMe=1'),
         apiClient.get('/exams/papers')
       ]);
 

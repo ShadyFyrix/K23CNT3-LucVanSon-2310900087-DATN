@@ -432,9 +432,9 @@ export default function ExamSessions() {
           <div className="lg:col-span-7 bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="text-base sm:text-lg font-bold tracking-[-0.015em] text-[var(--color-ink)] truncate">
+                <h2 className="text-base sm:text-lg font-bold tracking-[-0.015em] text-[var(--color-ink)] truncate">
                   {activeSession?.subject?.name || activeSession?.title || 'Chưa có ca thi đang mở'}
-                </h3>
+                </h2>
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1 text-xs text-[var(--color-ink-2)]">
                   <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink)]">
                     <Monitor className="w-3.5 h-3.5 text-[var(--color-electric)]" aria-hidden="true" />
@@ -637,7 +637,10 @@ export default function ExamSessions() {
             onEndSession={(s) => setConfirmEndSession(s)}
           />
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-4">
+            <h2 className="text-sm font-bold text-[var(--color-ink)]">
+              Danh sách ca thi ({filtered.length})
+            </h2>
             {loading ? (
               <div className="py-20 text-center text-[var(--color-ink-2)]">
                 <Loader2 className="w-8 h-8 mx-auto mb-2 text-cyan-600 dark:text-cyan-400 animate-spin" aria-hidden="true" />
@@ -682,19 +685,19 @@ export default function ExamSessions() {
                             >
                               {s.examType === 'ONLINE_QUIZ' ? (
                                 <>
-                                  <Zap className="w-3 h-3 text-amber-600 dark:text-amber-400" aria-hidden="true" /> QUIZ
+                                  <Zap className="w-3 h-3 text-amber-600 dark:text-amber-400" aria-hidden="true" /> Đấu trường
                                 </>
                               ) : s.examType === 'BYOD_LAPTOP' ? (
                                 <>
-                                  <Laptop className="w-3 h-3 text-purple-700 dark:text-purple-400" aria-hidden="true" /> BYOD
+                                  <Laptop className="w-3 h-3 text-purple-700 dark:text-purple-400" aria-hidden="true" /> Laptop
                                 </>
                               ) : s.examType === 'ONLINE_EXAM' ? (
                                 <>
-                                  <Globe className="w-3 h-3 text-cyan-700 dark:text-cyan-400" aria-hidden="true" /> ONLINE
+                                  <Globe className="w-3 h-3 text-cyan-700 dark:text-cyan-400" aria-hidden="true" /> Trực tuyến
                                 </>
                               ) : (
                                 <>
-                                  <Monitor className="w-3 h-3 text-blue-700 dark:text-[var(--color-azure)]" aria-hidden="true" /> LAB
+                                  <Monitor className="w-3 h-3 text-blue-700 dark:text-[var(--color-azure)]" aria-hidden="true" /> Phòng máy
                                 </>
                               )}
                             </span>
@@ -705,7 +708,7 @@ export default function ExamSessions() {
                           </span>
                         </div>
 
-                        <h3 className="text-base font-bold text-[var(--color-ink)] group-hover:text-blue-700 dark:group-hover:text-sky-200 transition-colors line-clamp-1">
+                        <h3 className="text-base font-bold text-[var(--color-ink)] group-hover:text-blue-700 dark:group-hover:text-sky-200 transition-colors line-clamp-1" title={s.title}>
                           {s.title}
                         </h3>
 
