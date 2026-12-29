@@ -1,4 +1,5 @@
 const AuditLog = require('../models/auditLog.model');
+const { normalizePagination } = require('../configs/envValidator');
 
 /**
  * Ghi log một thao tác. Hàm này KHÔNG throw error để không làm gián đoạn main flow.
@@ -56,7 +57,11 @@ const logActivity = async (data) => {
  * @param {string|null} startDate - filter từ ngày (ISO string)
  * @param {string|null} endDate - filter đến ngày (ISO string)
  */
-const getLogs = async ({ page = 1, limit = 20, action = null, startDate = null, endDate = null }) => {
+const getLogs = async ({ page: rawPage = 1, limit: rawLimit = 20, action = null, startDate = null, endDate = null } = {}) => {
+  const { page, limit, skip } = normalizePagination(rawPage, rawLimit, {
+    defaultLimit: 20,
+    maxLimit: 200,
+  });
   const query = {};
 
   if (action) {
@@ -65,15 +70,29 @@ const getLogs = async ({ page = 1, limit = 20, action = null, startDate = null, 
 
   if (startDate || endDate) {
     query.createdAt = {};
-    if (startDate) query.createdAt.$gte = new Date(startDate);
+    if (startDate) {
+      const start = new Date(startDate);
+      if (Number.isNaN(start.getTime())) {
+        const err = new Error('Tham số startDate không đúng định dạng ngày hợp lệ!');
+        err.status = 400;
+        err.code = 'INVALID_START_DATE';
+        throw err;
+      }
+      query.createdAt.$gte = start;
+    }
     if (endDate) {
       const end = new Date(endDate);
+      if (Number.isNaN(end.getTime())) {
+        const err = new Error('Tham số endDate không đúng định dạng ngày hợp lệ!');
+        err.status = 400;
+        err.code = 'INVALID_END_DATE';
+        throw err;
+      }
       end.setHours(23, 59, 59, 999);
       query.createdAt.$lte = end;
     }
   }
 
-  const skip = (page - 1) * limit;
   const total = await AuditLog.countDocuments(query);
   const logs = await AuditLog.find(query)
     .sort({ createdAt: -1 })

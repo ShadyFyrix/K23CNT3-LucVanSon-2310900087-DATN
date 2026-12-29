@@ -492,7 +492,7 @@ function registerQuizArenaHandlers(io, socket) {
     if (!arena || !arena.rules.enablePowerUps || arena.status !== 'QUESTION_ACTIVE') return;
 
     const p = arena.participants.get(socket.arenaStudentId);
-    if (!p || p.usedPowerUps.includes(powerUpType)) return;
+    if (!p || p.isKnockedOut || p.answeredCurrent || p.usedPowerUps.includes(powerUpType)) return;
 
     const q = arena.questions[arena.currentQuestionIndex];
     if (!q) return;

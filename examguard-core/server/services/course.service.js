@@ -5,7 +5,7 @@ const Course = require('../models/course.model');
 const ClassModel = require('../models/class.model');
 const ExamPaper = require('../models/examPaper.model');
 const ExamSession = require('../models/examSession.model');
-const { escapeRegex } = require('../configs/envValidator');
+const { escapeRegex, normalizePagination } = require('../configs/envValidator');
 const { createHttpError } = require('../utils/httpError.helper');
 
 function canQueryModel(Model, method = 'countDocuments') {
@@ -28,18 +28,24 @@ exports.createCourse = async (data) => {
   return await Course.create(sanitizeCoursePayload(data));
 };
 
-exports.getCourses = async(query)=>{
-  const { page = 1, limit = 20, search = '', status, category } = query;
+exports.getCourses = async(query = {})=>{
+  const { search = '', status, category } = query;
+  const { page, limit, skip } = normalizePagination(query.page, query.limit, {
+    defaultLimit: 20,
+    maxLimit: 200,
+  });
 
   const filter = {};
 
   // 1. Tìm kiếm theo Tên HOẶC Mã khóa học
   if (search) {
     const safeSearch = escapeRegex(search);
-    filter.$or = [
-      { name: { $regex: safeSearch, $options: 'i' } },
-      { courseCode: { $regex: safeSearch, $options: 'i' } }
-    ];
+    if (safeSearch) {
+      filter.$or = [
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { courseCode: { $regex: safeSearch, $options: 'i' } }
+      ];
+    }
   }
 
   // 2. Lọc theo trạng thái (active/inactive)
@@ -54,8 +60,8 @@ exports.getCourses = async(query)=>{
 
   const courses = await Course
     .find(filter)
-    .skip((page - 1) * limit)
-    .limit(Number(limit))
+    .skip(skip)
+    .limit(limit)
     .sort({ createdAt: -1 });
 
   const total = await Course.countDocuments(filter);
@@ -64,8 +70,8 @@ exports.getCourses = async(query)=>{
     data: courses,
     pagination: {
       total,
-      page: Number(page),
-      limit: Number(limit),
+      page,
+      limit,
       totalPages: Math.ceil(total / limit)
     }
   };

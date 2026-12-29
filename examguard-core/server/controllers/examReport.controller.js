@@ -741,6 +741,9 @@ exports.createAmendmentReport = async (req, res) => {
  */
 exports.downloadReportVersion = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.versionId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_VERSION_ID', message: 'Mã phiên bản biên bản không hợp lệ!' });
+    }
     const report = await ExamReportVersion.findById(req.params.versionId).lean();
     if (!report) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy biên bản!' });
@@ -771,6 +774,9 @@ exports.downloadReportVersion = async (req, res) => {
  */
 exports.inspectVersionSignatures = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.versionId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_VERSION_ID', message: 'Mã phiên bản biên bản không hợp lệ!' });
+    }
     const report = await ExamReportVersion.findById(req.params.versionId).lean();
     if (!report || !report.filePath || !fs.existsSync(report.filePath)) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tệp biên bản.' });
@@ -1052,6 +1058,9 @@ exports.signConsolidatedReport = async (req, res) => {
  */
 exports.downloadConsolidatedReport = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_REPORT_ID', message: 'Mã báo cáo tổng hợp không hợp lệ!' });
+    }
     const report = await ConsolidatedReport.findById(req.params.id).lean();
     if (!report || !report.filePath || !fs.existsSync(report.filePath)) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy tệp báo cáo tổng hợp.' });

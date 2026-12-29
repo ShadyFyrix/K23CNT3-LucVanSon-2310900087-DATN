@@ -7,7 +7,7 @@ const ExamSession = require('../models/examSession.model');
 const Department = require('../models/department.model');
 const Campus = require('../models/campus.model');
 const bcrypt = require('bcryptjs');
-const { escapeRegex } = require('../configs/envValidator');
+const { escapeRegex, normalizePagination } = require('../configs/envValidator');
 const { createHttpError } = require('../utils/httpError.helper');
 
 function canQueryModel(Model, method = 'countDocuments') {
@@ -119,16 +119,22 @@ exports.createUser = async (rawData = {}) => {
     .select('-password -faceAngles -faceDescriptor');
 };
 
-exports.getUsers = async (query) => {
-  const { page = 1, limit = 1000, search = '' } = query;
+exports.getUsers = async (query = {}) => {
+  const { search = '' } = query;
+  const { page, limit, skip } = normalizePagination(query.page, query.limit, {
+    defaultLimit: 1000,
+    maxLimit: 1000,
+  });
   const filter = {};
 
   if (search && typeof search === 'string') {
     const safeSearch = escapeRegex(search.trim());
-    filter.$or = [
-      { fullName: { $regex: safeSearch, $options: 'i' } },
-      { email: { $regex: safeSearch, $options: 'i' } }
-    ];
+    if (safeSearch) {
+      filter.$or = [
+        { fullName: { $regex: safeSearch, $options: 'i' } },
+        { email: { $regex: safeSearch, $options: 'i' } }
+      ];
+    }
   }
 
   const users = await User
@@ -136,15 +142,18 @@ exports.getUsers = async (query) => {
     .populate('role', 'name description permissions')
     .populate('roles', 'name description permissions')
     .select('-password -faceAngles -faceDescriptor')
-    .skip((page - 1) * limit)
-    .limit(Number(limit))
+    .skip(skip)
+    .limit(limit)
     .sort({ createdAt: -1 });
 
   const total = await User.countDocuments(filter);
 
   return {
     data: users,
-    total
+    total,
+    page,
+    limit,
+    totalPages: Math.ceil(total / limit)
   };
 };
 

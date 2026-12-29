@@ -383,12 +383,14 @@ export default function ExamTimelinePage() {
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>{currentReadiness.message}</span>
           </div>
-          <button
-            onClick={() => navigate('/exam-sessions')}
-            className="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold"
-          >
-            Bổ sung phân công giám thị
-          </button>
+          {!((hasRole('inspector') || hasRole('thanh_tra')) && !hasRole('admin') && !hasRole('superadmin') && !hasRole('academic') && !hasRole('teacher') && !hasRole('proctor')) && (
+            <button
+              onClick={() => navigate('/exam-sessions')}
+              className="px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold"
+            >
+              Bổ sung phân công giám thị
+            </button>
+          )}
         </div>
       )}
 

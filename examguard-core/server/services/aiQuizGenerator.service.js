@@ -451,6 +451,9 @@ async function ensureDocumentIndexed({
 
   const ext = path.extname(originalName || filePath).toLowerCase();
   const stat = await fs.promises.stat(filePath);
+  if (!stat.size || stat.size <= 0) {
+    throw createServiceError('Tệp tài liệu rỗng (0 byte), không có nội dung để xử lý!', 400, 'EMPTY_DOCUMENT_FILE');
+  }
   const fileHash = await pdfOptimizer.computeFileSha256(filePath);
   const existingDoc = await documentRag.findKnowledgeByHash(fileHash);
 
@@ -1131,6 +1134,11 @@ async function extractScannedExamPaper({
   }
   if (!filePath || !fs.existsSync(filePath)) {
     throw createServiceError('Không tìm thấy tệp đề thi scan trên máy chủ.', 400, 'FILE_NOT_FOUND');
+  }
+
+  const scanStat = await fs.promises.stat(filePath);
+  if (!scanStat.size || scanStat.size <= 0) {
+    throw createServiceError('Tệp đề thi scan rỗng (0 byte), không thể bóc tách!', 400, 'EMPTY_SCAN_FILE');
   }
 
   const ext = path.extname(originalName || filePath).toLowerCase();

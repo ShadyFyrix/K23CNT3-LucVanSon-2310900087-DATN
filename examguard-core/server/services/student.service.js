@@ -6,7 +6,7 @@ const Role = require('../models/role.model');
 const ExamStudent = require('../models/examStudent.model');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { escapeRegex } = require('../configs/envValidator');
+const { escapeRegex, normalizePagination } = require('../configs/envValidator');
 const { createHttpError } = require('../utils/httpError.helper');
 
 function canQueryModel(Model, method = 'countDocuments') {
@@ -95,19 +95,25 @@ exports.createStudent = async (rawData = {}) => {
   return student;
 };
 
-exports.getStudents = async (query) => {
-  const { page = 1, limit = query.limit || 50, search = '', department, batch, classId, isFaceKyc, status } = query;
+exports.getStudents = async (query = {}) => {
+  const { limit: rawLimit = query.limit || 50, search = '', department, batch, classId, isFaceKyc, status } = query;
+  const { page, limit, skip } = normalizePagination(query.page, rawLimit, {
+    defaultLimit: 50,
+    maxLimit: 500,
+  });
 
   const filter = {};
 
   if (search && typeof search === 'string') {
     const safeSearch = escapeRegex(search.trim());
-    filter.$or = [
-      { fullName: { $regex: safeSearch, $options: 'i' } },
-      { studentCode: { $regex: safeSearch, $options: 'i' } },
-      { phone: { $regex: safeSearch, $options: 'i' } },
-      { email: { $regex: safeSearch, $options: 'i' } }
-    ];
+    if (safeSearch) {
+      filter.$or = [
+        { fullName: { $regex: safeSearch, $options: 'i' } },
+        { studentCode: { $regex: safeSearch, $options: 'i' } },
+        { phone: { $regex: safeSearch, $options: 'i' } },
+        { email: { $regex: safeSearch, $options: 'i' } }
+      ];
+    }
   }
 
   if (department) filter.department = department;
@@ -118,9 +124,9 @@ exports.getStudents = async (query) => {
   }
   if (status) filter.status = status;
 
-  const isLimitAll = limit === 'all' || limit === '-1' || Number(limit) === -1;
-  const numLimit = isLimitAll ? 0 : Number(limit);
-  const numSkip = isLimitAll ? 0 : (Number(page) - 1) * numLimit;
+  const isLimitAll = rawLimit === 'all';
+  const numLimit = isLimitAll ? 0 : limit;
+  const numSkip = isLimitAll ? 0 : skip;
 
   let queryBuilder = Student
     .find(filter)
@@ -138,7 +144,10 @@ exports.getStudents = async (query) => {
 
   return {
     data: students,
-    total
+    total,
+    page,
+    limit: isLimitAll ? total : limit,
+    totalPages: isLimitAll ? (total > 0 ? 1 : 0) : Math.ceil(total / limit)
   };
 };
 

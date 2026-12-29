@@ -115,6 +115,9 @@ function isBoilerplatePageText(cleanText) {
  */
 async function analyzePdfPagesLocally(filePath) {
   const buffer = await fs.promises.readFile(filePath);
+  if (!buffer || buffer.length === 0) {
+    throw createOptimizerError('Tệp PDF rỗng (0 byte), không thể phân tích!', 400, 'EMPTY_PDF_FILE');
+  }
   const uint8 = new Uint8Array(buffer);
 
   let parsedPages = [];
@@ -140,8 +143,18 @@ async function analyzePdfPagesLocally(filePath) {
     }
   }
 
-  const pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
-  const libPages = pdfDoc.getPages();
+  let pdfDoc;
+  let libPages;
+  try {
+    pdfDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+    libPages = pdfDoc.getPages();
+  } catch (err) {
+    throw createOptimizerError(
+      'Tệp PDF bị hỏng hoặc không đúng định dạng PDF hợp lệ!',
+      422,
+      'INVALID_PDF_FILE'
+    );
+  }
   if (!totalPages || libPages.length > totalPages) {
     totalPages = libPages.length;
   }
@@ -201,8 +214,21 @@ async function analyzePdfPagesLocally(filePath) {
  */
 async function buildSlicedPdfBuffer(filePath, oneBasedPageNumbers) {
   const buffer = await fs.promises.readFile(filePath);
-  const srcDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
-  const total = srcDoc.getPageCount();
+  if (!buffer || buffer.length === 0) {
+    throw createOptimizerError('Tệp PDF rỗng (0 byte), không thể cắt trang!', 400, 'EMPTY_PDF_FILE');
+  }
+  let srcDoc;
+  let total;
+  try {
+    srcDoc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+    total = srcDoc.getPageCount();
+  } catch (err) {
+    throw createOptimizerError(
+      'Tệp PDF bị hỏng hoặc không đúng định dạng PDF hợp lệ!',
+      422,
+      'INVALID_PDF_FILE'
+    );
+  }
 
   const validIndices = (oneBasedPageNumbers || [])
     .map((n) => Number(n) - 1)
@@ -226,24 +252,36 @@ async function buildSlicedPdfBuffer(filePath, oneBasedPageNumbers) {
  * Tối ưu ảnh lẻ (resize + grayscale WebP) bằng sharp để giảm dung lượng & tốc độ đọc
  */
 async function optimizeImageBuffer(filePath, { maxSide = 1400, grayscale = true, quality = 72 } = {}) {
-  let pipeline = sharp(filePath)
-    .rotate()
-    .resize({
-      width: maxSide,
-      height: maxSide,
-      fit: 'inside',
-      withoutEnlargement: true
-    });
-
-  if (grayscale) {
-    pipeline = pipeline.grayscale();
+  const stat = await fs.promises.stat(filePath);
+  if (!stat.size || stat.size <= 0) {
+    throw createOptimizerError('Tệp hình ảnh rỗng (0 byte), không thể xử lý!', 400, 'EMPTY_IMAGE_FILE');
   }
+  try {
+    let pipeline = sharp(filePath)
+      .rotate()
+      .resize({
+        width: maxSide,
+        height: maxSide,
+        fit: 'inside',
+        withoutEnlargement: true
+      });
 
-  const buffer = await pipeline.webp({ quality }).toBuffer();
-  return {
-    buffer,
-    mimeType: 'image/webp'
-  };
+    if (grayscale) {
+      pipeline = pipeline.grayscale();
+    }
+
+    const buffer = await pipeline.webp({ quality }).toBuffer();
+    return {
+      buffer,
+      mimeType: 'image/webp'
+    };
+  } catch (err) {
+    throw createOptimizerError(
+      'Tệp hình ảnh bị hỏng hoặc không đúng định dạng ảnh hợp lệ!',
+      422,
+      'INVALID_IMAGE_FILE'
+    );
+  }
 }
 
 module.exports = {

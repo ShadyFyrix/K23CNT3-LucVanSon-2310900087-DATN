@@ -961,6 +961,9 @@ exports.createExamSession = async (req, res) => {
 exports.updateExamSession = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_SESSION_ID', message: 'Mã ca thi không hợp lệ!' });
+    }
     const session = await ExamSession.findById(id);
     if (!session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
@@ -1212,6 +1215,9 @@ exports.cancelExamSession = async (req, res) => {
 exports.deleteExamSession = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_SESSION_ID', message: 'Mã ca thi không hợp lệ!' });
+    }
     const session = await ExamSession.findById(id);
     if (!session) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy ca thi!' });
@@ -1308,15 +1314,17 @@ exports.getExamSessions = async (req, res) => {
     }
     if (search) {
       const safeSearch = escapeRegex(search);
-      const searchConditions = [
-        { code: { $regex: safeSearch, $options: 'i' } },
-        { title: { $regex: safeSearch, $options: 'i' } },
-      ];
-      if (filter.$or) {
-        filter.$and = [{ $or: filter.$or }, { $or: searchConditions }];
-        delete filter.$or;
-      } else {
-        filter.$or = searchConditions;
+      if (safeSearch) {
+        const searchConditions = [
+          { code: { $regex: safeSearch, $options: 'i' } },
+          { title: { $regex: safeSearch, $options: 'i' } },
+        ];
+        if (filter.$or) {
+          filter.$and = [{ $or: filter.$or }, { $or: searchConditions }];
+          delete filter.$or;
+        } else {
+          filter.$or = searchConditions;
+        }
       }
     }
 

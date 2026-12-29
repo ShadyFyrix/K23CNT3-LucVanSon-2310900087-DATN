@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const Class = require('../models/class.model');
 const Student = require('../models/student.model');
 const Schedule = require('../models/schedule.model');
-const { escapeRegex } = require('../configs/envValidator');
+const { escapeRegex, normalizePagination } = require('../configs/envValidator');
 
 function canQueryModel(Model, method = 'updateMany') {
   return Boolean(
@@ -58,8 +58,12 @@ exports.createClass = async (data) => {
   return await Class.create(sanitizeClassPayload(data));
 };
 
-exports.getClasses = async (query) => {
-  const { page = 1, limit = 50, department, batch, course, status, search = '' } = query;
+exports.getClasses = async (query = {}) => {
+  const { limit: rawLimit = 50, department, batch, course, status, search = '' } = query;
+  const { page, limit, skip } = normalizePagination(query.page, rawLimit, {
+    defaultLimit: 50,
+    maxLimit: 500,
+  });
   const filter = {};
 
   if (department) filter.department = department;
@@ -68,15 +72,17 @@ exports.getClasses = async (query) => {
   if (status) filter.status = status;
   if (search) {
     const safeSearch = escapeRegex(search);
-    filter.$or = [
-      { name: { $regex: safeSearch, $options: 'i' } },
-      { code: { $regex: safeSearch, $options: 'i' } }
-    ];
+    if (safeSearch) {
+      filter.$or = [
+        { name: { $regex: safeSearch, $options: 'i' } },
+        { code: { $regex: safeSearch, $options: 'i' } }
+      ];
+    }
   }
 
-  const isLimitAll = limit === 'all' || limit === '-1' || Number(limit) === -1;
-  const numLimit = isLimitAll ? 0 : Number(limit);
-  const numSkip = isLimitAll ? 0 : (Number(page) - 1) * numLimit;
+  const isLimitAll = rawLimit === 'all';
+  const numLimit = isLimitAll ? 0 : limit;
+  const numSkip = isLimitAll ? 0 : skip;
 
   let queryBuilder = Class
     .find(filter)
@@ -110,7 +116,10 @@ exports.getClasses = async (query) => {
 
   return {
     data: dataWithCount,
-    total
+    total,
+    page,
+    limit: isLimitAll ? total : limit,
+    totalPages: isLimitAll ? (total > 0 ? 1 : 0) : Math.ceil(total / limit)
   };
 };
 

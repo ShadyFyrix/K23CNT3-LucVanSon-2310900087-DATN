@@ -31,7 +31,22 @@ function getSecret(envKey, devFallback) {
 }
 
 function escapeRegex(str = '') {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return String(str).replace(/\0/g, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizePagination(rawPage, rawLimit, { defaultLimit = 20, maxLimit = 200 } = {}) {
+  const parsedPage = Number.parseInt(rawPage, 10);
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+
+  const parsedLimit = Number.parseInt(rawLimit, 10);
+  const baseLimit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? parsedLimit : defaultLimit;
+  const limit = Math.min(maxLimit, Math.max(1, baseLimit));
+
+  return {
+    page,
+    limit,
+    skip: (page - 1) * limit,
+  };
 }
 
 function maskStreamUrl(url) {
@@ -57,6 +72,7 @@ module.exports = {
   isProduction,
   getSecret,
   escapeRegex,
+  normalizePagination,
   maskStreamUrl,
   timingSafeCompare,
   validateStartupEnv,

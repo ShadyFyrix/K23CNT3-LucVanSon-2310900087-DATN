@@ -24,6 +24,7 @@ import {
   ChevronRight,
   ChevronDown,
   ShieldCheck,
+  Users,
   Settings,
   Layers,
   Menu,
@@ -95,6 +96,7 @@ const defaultNavGroups: NavGroup[] = [
     title: 'Hệ thống',
     items: [
       { name: 'Xác thực khuôn mặt', path: '/face-kyc', icon: ScanFace, category: 'Sinh trắc học' },
+      { name: 'Quản lý người dùng', path: '/users', icon: Users, category: 'Hệ thống' },
       { name: 'Phân quyền', path: '/permissions', icon: ShieldCheck, category: 'Bảo mật' },
       { name: 'Cài đặt', path: '/settings', icon: Settings, category: 'Hệ thống' },
     ]

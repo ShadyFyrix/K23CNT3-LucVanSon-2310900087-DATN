@@ -6,7 +6,7 @@ const ClassModel = require('../models/class.model');
 const ExamSession = require('../models/examSession.model');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { escapeRegex } = require('../configs/envValidator');
+const { escapeRegex, normalizePagination } = require('../configs/envValidator');
 const { createHttpError } = require('../utils/httpError.helper');
 
 function canQueryModel(Model, method = 'countDocuments') {
@@ -96,18 +96,25 @@ exports.createTeacher = async (rawData = {}) => {
   return await Teacher.create(payload);
 };
 
-exports.getTeachers = async (query) => {
-  const { page = 1, limit = 20, search = '' } = query;
+exports.getTeachers = async (query = {}) => {
+  const { limit: rawLimit = 20, search = '' } = query;
+  const { page, limit, skip } = normalizePagination(query.page, rawLimit, {
+    defaultLimit: 20,
+    maxLimit: 200,
+  });
   const filter = {};
 
   if (search && typeof search === 'string' && search.trim()) {
-    const safeRegex = { $regex: escapeRegex(search.trim()), $options: 'i' };
-    filter.$or = [
-      { fullName: safeRegex },
-      { teacherCode: safeRegex },
-      { email: safeRegex },
-      { specialization: safeRegex }
-    ];
+    const safePattern = escapeRegex(search.trim());
+    if (safePattern) {
+      const safeRegex = { $regex: safePattern, $options: 'i' };
+      filter.$or = [
+        { fullName: safeRegex },
+        { teacherCode: safeRegex },
+        { email: safeRegex },
+        { specialization: safeRegex }
+      ];
+    }
   }
 
   const queryBuilder = Teacher.find(filter)
@@ -116,8 +123,8 @@ exports.getTeachers = async (query) => {
     .populate('department')
     .sort({ createdAt: -1 });
 
-  if (limit !== 'all') {
-    queryBuilder.skip((Number(page) - 1) * Number(limit)).limit(Number(limit));
+  if (rawLimit !== 'all') {
+    queryBuilder.skip(skip).limit(limit);
   }
 
   const teachers = await queryBuilder;
@@ -125,7 +132,10 @@ exports.getTeachers = async (query) => {
 
   return {
     data: teachers,
-    total
+    total,
+    page,
+    limit: rawLimit === 'all' ? total : limit,
+    totalPages: rawLimit === 'all' ? (total > 0 ? 1 : 0) : Math.ceil(total / limit)
   };
 };
 

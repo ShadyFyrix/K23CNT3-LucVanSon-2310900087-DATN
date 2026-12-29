@@ -327,7 +327,7 @@ function validateUploadedFileMagicSync(filePath, originalName = '') {
       }
     }
 
-    // Chặn nội dung HTML/SVG/XML độc hại đội lốt tệp nhị phân/media/tài liệu/văn bản
+    // Chặn nội dung HTML/SVG/XML độc hại đội lốt tệp nhị phân/media/tài liệu/văn bản (quét toàn bộ tệp theo từng khối 64KB có gối đầu để chống vượt rào bằng padding >16KB)
     if (
       [
         '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
@@ -335,13 +335,27 @@ function validateUploadedFileMagicSync(filePath, originalName = '') {
         '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip', '.txt'
       ].includes(ext)
     ) {
-      const headText = slice.toString('utf8').replace(/^\uFEFF/, '').trimStart().toLowerCase();
-      if (/(?:<svg\b|<!doctype\s+html|<html\b|<script\b|on(?:load|error|click)\s*=)/i.test(headText)) {
-        return {
-          valid: false,
-          code: 'INVALID_FILE_SIGNATURE',
-          message: `Phát hiện nội dung HTML/SVG giả mạo tệp ${ext} — hệ thống từ chối!`
-        };
+      const htmlSvgPattern = /(?:<svg\b|<!doctype\s+html|<html\b|<script\b|on(?:load|error|click)\s*=)/i;
+      const chunkSize = 65536;
+      const overlap = 128;
+      const maxScanBytes = 10 * 1024 * 1024;
+      const scanBuf = Buffer.alloc(chunkSize);
+      let pos = 0;
+      let prevTail = '';
+      while (pos < maxScanBytes) {
+        const n = fs.readSync(fd, scanBuf, 0, chunkSize, pos);
+        if (n <= 0) break;
+        const textChunk = prevTail + scanBuf.subarray(0, n).toString('latin1');
+        if (htmlSvgPattern.test(textChunk)) {
+          return {
+            valid: false,
+            code: 'INVALID_FILE_SIGNATURE',
+            message: `Phát hiện nội dung HTML/SVG giả mạo tệp ${ext} — hệ thống từ chối!`
+          };
+        }
+        prevTail = textChunk.length > overlap ? textChunk.slice(-overlap) : textChunk;
+        pos += n;
+        if (n < chunkSize) break;
       }
     }
     return { valid: true };
@@ -353,7 +367,7 @@ function validateUploadedFileMagicSync(filePath, originalName = '') {
 /**
  * Kiểm tra toàn diện nội dung tệp tải lên:
  * 1. Tệp 0 byte
- * 2. Magic Bytes (chặn .exe đổi đuôi, tệp giả định dạng)
+ * 2. Magic Bytes (chặn .exe đổi đuôi, tệp giả định dạng, OLE2 Office, audio, và HTML/SVG đội lốt toàn tệp)
  * 3. Tệp mã nguồn/văn bản rỗng toàn khoảng trắng
  * 4. Tệp .zip: kiểm tra cấu trúc hỏng, rỗng (chỉ chứa thư mục hoặc rác __MACOSX),
  *    Zip Bomb (> 300MB giải nén hoặc > 5000 file), và phát hiện thư mục rác build (node_modules...)
@@ -368,13 +382,13 @@ async function inspectUploadedSubmissionFile(filePath, ext, { rejectBuildJunkInZ
     };
   }
 
-  const headBuf = await readHeadBytes(filePath, 16);
-  const sigCheck = validateMagicBytes(ext, headBuf);
+  const normalizedExt = String(ext || '').toLowerCase();
+  const sigCheck = validateUploadedFileMagicSync(filePath, `submission${normalizedExt}`);
   if (!sigCheck.valid) {
     return { ok: false, code: sigCheck.code, message: sigCheck.message };
   }
 
-  const lowerExt = String(ext || '').toLowerCase();
+  const lowerExt = normalizedExt;
 
   if (TEXT_CONTENT_EXTENSIONS.has(lowerExt)) {
     const sampleSize = Math.min(stat.size, 65536);

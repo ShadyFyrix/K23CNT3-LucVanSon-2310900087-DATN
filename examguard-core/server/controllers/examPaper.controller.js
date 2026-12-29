@@ -815,18 +815,29 @@ exports.getExamPapers = async (req, res) => {
     const { subject, status, search, difficulty, chapter, tags } = req.query || {};
     const filter = {};
     const andConds = [];
-    if (subject) filter.subject = subject;
+    if (subject) {
+      if (!mongoose.Types.ObjectId.isValid(String(subject))) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_SUBJECT_ID',
+          message: 'Mã học phần (subject) không hợp lệ!'
+        });
+      }
+      filter.subject = subject;
+    }
     if (status) filter.status = status;
     if (search && String(search).trim()) {
       const safeSearch = escapeRegex(String(search).trim());
-      andConds.push({
-        $or: [
-          { code: { $regex: safeSearch, $options: 'i' } },
-          { title: { $regex: safeSearch, $options: 'i' } },
-          { 'questions.chapter': { $regex: safeSearch, $options: 'i' } },
-          { 'questions.tags': { $regex: safeSearch, $options: 'i' } }
-        ]
-      });
+      if (safeSearch) {
+        andConds.push({
+          $or: [
+            { code: { $regex: safeSearch, $options: 'i' } },
+            { title: { $regex: safeSearch, $options: 'i' } },
+            { 'questions.chapter': { $regex: safeSearch, $options: 'i' } },
+            { 'questions.tags': { $regex: safeSearch, $options: 'i' } }
+          ]
+        });
+      }
     }
     if (difficulty && String(difficulty).trim()) {
       const validDiffs = String(difficulty)
@@ -841,17 +852,19 @@ exports.getExamPapers = async (req, res) => {
     }
     if (chapter && String(chapter).trim()) {
       const safeChapter = escapeRegex(String(chapter).trim());
-      andConds.push({ 'questions.chapter': { $regex: safeChapter, $options: 'i' } });
+      if (safeChapter) {
+        andConds.push({ 'questions.chapter': { $regex: safeChapter, $options: 'i' } });
+      }
     }
     if (tags) {
       const rawTagList = Array.isArray(tags)
         ? tags
         : String(tags).split(',');
       const tagRegexes = rawTagList
-        .map((t) => String(t || '').trim())
+        .map((t) => escapeRegex(String(t || '').trim()))
         .filter(Boolean)
         .slice(0, 20)
-        .map((t) => new RegExp(escapeRegex(t), 'i'));
+        .map((t) => new RegExp(t, 'i'));
       if (tagRegexes.length > 0) {
         andConds.push({ 'questions.tags': { $in: tagRegexes } });
       }
@@ -874,6 +887,9 @@ exports.getExamPapers = async (req, res) => {
 // 4. Lấy chi tiết đề thi
 exports.getExamPaperDetail = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_PAPER_ID', message: 'Mã đề thi không hợp lệ!' });
+    }
     const paper = await ExamPaper.findById(req.params.id)
       .populate('subject', 'name courseCode')
       .populate('createdBy', 'fullName email');
@@ -892,6 +908,9 @@ exports.getExamPaperDetail = async (req, res) => {
 exports.updateExamPaper = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_PAPER_ID', message: 'Mã đề thi không hợp lệ!' });
+    }
     const {
       title,
       code,
