@@ -37,6 +37,13 @@ exports.createBatch = async (req, res) => {
     });
     res.status(201).json({ success: true, data: batch });
   } catch (error) {
+    if (error && error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_BATCH',
+        message: 'Mã hoặc tên khóa/niên khóa đã tồn tại trong hệ thống!'
+      });
+    }
     res.status(400).json({ success: false, message: error.message });
   }
 };
@@ -50,6 +57,13 @@ exports.updateBatch = async (req, res) => {
     if (!batch) return res.status(404).json({ success: false, message: 'Khóa học không tồn tại' });
     res.json({ success: true, data: batch });
   } catch (error) {
+    if (error && error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_BATCH',
+        message: 'Mã hoặc tên khóa/niên khóa đã tồn tại trong hệ thống!'
+      });
+    }
     res.status(400).json({ success: false, message: error.message });
   }
 };

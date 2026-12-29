@@ -2083,7 +2083,7 @@ exports.uploadSubmissionFile = async (req, res) => {
     });
 
     if (!inspection.ok) {
-      return res.status(400).json({
+      return res.status(422).json({
         success: false,
         code: inspection.code,
         message: inspection.message,

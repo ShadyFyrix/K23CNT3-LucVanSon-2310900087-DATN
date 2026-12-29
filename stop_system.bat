@@ -35,7 +35,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "  Write-Host '[1/4] Dong cac cua so terminal tu file PID (.examguard_pids)...' -ForegroundColor Cyan;" ^
   "  foreach ($line in (Get-Content -LiteralPath $pidFile)) {" ^
   "    $trimmed = $line.Trim();" ^
-  "    if ($trimmed -match '^\d+$') { Stop-SafePid ([int]$trimmed) 'terminal tu .examguard_pids' }" ^
+  "    if ($trimmed -match '^\d+$') {" ^
+  "      $pidInt = [int]$trimmed;" ^
+  "      $pInfo = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $pidInt);" ^
+  "      if ($pInfo -and $pInfo.Name -match '^(cmd|powershell|pwsh|node|python|conhost)(\.exe)?$' -and $pInfo.CommandLine -match 'Face AI Microservice|ExamGuard Flask Service|ExamGuard Core Web|examguard-ai|examguard-flask|examguard-core|server[/\\]server\.js') {" ^
+  "        Stop-SafePid $pidInt 'terminal tu .examguard_pids';" ^
+  "      }" ^
+  "    }" ^
   "  }" ^
   "  Remove-Item -LiteralPath $pidFile -Force;" ^
   "} else {" ^
@@ -71,10 +77,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "  if ($protected.Contains($pId)) { continue }" ^
   "  $cmd = $proc.CommandLine;" ^
   "  $name = $proc.Name;" ^
+  "  $exe = $proc.ExecutablePath;" ^
   "  if (-not $cmd) { continue }" ^
   "  $isMatch = $false;" ^
-  "  if ($name -match '^python' -and ($cmd -like '*examguard-ai*' -or $cmd -like '*examguard-flask*' -or ($cmd -like '*uvicorn*' -and $cmd -like '*8000*'))) { $isMatch = $true }" ^
-  "  elseif ($name -match '^node' -and ($cmd -like '*examguard-core*' -or ($cmd -like '*server/server.js*' -and $cmd -like '*DATN*'))) { $isMatch = $true }" ^
+  "  if ($name -match '^python' -and ($cmd -like '*examguard-ai*' -or $cmd -like '*examguard-flask*' -or ($exe -and $exe -like ($rootDir + '*')) -or ($cmd -like '*uvicorn*' -and $cmd -like '*8000*'))) { $isMatch = $true }" ^
+  "  elseif ($name -match '^node' -and ($cmd -like '*examguard-core*' -or ($exe -and $exe -like ($rootDir + '*')) -or ($cmd -like '*server/server.js*' -and $cmd -like '*DATN*') -or ($cmd -like '*server\server.js*' -and $cmd -like '*DATN*'))) { $isMatch = $true }" ^
   "  elseif ($name -match '^cmd' -and ($cmd -like '*Face AI Microservice*' -or $cmd -like '*ExamGuard Flask Service*' -or $cmd -like '*ExamGuard Core Web*')) { $isMatch = $true }" ^
   "  if ($isMatch) { Stop-SafePid $pId ($name) }" ^
   "}" ^

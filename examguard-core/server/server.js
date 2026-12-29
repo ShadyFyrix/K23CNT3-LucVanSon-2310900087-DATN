@@ -8,7 +8,6 @@ const fs = require("fs");
 const http = require("http");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
-const rateLimit = require("express-rate-limit");
 const jwt = require("jsonwebtoken");
 const connectDB = require("./configs/db");
 const { connectMySQL } = require("./configs/mysql");
@@ -242,14 +241,8 @@ app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 app.use(cookieParser());
 app.use("/api", inputSanitizeMiddleware);
 
-const apiBaselineLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: process.env.NODE_ENV === 'test' ? 5000 : 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => req.path.startsWith('/proctor/inspect-frame') || req.path.startsWith('/proctor/webhook'),
-  message: { success: false, message: 'Quá nhiều yêu cầu trong thời gian ngắn. Vui lòng thử lại sau.' },
-});
+const { createApiBaselineLimiter } = require("./utils/rateLimitKey.helper");
+const apiBaselineLimiter = createApiBaselineLimiter();
 app.use("/api", apiBaselineLimiter);
 
 const { sanitizeErrorResponseMiddleware } = require("./middlewares/sanitizeErrorResponse.middleware");
@@ -315,7 +308,9 @@ async function authenticateStaticUpload(req) {
     const user = await User.findById(uid).populate('role').populate('roles');
     if (!user || (user.status && user.status !== 'active')) return null;
 
-    const iat = decoded.iat ? new Date(decoded.iat * 1000) : new Date(0);
+    const iat = decoded.iatMs
+      ? new Date(decoded.iatMs)
+      : (decoded.iat ? new Date(decoded.iat * 1000) : new Date(0));
     const bl = await TokenBlacklist.findOne({ userId: user._id, invalidatedBefore: { $gt: iat } }).lean();
     if (bl) return null;
     return user;

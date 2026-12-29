@@ -125,15 +125,13 @@ def validate_stream_url(stream_url: str) -> Tuple[Any, str]:
     Validates CCTV stream URL against SSRF, local file read, and unauthorized host webcam access.
     """
     source, source_type = _parse_stream_source(stream_url)
-    allow_local = (
-        SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES
-        or os.getenv("ALLOW_LOCAL_CCTV_SOURCES", "false").strip().lower() in ("true", "1", "yes")
-    )
+    allow_local = bool(SurveillanceConfig.ALLOW_LOCAL_CCTV_SOURCES)
 
     if source_type in ("VIDEO_FILE", "USB_WEBCAM"):
         if not allow_local:
             raise ValueError(
-                f"Nguồn camera loại '{source_type}' bị vô hiệu hóa vì lý do bảo mật (chỉ chấp nhận RTSP/HTTP camera)."
+                f"Nguồn camera loại '{source_type}' bị vô hiệu hóa vì lý do bảo mật (chỉ chấp nhận RTSP/HTTP camera). "
+                f"(Nếu đang demo cục bộ, hãy đặt ALLOW_LOCAL_CCTV_SOURCES=true trong examguard-flask/.env)"
             )
         if source_type == "VIDEO_FILE":
             if ".." in str(source) or str(source).startswith(("/etc", "/proc", "/var/run", "C:\\Windows")):
@@ -147,7 +145,10 @@ def validate_stream_url(stream_url: str) -> Tuple[Any, str]:
 
     if not allow_local:
         if host in _BLOCKED_INTERNAL_HOSTS or host.endswith((".localhost", ".internal", ".localdomain", ".invalid")):
-            raise ValueError(f"Không được phép kết nối CCTV tới máy chủ nội bộ '{host}'.")
+            raise ValueError(
+                f"Không được phép kết nối CCTV tới máy chủ nội bộ '{host}'. "
+                f"(Nếu đang demo cục bộ với MediaMTX/localhost, hãy đặt ALLOW_LOCAL_CCTV_SOURCES=true trong examguard-flask/.env)"
+            )
         if _is_obfuscated_ip_host(host):
             raise ValueError(f"Địa chỉ IP không chuẩn hoặc bị che giấu '{host}' không được phép sử dụng cho luồng CCTV.")
 

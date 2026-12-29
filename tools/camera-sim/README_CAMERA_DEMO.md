@@ -2,6 +2,10 @@
 
 Tài liệu này hướng dẫn cách test đầy đủ tính năng **Multi-Camera CCTV + Phân tích hành vi đa người (YOLO11 ONNX CPU)** trong ExamGuard AI khi bạn chưa có camera IP thật hoặc chưa biết hãng camera nhà trường đang sử dụng.
 
+> **Lưu ý cấu hình bảo mật SSRF cho demo cục bộ**:
+> - Để sử dụng nguồn cục bộ (**Cách A `usb://0`**, **MediaMTX `rtsp://127.0.0.1:8554/...`** hoặc **tệp `.mp4` local**), hãy đảm bảo `examguard-flask/.env` có dòng `ALLOW_LOCAL_CCTV_SOURCES=true` (mặc định đã bật sẵn trong `examguard-flask/.env.example` cho môi trường dev/demo Windows).
+> - Khi triển khai máy chủ Production công khai, đặt `ALLOW_LOCAL_CCTV_SOURCES=false` để chặn SSRF; khi đó **Cách B (IP Webcam LAN `http://192.168.x.x:8080/video`)** và camera RTSP LAN vẫn hoạt động bình thường.
+
 ---
 
 ## 1. Cách test nhanh không cần cài thêm phần mềm

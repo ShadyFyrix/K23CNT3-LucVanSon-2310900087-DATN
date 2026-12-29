@@ -19,6 +19,13 @@ exports.createDepartment = async (req, res) => {
     const department = await departmentService.createDepartment(req.body || {});
     res.status(201).json({ success: true, data: department });
   } catch (error) {
+    if (error && error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_DEPARTMENT',
+        message: 'Mã hoặc tên khoa/đơn vị đã tồn tại trong hệ thống!'
+      });
+    }
     res.status(400).json({ success: false, message: error.message });
   }
 };
@@ -34,6 +41,13 @@ exports.updateDepartment = async (req, res) => {
     }
     res.json({ success: true, data: department });
   } catch (error) {
+    if (error && error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        code: 'DUPLICATE_DEPARTMENT',
+        message: 'Mã hoặc tên khoa/đơn vị đã tồn tại trong hệ thống!'
+      });
+    }
     res.status(400).json({ success: false, message: error.message });
   }
 };

@@ -100,66 +100,92 @@ async function cleanup({ removeDemoFolder = true } = {}) {
   console.log('✅ Đã dọn sạch dữ liệu Demo Hội đồng (MongoDB + tệp bài nộp' + (removeDemoFolder ? ' + thư mục Demo_HoiDong' : '') + ').');
 }
 
+function buildCleanDemoStudentPatch(now) {
+  return {
+    status: 'IN_EXAM',
+    trustScore: 100,
+    checkinAt: now,
+    startedAt: now,
+    submittedAt: null,
+    disciplinePenalty: 'NONE',
+    disciplineReason: '',
+    disciplineBy: null,
+    disciplineAt: null,
+    autoGradeScore: null,
+    adjustedScore: null,
+    officialScore: null,
+    grader: null,
+    gradingNotes: '',
+    extraTimeMinutes: 0,
+    proctorOverrideUntil: null,
+    lastProctorFrameAt: null,
+    lastTelemetryLostAlertAt: null,
+    webhookCooldowns: {},
+    consecutiveNoFaceCount: 0,
+    consecutiveImpersonationCount: 0,
+    consecutiveOccludedCount: 0,
+    consecutivePoseCount: 0,
+    consecutiveGazeCount: 0,
+    consecutiveSpoofCount: 0,
+    pendingMultiFaceSince: null,
+    checkInAttemptCount: 0,
+    isCheckInLocked: false,
+    checkInLockReason: '',
+    deviceSessionId: '',
+  };
+}
+
+async function resetSessionStudentsAndFiles(sessionDoc, sessionCode, now) {
+  if (!sessionDoc) return;
+  sessionDoc.status = 'IN_PROGRESS';
+  sessionDoc.startTime = new Date(now.getTime() - 10 * 60000);
+  sessionDoc.endTime = new Date(now.getTime() + 240 * 60000);
+  sessionDoc.durationMinutes = 240;
+  await sessionDoc.save();
+
+  const sessionStudents = await ExamStudent.find({ session: sessionDoc._id });
+  const ids = sessionStudents.map((e) => e._id);
+  if (ids.length) {
+    await ExamViolation.deleteMany({ examStudent: { $in: ids } });
+    await ExamSubmission.deleteMany({ examStudent: { $in: ids } });
+    await ExamStudent.updateMany(
+      { _id: { $in: ids } },
+      { $set: buildCleanDemoStudentPatch(now) }
+    );
+  }
+  const { absDir } = getSessionSubmissionSubdir(sessionCode);
+  try {
+    fs.rmSync(absDir, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+}
+
 async function resetLive() {
   const liveSession = await ExamSession.findOne({ code: LIVE_CODE });
+  const sebSession = await ExamSession.findOne({ code: SEB_CODE });
   const mossSession = await ExamSession.findOne({ code: MOSS_CODE });
-  if (!liveSession && !mossSession) {
+  if (!liveSession && !sebSession && !mossSession) {
     console.log('⚠️  Chưa có dữ liệu demo. Hãy chạy: npm run demo:setup');
     return;
   }
 
   const now = new Date();
-  if (liveSession) {
-    liveSession.status = 'IN_PROGRESS';
-    liveSession.startTime = new Date(now.getTime() - 10 * 60000);
-    liveSession.endTime = new Date(now.getTime() + 240 * 60000);
-    liveSession.durationMinutes = 240;
-    await liveSession.save();
-
-    const liveStudents = await ExamStudent.find({ session: liveSession._id });
-    const ids = liveStudents.map((e) => e._id);
-    if (ids.length) {
-      await ExamViolation.deleteMany({ examStudent: { $in: ids } });
-      await ExamSubmission.deleteMany({ examStudent: { $in: ids } });
-      await ExamStudent.updateMany(
-        { _id: { $in: ids } },
-        {
-          $set: {
-            status: 'IN_EXAM',
-            trustScore: 100,
-            disciplinePenalty: 'NONE',
-            disciplineReason: '',
-            disciplineBy: null,
-            disciplineAt: null,
-            gradingNotes: '',
-            submittedAt: null,
-          },
-        }
-      );
-    }
-    const { absDir } = getSessionSubmissionSubdir(LIVE_CODE);
-    try {
-      fs.rmSync(absDir, { recursive: true, force: true });
-    } catch {
-      /* ignore */
-    }
-  }
-
-  const sebSession = await ExamSession.findOne({ code: SEB_CODE });
-  if (sebSession) {
-    sebSession.status = 'IN_PROGRESS';
-    sebSession.startTime = new Date(now.getTime() - 10 * 60000);
-    sebSession.endTime = new Date(now.getTime() + 240 * 60000);
-    await sebSession.save();
-  }
+  await resetSessionStudentsAndFiles(liveSession, LIVE_CODE, now);
+  await resetSessionStudentsAndFiles(sebSession, SEB_CODE, now);
 
   if (mossSession) {
+    mossSession.status = 'COMPLETED';
     mossSession.gradingStatus = 'REVIEWING';
+    mossSession.approvedBy = null;
+    mossSession.approvedAt = null;
+    mossSession.publishedBy = null;
+    mossSession.publishedAt = null;
     await mossSession.save();
   }
 
   console.log('✅ Đã đặt lại trạng thái Demo Hội đồng:');
-  console.log(`   - ${LIVE_CODE}: IN_EXAM, 100đ, đã xóa vi phạm & bài nộp cũ.`);
+  console.log(`   - ${LIVE_CODE} & ${SEB_CODE}: IN_EXAM, 100đ, làm mới startedAt/cooldowns/AI counters, xóa vi phạm & bài nộp cũ.`);
   console.log(`   - ${MOSS_CODE}: quay về trạng thái rọc phách ẩn danh (REVIEWING).`);
 }
 

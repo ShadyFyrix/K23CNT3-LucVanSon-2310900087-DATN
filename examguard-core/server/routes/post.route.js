@@ -78,7 +78,9 @@ const optionalAuth = async (req, res, next) => {
       if (uid) {
         const user = await User.findById(uid).select('-password -faceAngles -faceDescriptor').populate('role').populate('roles');
         if (user && (!user.status || user.status === 'active')) {
-          const iat = decoded.iat ? new Date(decoded.iat * 1000) : new Date(0);
+          const iat = decoded.iatMs
+            ? new Date(decoded.iatMs)
+            : (decoded.iat ? new Date(decoded.iat * 1000) : new Date(0));
           const bl = await TokenBlacklist.findOne({ userId: user._id, invalidatedBefore: { $gt: iat } }).lean();
           if (!bl) req.user = user;
         }

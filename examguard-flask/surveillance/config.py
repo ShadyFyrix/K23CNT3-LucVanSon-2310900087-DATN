@@ -85,12 +85,22 @@ _WEAK_FLASK_SECRETS = {
     "",
     "ExamGuard_AI_Internal_Microservice_Secret_Key_999",
     "ChangeMe_Internal_Secret_2026!",
+    "REPLACE_WITH_RANDOM_64_HEX_INTERNAL_SECRET",
 }
 _IS_PROD_FLASK = (
     os.getenv("FLASK_ENV", "").strip().lower() == "production"
     or os.getenv("NODE_ENV", "").strip().lower() == "production"
 )
-if _IS_PROD_FLASK and SurveillanceConfig.INTERNAL_AI_SECRET.strip() in _WEAK_FLASK_SECRETS:
+
+
+def _is_weak_flask_secret(secret_val: str) -> bool:
+    s = str(secret_val or "").strip()
+    if len(s) < 16 or s in _WEAK_FLASK_SECRETS:
+        return True
+    return s.upper().startswith(("REPLACE_WITH_", "CHANGEME", "CHANGE_ME", "YOUR_"))
+
+
+if _IS_PROD_FLASK and _is_weak_flask_secret(SurveillanceConfig.INTERNAL_AI_SECRET):
     raise RuntimeError(
         "SECURITY ERROR: INTERNAL_AI_SECRET must be set to a strong non-default secret in production."
     )

@@ -17,13 +17,14 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BASE_DIR.parent
 
 # Nạp file .env từ thư mục gốc dự án (hoặc fallback về thư mục cục bộ)
+# Dùng override=False để biến môi trường truyền trực tiếp từ shell/container luôn được ưu tiên (12-factor & fail-fast)
 if load_dotenv:
     root_env_file = ROOT_DIR / ".env"
     local_env_file = BASE_DIR / ".env"
     if root_env_file.exists():
-        load_dotenv(dotenv_path=root_env_file, override=True)
+        load_dotenv(dotenv_path=root_env_file, override=False)
     elif local_env_file.exists():
-        load_dotenv(dotenv_path=local_env_file, override=True)
+        load_dotenv(dotenv_path=local_env_file, override=False)
 
 # Cấu hình thư mục lưu trữ dữ liệu khuôn mặt (ưu tiên biến môi trường FACE_DATA_DIR, mặc định trong thư mục data/ của dịch vụ)
 face_data_env = os.getenv("FACE_DATA_DIR")
@@ -148,12 +149,22 @@ _WEAK_SECRETS = {
     "",
     "ExamGuard_AI_Internal_Microservice_Secret_Key_999",
     "ChangeMe_Internal_Secret_2026!",
+    "REPLACE_WITH_RANDOM_64_HEX_INTERNAL_SECRET",
 }
 _IS_PRODUCTION = (
     os.getenv("NODE_ENV", "").strip().lower() == "production"
     or os.getenv("ENV", "").strip().lower() == "production"
 )
-if _IS_PRODUCTION and settings.INTERNAL_AI_SECRET.strip() in _WEAK_SECRETS:
+
+
+def _is_weak_ai_secret(secret_val: str) -> bool:
+    s = str(secret_val or "").strip()
+    if len(s) < 16 or s in _WEAK_SECRETS:
+        return True
+    return s.upper().startswith(("REPLACE_WITH_", "CHANGEME", "CHANGE_ME", "YOUR_"))
+
+
+if _IS_PRODUCTION and _is_weak_ai_secret(settings.INTERNAL_AI_SECRET):
     raise RuntimeError(
         "SECURITY ERROR: INTERNAL_AI_SECRET must be set to a strong non-default secret in production."
     )

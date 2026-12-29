@@ -1,24 +1,14 @@
 const express = require('express');
-const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const authMiddleware = require('../middlewares/authMiddleware');
 const adminMiddleware = require('../middlewares/adminMiddleware');
+const { createAuthLimiters } = require('../utils/rateLimitKey.helper');
 
-const authStrictLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: process.env.NODE_ENV === 'test' ? 1000 : 25,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: {
-    success: false,
-    code: 'TOO_MANY_AUTH_ATTEMPTS',
-    message: 'Quá nhiều yêu cầu xác thực. Vui lòng thử lại sau 15 phút.'
-  },
-});
+const { authIpBurstLimiter, authStrictLimiter } = createAuthLimiters();
 
-router.post('/register', authStrictLimiter, authController.register);
-router.post('/login', authStrictLimiter, authController.login);
+router.post('/register', authIpBurstLimiter, authStrictLimiter, authController.register);
+router.post('/login', authIpBurstLimiter, authStrictLimiter, authController.login);
 router.get('/ip-location', authController.getIpLocation);
 router.get('/me', authMiddleware, authController.getMe);
 router.put('/profile', authMiddleware, authController.updateProfile);

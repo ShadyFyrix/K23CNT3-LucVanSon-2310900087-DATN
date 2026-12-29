@@ -47,8 +47,29 @@ if not exist "%ROOT_DIR%examguard-core\node_modules" (
     exit /b 1
 )
 
+set "NEED_WEB_BUILD=0"
 if not exist "%ROOT_DIR%examguard-core\dist\index.html" (
-    echo [!] Chua co ban build giao dien (dist\), dang tu dong chay npm run build...
+    set "NEED_WEB_BUILD=1"
+) else (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+      "$distFile = Join-Path $env:ROOT_DIR 'examguard-core\dist\index.html';" ^
+      "$distTime = (Get-Item -LiteralPath $distFile).LastWriteTimeUtc;" ^
+      "$isStale = $false;" ^
+      "$idx = Join-Path $env:ROOT_DIR 'examguard-core\index.html';" ^
+      "if ((Test-Path -LiteralPath $idx) -and (Get-Item -LiteralPath $idx).LastWriteTimeUtc -gt $distTime) { $isStale = $true }" ^
+      "if (-not $isStale) {" ^
+      "  $srcDir = Join-Path $env:ROOT_DIR 'examguard-core\src';" ^
+      "  if (Test-Path -LiteralPath $srcDir) {" ^
+      "    $newer = Get-ChildItem -LiteralPath $srcDir -Recurse -File | Where-Object { $_.LastWriteTimeUtc -gt $distTime } | Select-Object -First 1;" ^
+      "    if ($newer) { $isStale = $true }" ^
+      "  }" ^
+      "}" ^
+      "if ($isStale) { exit 1 } else { exit 0 }"
+    if errorlevel 1 set "NEED_WEB_BUILD=1"
+)
+
+if "%NEED_WEB_BUILD%"=="1" (
+    echo [!] Ban build giao dien (dist\) chua co hoac cu hon ma nguon src\, dang tu dong chay npm run build...
     pushd "%ROOT_DIR%examguard-core"
     call npm run build
     popd
@@ -76,8 +97,9 @@ echo.
 echo [2/4] Khoi chay Python Face AI Microservice (Port 8000)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$wd = Join-Path $env:ROOT_DIR 'examguard-ai';" ^
+  "$script = Join-Path $wd 'main.py';" ^
   "$pidFile = Join-Path $env:ROOT_DIR '.examguard_pids';" ^
-  "$cmd = '/k title Face AI Microservice (Port 8000) & color 0D & echo [FACE AI] Dang khoi dong Python FastAPI Face AI (Port 8000)... & python main.py';" ^
+  "$cmd = '/k title Face AI Microservice (Port 8000) & color 0D & echo [FACE AI] Dang khoi dong Python FastAPI Face AI (Port 8000)... & python \"' + $script + '\"';" ^
   "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList $cmd -WorkingDirectory $wd -PassThru;" ^
   "Add-Content -LiteralPath $pidFile -Value $p.Id;"
 timeout /t 2 /nobreak >nul 2>&1
@@ -87,8 +109,9 @@ echo.
 echo [3/4] Khoi chay Python Flask Core Registry Service (Port 5000)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$wd = Join-Path $env:ROOT_DIR 'examguard-flask';" ^
+  "$script = Join-Path $wd 'app.py';" ^
   "$pidFile = Join-Path $env:ROOT_DIR '.examguard_pids';" ^
-  "$cmd = '/k title ExamGuard Flask Service (Port 5000) & color 0E & echo [FLASK] Dang khoi dong Python Flask Service (Port 5000)... & python app.py';" ^
+  "$cmd = '/k title ExamGuard Flask Service (Port 5000) & color 0E & echo [FLASK] Dang khoi dong Python Flask Service (Port 5000)... & python \"' + $script + '\"';" ^
   "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList $cmd -WorkingDirectory $wd -PassThru;" ^
   "Add-Content -LiteralPath $pidFile -Value $p.Id;"
 timeout /t 2 /nobreak >nul 2>&1
@@ -98,17 +121,18 @@ echo.
 echo [4/4] Khoi chay ExamGuard Core Web App (Port 3011)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$wd = Join-Path $env:ROOT_DIR 'examguard-core';" ^
+  "$script = Join-Path $wd 'server\server.js';" ^
   "$pidFile = Join-Path $env:ROOT_DIR '.examguard_pids';" ^
-  "$cmd = '/k title ExamGuard Core Web (Port 3011) & color 0A & echo [CORE WEB] Dang khoi dong ExamGuard Core Server (Port 3011)... & node server/server.js';" ^
+  "$cmd = '/k title ExamGuard Core Web (Port 3011) & color 0A & set SERVE_STATIC=true & echo [CORE WEB] Dang khoi dong ExamGuard Core Server (Port 3011)... & node \"' + $script + '\"';" ^
   "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList $cmd -WorkingDirectory $wd -PassThru;" ^
   "Add-Content -LiteralPath $pidFile -Value $p.Id;"
 echo   [...] Dang cho ExamGuard Core Server san sang tai http://localhost:3011 ...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ready = $false;" ^
   "for ($i = 0; $i -lt 25; $i++) {" ^
-  "  try { $c = New-Object System.Net.Sockets.TcpClient('127.0.0.1', 3011); $c.Close(); $ready = $true; break } catch { Start-Sleep -Seconds 1 }" ^
+  "  try { $resp = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:3011/api/hello' -TimeoutSec 2; if ($resp.StatusCode -eq 200) { $ready = $true; break } } catch { Start-Sleep -Seconds 1 }" ^
   "}" ^
-  "if ($ready) { Write-Host '  [OK] ExamGuard Core Server da san sang (Port 3011).' -ForegroundColor Green }" ^
+  "if ($ready) { Write-Host '  [OK] ExamGuard Core Server da san sang (Port 3011 - HTTP 200 /api/hello).' -ForegroundColor Green }" ^
   "else { Write-Host '  [!] Server khoi dong lau hon du kien, vui long kiem tra tab ExamGuard Core Web.' -ForegroundColor Yellow }"
 echo.
 
