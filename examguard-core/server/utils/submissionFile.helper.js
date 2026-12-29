@@ -338,7 +338,7 @@ function validateUploadedFileMagicSync(filePath, originalName = '') {
       const htmlSvgPattern = /(?:<svg\b|<!doctype\s+html|<html\b|<script\b|on(?:load|error|click)\s*=)/i;
       const chunkSize = 65536;
       const overlap = 128;
-      const maxScanBytes = 10 * 1024 * 1024;
+      const maxScanBytes = 64 * 1024 * 1024; // Phủ toàn bộ trần Multer (50MB) chống vượt rào payload >10MB
       const scanBuf = Buffer.alloc(chunkSize);
       let pos = 0;
       let prevTail = '';

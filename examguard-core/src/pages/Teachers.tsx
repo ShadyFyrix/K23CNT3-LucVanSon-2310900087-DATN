@@ -368,7 +368,7 @@ export default function Teachers() {
                       });
                       setIsFaceModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-full transition shadow-sm cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold rounded-full transition shadow-sm cursor-pointer"
                   >
                     <ScanFace className="w-3 h-3" />
                     <span>{teacher.isFaceKyc || teacher.userId?.isFaceRegistered ? 'Cập nhật khuôn mặt' : 'Đăng ký khuôn mặt'}</span>

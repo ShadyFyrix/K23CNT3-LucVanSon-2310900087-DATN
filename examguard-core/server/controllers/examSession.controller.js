@@ -363,7 +363,7 @@ async function assignStudentEntriesToSession(session, room, rawEntries = []) {
 /**
  * Tự động thu bài và chấm toàn bộ 8 dạng câu hỏi qua ScoringStrategyFactory
  */
-async function autoSubmitRemainingStudents(sessionId, reason = 'AUTO_TIME_EXPIRED') {
+async function autoSubmitRemainingStudents(sessionId, reason = 'AUTO_TIME_EXPIRED', options = {}) {
   try {
     const session = await ExamSession.findById(sessionId);
     if (!session) return;
@@ -452,6 +452,7 @@ async function autoSubmitRemainingStudents(sessionId, reason = 'AUTO_TIME_EXPIRE
             student: examStudent.student,
             answers: submittedAnswers,
             submittedAt: nowTs,
+            isAutoSubmitted: true,
             autoGradeTotal: calculatedScore,
             totalCorrect,
             totalWrong,
@@ -460,6 +461,7 @@ async function autoSubmitRemainingStudents(sessionId, reason = 'AUTO_TIME_EXPIRE
           });
         } else {
           existingSub.submittedAt = existingSub.submittedAt || nowTs;
+          existingSub.isAutoSubmitted = true;
           existingSub.autoGradeTotal = calculatedScore;
           existingSub.totalCorrect = totalCorrect;
           existingSub.totalWrong = totalWrong;
@@ -492,18 +494,20 @@ async function autoSubmitRemainingStudents(sessionId, reason = 'AUTO_TIME_EXPIRE
     }
     await session.save();
 
-    try {
-      socketService.emitRoomBroadcast(sessionId, 'session:ended', {
-        sessionId,
-        status: 'COMPLETED',
-        reason,
-        endedAt: new Date().toISOString(),
-        message: 'Ca thi đã hết giờ và tự động đóng buồng làm bài. Toàn bộ bài thi đã được thu nhận!',
-      });
-      if (global.io) {
-        global.io.emit('session:status_changed', { sessionId, status: 'COMPLETED' });
-      }
-    } catch (_) {}
+    if (!options?.skipBroadcast) {
+      try {
+        socketService.emitRoomBroadcast(sessionId, 'session:ended', {
+          sessionId,
+          status: 'COMPLETED',
+          reason,
+          endedAt: new Date().toISOString(),
+          message: 'Ca thi đã hết giờ và tự động đóng buồng làm bài. Toàn bộ bài thi đã được thu nhận!',
+        });
+        if (global.io) {
+          global.io.emit('session:status_changed', { sessionId, status: 'COMPLETED' });
+        }
+      } catch (_) {}
+    }
   } catch (err) {
     console.error('Lỗi autoSubmitRemainingStudents:', err.message);
   }
@@ -1456,7 +1460,7 @@ exports.endExamSession = async (req, res) => {
     }
     await session.save();
 
-    await autoSubmitRemainingStudents(sessionId);
+    await autoSubmitRemainingStudents(sessionId, 'MANUAL_END', { skipBroadcast: true });
 
     try {
       const { recordSessionEvent } = require('../services/examTimeline.service');

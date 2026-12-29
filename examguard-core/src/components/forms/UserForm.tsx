@@ -3,7 +3,7 @@ import { toast } from 'react-hot-toast';
 import {
   Shield, User, Mail, Lock, Briefcase, Info, ShieldCheck, Check,
   Phone, MapPin, Calendar, CreditCard, Users, Upload, Camera, Loader2,
-  Trash2, Link as LinkIcon
+  Trash2, Link as LinkIcon, Eye, EyeOff
 } from 'lucide-react';
 import { apiClient } from '../../api/apiClient';
 
@@ -31,6 +31,7 @@ const getAvatarUrl = (avatar?: string) => {
 
 export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormProps) {
   const isEdit = !!(initialData && initialData._id);
+  const [showPassword, setShowPassword] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submittingRef = useRef(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -448,15 +449,25 @@ export function UserForm({ initialData, roles, onSuccess, onCancel }: UserFormPr
         <label htmlFor="user-password" className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase flex items-center gap-2">
           <Lock className="w-3.5 h-3.5 text-blue-500" /> {isEdit ? "Mật khẩu mới (Để trống nếu không đổi)" : <>Mật khẩu khởi tạo <span className="text-rose-500">*</span></>}
         </label>
-        <input
-          id="user-password"
-          required={!isEdit}
-          type="password"
-          className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
-          value={formData.password}
-          onChange={e => setFormData({ ...formData, password: e.target.value })}
-          placeholder="••••••••"
-        />
+        <div className="relative">
+          <input
+            id="user-password"
+            required={!isEdit}
+            type={showPassword ? 'text' : 'password'}
+            className="w-full px-4 pr-11 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-none text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400"
+            value={formData.password}
+            onChange={e => setFormData({ ...formData, password: e.target.value })}
+            placeholder="••••••••"
+          />
+          <button
+            type="button"
+            aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+            onClick={() => setShowPassword((v) => !v)}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+          >
+            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

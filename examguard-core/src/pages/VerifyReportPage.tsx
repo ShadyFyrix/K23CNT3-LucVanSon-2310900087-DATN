@@ -97,8 +97,9 @@ export default function VerifyReportPage() {
       .finally(() => setLoading(false));
   }, [qrToken]);
 
-  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  const processExcelFile = async (file?: File | null) => {
     if (!file) return;
     setSelectedFileName(file.name);
 
@@ -125,6 +126,10 @@ export default function VerifyReportPage() {
     }
   };
 
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    await processExcelFile(e.target.files?.[0]);
+  };
+
   return (
     <div className="min-h-screen bg-[var(--color-paper)] text-[var(--color-ink)] py-8 px-4">
       <div className="max-w-3xl mx-auto space-y-5">
@@ -141,7 +146,7 @@ export default function VerifyReportPage() {
           </div>
           <Link
             to="/login"
-            className="text-xs font-semibold text-[var(--color-accent)] hover:underline"
+            className="text-xs font-semibold text-[var(--color-accent)] hover:underline whitespace-nowrap shrink-0"
           >
             Đăng nhập hệ thống
           </Link>
@@ -287,32 +292,55 @@ export default function VerifyReportPage() {
 
                 {/* Status pill */}
                 {matchState === 'UNCHECKED' && (
-                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-500/15 text-slate-700 dark:text-slate-300 border border-slate-500/30 flex items-center gap-1.5">
+                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-slate-500/15 text-slate-700 dark:text-slate-300 border border-slate-500/30 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                     <HelpCircle className="w-3.5 h-3.5" />
                     Chưa đối chiếu tệp
                   </span>
                 )}
                 {matchState === 'MATCH' && (
-                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5">
+                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Tệp khớp
                   </span>
                 )}
                 {matchState === 'MISMATCH' && (
-                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 flex items-center gap-1.5">
+                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                     <XCircle className="w-3.5 h-3.5" />
                     Tệp không khớp
                   </span>
                 )}
                 {matchState === 'UNAVAILABLE' && (
-                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1.5">
+                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1.5 whitespace-nowrap shrink-0">
                     <AlertTriangle className="w-3.5 h-3.5" />
                     Chưa thể kiểm tra
                   </span>
                 )}
               </div>
 
-              <label className="block p-5 rounded-xl border-2 border-dashed border-[var(--color-rule)] hover:border-[var(--color-accent)] bg-[var(--color-paper)] text-center cursor-pointer transition-colors">
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDragOver(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDragOver(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsDragOver(false);
+                  const dropped = e.dataTransfer?.files?.[0];
+                  if (dropped) void processExcelFile(dropped);
+                }}
+                className={`block p-5 rounded-xl border-2 border-dashed text-center cursor-pointer transition-colors ${
+                  isDragOver
+                    ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10'
+                    : 'border-[var(--color-rule)] hover:border-[var(--color-accent)] bg-[var(--color-paper)]'
+                }`}
+              >
                 <input
                   type="file"
                   accept=".xlsx"
@@ -322,8 +350,8 @@ export default function VerifyReportPage() {
                 <Upload className="w-6 h-6 mx-auto text-[var(--color-accent)] mb-1.5" />
                 <div className="text-xs font-semibold">
                   {selectedFileName
-                    ? `Đã chọn: ${selectedFileName} (bấm để chọn tệp khác)`
-                    : 'Chọn tệp .xlsx trên máy để đối chiếu với bản đã phát hành'}
+                    ? `Đã chọn: ${selectedFileName} (bấm hoặc kéo thả tệp khác)`
+                    : 'Kéo thả hoặc bấm để chọn tệp .xlsx đối chiếu với bản đã phát hành'}
                 </div>
               </label>
 

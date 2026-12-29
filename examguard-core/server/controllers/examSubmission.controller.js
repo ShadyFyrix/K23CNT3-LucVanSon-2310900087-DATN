@@ -19,6 +19,7 @@ const ExamPaper = require('../models/examPaper.model');
 const ExamViolation = require('../models/examViolation.model');
 const Student = require('../models/student.model');
 const examService = require('../services/exam.service');
+const { getShufflePerm, remapShuffledOptionChoice } = examService;
 const socketService = require('../services/socket.service');
 const { ScoringStrategyFactory } = require('../strategies/scoring.strategy');
 const { isStaffOrAdminUser, verifyCandidateOwnership, isUserAssignedToSession, isExamOfficeUser } = require('../middlewares/examAuth.middleware');
@@ -1091,7 +1092,24 @@ exports.saveProgress = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Bạn không có quyền lưu bài của thí sinh khác!' });
     }
 
-    if (!['IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status)) {
+    let isGraceFinalFlush = false;
+    if (
+      req.body?.finalFlush === true &&
+      examStudent.status === 'SUBMITTED' &&
+      examStudent.session?.status === 'COMPLETED' &&
+      examStudent.submittedAt &&
+      Date.now() - new Date(examStudent.submittedAt).getTime() <= 10_000
+    ) {
+      const existingSubForFlush = await ExamSubmission.findOne({ examStudent: sessionStudentId })
+        .select('isAutoSubmitted finalFlushed')
+        .lean();
+      // Chỉ cho phép flush 1 lần duy nhất cho bài bị auto-submit khi giám thị kết ca (CHẶN bài đã tự nộp thủ công)
+      if (existingSubForFlush?.isAutoSubmitted === true && !existingSubForFlush.finalFlushed) {
+        isGraceFinalFlush = true;
+      }
+    }
+
+    if (!['IN_EXAM', 'SUSPICIOUS'].includes(examStudent.status) && !isGraceFinalFlush) {
       return res.status(403).json({
         success: false,
         code: 'EXAM_NOT_ACTIVE',
@@ -1216,10 +1234,14 @@ exports.saveProgress = async (req, res) => {
           }
         }
 
+        const updateDoc = isGraceFinalFlush
+          ? { answers: merged, finalFlushed: true }
+          : { answers: merged };
+
         await ExamSubmission.findOneAndUpdate(
           { examStudent: sessionStudentId },
           {
-            $set: { answers: merged },
+            $set: updateDoc,
             $setOnInsert: {
               examStudent: sessionStudentId,
               session: sessionRef,
@@ -1228,6 +1250,90 @@ exports.saveProgress = async (req, res) => {
           },
           { upsert: true, returnDocument: 'after' }
         );
+
+        // Nếu là finalFlush sau khi giám thị ép kết ca, chấm lại ngay điểm & questionResults để tránh lệch điểm với answers
+        if (isGraceFinalFlush && session?.examPaper) {
+          try {
+            const examPaper = await ExamPaper.findById(session.examPaper);
+            if (examPaper && Array.isArray(examPaper.questions)) {
+              let autoGradeTotal = 0;
+              let totalCorrect = 0;
+              let totalWrong = 0;
+              let totalSkipped = 0;
+              const questionResults = [];
+
+              for (let i = 0; i < examPaper.questions.length; i++) {
+                const q = examPaper.questions[i];
+                const qKey = q._id ? q._id.toString() : String(i);
+                const rawChoice =
+                  merged[qKey] !== undefined
+                    ? merged[qKey]
+                    : merged[i] !== undefined
+                    ? merged[i]
+                    : merged[q.stt];
+                const perm = getShufflePerm(examStudent.shuffleMapping, qKey);
+                const studentChoice = remapShuffledOptionChoice(rawChoice, perm);
+                const strategy = ScoringStrategyFactory.getStrategy(q.type);
+                const evalResult =
+                  typeof strategy.evaluateAsync === 'function'
+                    ? await strategy.evaluateAsync(q, studentChoice)
+                    : strategy.evaluate(q, studentChoice);
+
+                const scoreEarned = Number(evalResult?.scoreEarned) || 0;
+                autoGradeTotal += scoreEarned;
+                if (evalResult?.status === 'SKIPPED') totalSkipped++;
+                else if (evalResult?.isCorrect) totalCorrect++;
+                else if (evalResult?.isCorrect === false) totalWrong++;
+
+                questionResults.push({
+                  stt: q.stt || i + 1,
+                  questionId: qKey,
+                  type: q.type,
+                  studentAnswer: studentChoice !== undefined ? studentChoice : null,
+                  correctAnswer: q.correctAnswer ?? q.correctAnswers ?? q.blankAnswers ?? null,
+                  isCorrect: evalResult?.isCorrect ?? null,
+                  scoreEarned,
+                  maxScore: q.score,
+                  explanation: evalResult?.feedback || q.explanation || '',
+                });
+              }
+
+              const calculatedScore = parseFloat(autoGradeTotal.toFixed(2));
+              const DISCIPLINE_MULTIPLIERS = {
+                NONE: 1.0,
+                REPRIMAND_25: 0.75,
+                WARNING_50: 0.5,
+                SUSPENSION_0: 0.0,
+              };
+              const mult = DISCIPLINE_MULTIPLIERS[examStudent.disciplinePenalty || 'NONE'] ?? 1.0;
+              const penalizedScore = parseFloat((calculatedScore * mult).toFixed(2));
+
+              await ExamSubmission.updateOne(
+                { examStudent: sessionStudentId },
+                {
+                  $set: {
+                    autoGradeTotal: calculatedScore,
+                    totalCorrect,
+                    totalWrong,
+                    totalSkipped,
+                    questionResults,
+                  },
+                }
+              );
+
+              const studentUpdate = {
+                autoGradeScore: calculatedScore,
+                adjustedScore: penalizedScore,
+              };
+              if (session.gradingStatus !== 'PUBLISHED' && session.gradingStatus !== 'APPROVED') {
+                studentUpdate.officialScore = penalizedScore;
+              }
+              await ExamStudent.updateOne({ _id: sessionStudentId }, { $set: studentUpdate });
+            }
+          } catch (regradeErr) {
+            console.warn('⚠️ Lỗi chấm lại sau finalFlush:', regradeErr.message);
+          }
+        }
         break;
       } catch (writeErr) {
         if (isRetryableMongoWriteError(writeErr) && attempt < 4) {
@@ -1571,7 +1677,9 @@ exports.getStudentExamResult = async (req, res) => {
         const qId = q._id.toString();
         const qStt = q.stt || idx + 1;
         const rawChoice = subAnswers[qId] ?? subAnswers[idx.toString()] ?? subAnswers[qStt.toString()];
-        const studentChoice = maskSubmissionAnswerForRole(rawChoice, {
+        const shufflePerm = getShufflePerm(examStudent.shuffleMapping, qId);
+        const mappedChoice = remapShuffledOptionChoice(rawChoice, shufflePerm);
+        const studentChoice = maskSubmissionAnswerForRole(mappedChoice, {
           isIdentityRevealed,
           blindCode: examStudent.blindCode,
           questionStt: qStt,
@@ -1583,7 +1691,7 @@ exports.getStudentExamResult = async (req, res) => {
         if (q.type !== 'ESSAY' && q.type !== 'CODING_PROBLEM') {
           try {
             const strategy = ScoringStrategyFactory.getStrategy(q.type);
-            const evalResult = strategy.evaluate(q, rawChoice);
+            const evalResult = strategy.evaluate(q, mappedChoice);
             isCorrect = evalResult.isCorrect;
             scoreEarned = evalResult.scoreEarned;
             evalFeedback = evalResult.feedback || '';

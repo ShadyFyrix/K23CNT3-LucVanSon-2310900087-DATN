@@ -651,4 +651,7 @@ class ExamService {
   }
 }
 
-module.exports = new ExamService();
+const examServiceInstance = new ExamService();
+examServiceInstance.getShufflePerm = getShufflePerm;
+examServiceInstance.remapShuffledOptionChoice = remapShuffledOptionChoice;
+module.exports = examServiceInstance;

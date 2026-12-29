@@ -232,7 +232,7 @@ function extractEmbeddedAnswerAndExplanation(qRaw) {
     );
     if (expHeader) {
       explanationParts.push(expHeader[1].trim());
-    } else {
+    } else if (!/^(?:PHẦN|PART|CHƯƠNG)\s+[IVX\d]+(?:\s*[.:—\-]|$)/i.test(line)) {
       explanationParts.push(line.replace(/\]$/, '').trim());
     }
   }
@@ -334,15 +334,22 @@ function extractOptionsFromBlock(cleanQRaw) {
     const next = validMarkers[i + 1];
     let optRaw = cleanQRaw.substring(cur.textStart, next ? next.markerStart : cleanQRaw.length).trim();
 
+    // Loại bỏ tiêu đề phần kế tiếp (VD: "PHẦN II. TỰ LUẬN") nếu bị dính vào cuối phương án cuối
+    optRaw = optRaw.replace(/\r?\n\s*(?:PHẦN|PART|CHƯƠNG)\s+[IVX\d]+(?:\s*[.:—\-][\s\S]*)?$/i, '').trim();
+
     let isMarked = cur.hasStarPrefix;
-    // Kiểm tra dấu * hoặc (đúng) / [đúng] ở cuối phương án
+    // Kiểm tra dấu * hoặc đánh dấu tường minh (đúng) / [đúng] / (đáp án đúng) ở cuối phương án
+    // (KHÔNG cắt từ "đúng" trần trong câu bình thường như "Không có đáp án nào đúng")
     if (/\s*\*$/.test(optRaw) || /^\*/.test(optRaw)) {
       isMarked = true;
       optRaw = optRaw.replace(/^\*+\s*/, '').replace(/\s*\*+$/, '').trim();
     }
-    if (/\(?đúng\)?\s*$/i.test(optRaw) || /\[đúng\]\s*$/i.test(optRaw)) {
+    if (/\(\s*(?:đáp\s*án\s*)?đúng\s*\)\s*$/i.test(optRaw) || /\[\s*(?:đáp\s*án\s*)?đúng\s*\]\s*$/i.test(optRaw)) {
       isMarked = true;
-      optRaw = optRaw.replace(/\(?đúng\)?\s*$/gi, '').replace(/\[đúng\]\s*$/gi, '').trim();
+      optRaw = optRaw
+        .replace(/\(\s*(?:đáp\s*án\s*)?đúng\s*\)\s*$/gi, '')
+        .replace(/\[\s*(?:đáp\s*án\s*)?đúng\s*\]\s*$/gi, '')
+        .trim();
     }
 
     // Gỡ nhãn lặp nếu có và chuẩn hóa khoảng trắng đa dòng

@@ -1,6 +1,6 @@
 "use client";
 import { cn } from "@/lib/utils";
-import React, { useId } from "react";
+import React, { useId, useRef, useState } from "react";
 import { motion, AnimatePresence, useAnimate } from "motion/react";
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -11,6 +11,8 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 export const Button = ({ className, children, ...props }: ButtonProps) => {
   const [scope, animate] = useAnimate();
   const btnId = useId();
+  const busyRef = useRef(false);
+  const [isBusy, setIsBusy] = useState(false);
 
   const animateLoading = async () => {
     await animate(
@@ -65,9 +67,17 @@ export const Button = ({ className, children, ...props }: ButtonProps) => {
   };
 
   const handleClick = async (event: React.MouseEvent<HTMLButtonElement>) => {
-    await animateLoading();
-    await props.onClick?.(event);
-    await animateSuccess();
+    if (busyRef.current || props.disabled) return;
+    busyRef.current = true;
+    setIsBusy(true);
+    try {
+      await animateLoading();
+      await props.onClick?.(event);
+      await animateSuccess();
+    } finally {
+      busyRef.current = false;
+      setIsBusy(false);
+    }
   };
 
   const {
@@ -90,6 +100,7 @@ export const Button = ({ className, children, ...props }: ButtonProps) => {
         className,
       )}
       {...buttonProps}
+      disabled={Boolean(props.disabled || isBusy)}
       onClick={handleClick}
     >
       <motion.div layout className="flex items-center gap-2">

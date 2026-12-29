@@ -52,7 +52,9 @@ export default function Students() {
   const [editingStudent, setEditingStudent] = useState<any>(null);
   const [selectedForUser, setSelectedForUser] = useState<any>(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'grid' : 'list'
+  );
 
   // Trạng thái Face KYC Modal
   const [isFaceModalOpen, setIsFaceModalOpen] = useState(false);
@@ -415,9 +417,22 @@ export default function Students() {
         </div>
       ) : filteredStudents.length === 0 ? (
         <div className="eg-cyber-card p-12 text-center">
-          <GraduationCap className="w-12 h-12 text-slate-400 dark:text-slate-600 mx-auto mb-3" />
+          <GraduationCap className="w-12 h-12 text-slate-500 dark:text-slate-400 mx-auto mb-3" />
           <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200">Chưa có sinh viên nào</h3>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Không tìm thấy hồ sơ sinh viên phù hợp với bộ lọc hiện tại.</p>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">Không tìm thấy hồ sơ sinh viên phù hợp với bộ lọc hiện tại.</p>
+          {(searchTerm || selectedDeptFilter !== 'all' || selectedStatusFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchTerm('');
+                setSelectedDeptFilter('all');
+                setSelectedStatusFilter('all');
+              }}
+              className="mt-4 px-4 py-2 min-h-[36px] rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-xs font-bold text-[var(--color-ink)] hover:opacity-90 cursor-pointer"
+            >
+              Xóa bộ lọc
+            </button>
+          )}
         </div>
       ) : viewMode === 'grid' ? (
         <motion.div variants={containerVariants} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

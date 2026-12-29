@@ -52,7 +52,9 @@ export function useAntiCheat({
   const fsGraceMsRef = useRef(fullscreenGraceMs);
   const onFsGraceChangeRef = useRef(onFullscreenGraceChange);
   const onFsExitedChangeRef = useRef(onFullscreenExitedChange);
-  const internalClipboardRef = useRef<string | null>(null);
+  const internalClipboardRef = useRef<string | null>(
+    typeof window !== 'undefined' ? window.sessionStorage?.getItem('eg_internal_clipboard') : null
+  );
 
   useEffect(() => {
     onViolationRef.current = onViolation;
@@ -145,8 +147,12 @@ export function useAntiCheat({
         }
         if (textToStore.trim().length > 0) {
           internalClipboardRef.current = textToStore;
-          return;
+          try {
+            window.sessionStorage?.setItem('eg_internal_clipboard', textToStore);
+          } catch (_) {}
         }
+        // Không bao giờ phạt oan khi nhấn Ctrl+C/Ctrl+X rỗng hoặc chỉ khoảng trắng trong ô làm bài hợp lệ
+        return;
       }
       e.preventDefault();
       onViolationRef.current('COPY_PASTE', {
@@ -159,10 +165,16 @@ export function useAntiCheat({
     const handlePaste = (e: ClipboardEvent) => {
       if (allowInternalRef.current && isEditableExamTarget(e.target)) {
         const pasted = e.clipboardData?.getData('text/plain') || '';
+        let storedInternal = internalClipboardRef.current;
+        if (storedInternal === null) {
+          try {
+            storedInternal = window.sessionStorage?.getItem('eg_internal_clipboard') || null;
+          } catch (_) {}
+        }
         if (
-          internalClipboardRef.current !== null &&
+          storedInternal !== null &&
           pasted.length > 0 &&
-          pasted === internalClipboardRef.current
+          pasted === storedInternal
         ) {
           return;
         }

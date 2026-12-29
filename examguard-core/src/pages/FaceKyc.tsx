@@ -235,7 +235,7 @@ export default function FaceKyc() {
             value={
               <span className="tabular-nums">
                 {teacherKycCount}{' '}
-                <span className="text-xs font-medium text-slate-400">/ {teacherTotal} GV</span>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-400">/ {teacherTotal} GV</span>
               </span>
             }
             sublabel={
@@ -251,7 +251,7 @@ export default function FaceKyc() {
             value={
               <span className="text-amber-600 dark:text-amber-400 tabular-nums">
                 {(studentTotal - studentKycCount) + (teacherTotal - teacherKycCount)}{' '}
-                <span className="text-xs font-medium text-slate-400">người</span>
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-400">người</span>
               </span>
             }
             sublabel="Chờ quét khuôn mặt 5 góc"
@@ -369,10 +369,22 @@ export default function FaceKyc() {
                   </tr>
                 ) : filteredList.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-16 text-center text-slate-400">
-                      <Users className="w-8 h-8 mx-auto mb-2 text-slate-400 dark:text-slate-600" />
+                    <td colSpan={6} className="py-16 text-center text-slate-600 dark:text-slate-400">
+                      <Users className="w-8 h-8 mx-auto mb-2 text-slate-500 dark:text-slate-400" />
                       <p className="font-semibold text-slate-700 dark:text-slate-300">Không tìm thấy bản ghi phù hợp</p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">Vui lòng thay đổi từ khóa hoặc bộ lọc tìm kiếm.</p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">Vui lòng thay đổi từ khóa hoặc bộ lọc tìm kiếm.</p>
+                      {(searchTerm || kycFilter !== 'ALL') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchTerm('');
+                            setKycFilter('ALL');
+                          }}
+                          className="mt-3 px-3.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          Xóa bộ lọc
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -384,7 +396,7 @@ export default function FaceKyc() {
 
                     return (
                       <tr key={item._id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors group">
-                        <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-400 dark:text-slate-500">{idx + 1}</td>
+                        <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-600 dark:text-slate-400">{idx + 1}</td>
                         <td className="py-3 px-4">
                           <div className="flex items-center space-x-3">
                             <div className="w-8 h-8 rounded-xl bg-[var(--color-electric)]/15 border border-[var(--color-azure)]/30 flex items-center justify-center text-[var(--color-azure)] font-bold text-xs shrink-0 shadow-xs">
@@ -392,7 +404,7 @@ export default function FaceKyc() {
                             </div>
                             <div>
                               <p className="font-bold text-slate-900 dark:text-white group-hover:text-[var(--color-azure)] transition-colors">{name}</p>
-                              <p className="text-[11px] text-slate-400 dark:text-slate-500">{item.email}</p>
+                              <p className="text-[11px] text-slate-600 dark:text-slate-400">{item.email}</p>
                             </div>
                           </div>
                         </td>

@@ -585,7 +585,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
         <nav
           aria-label="Điều hướng chính"
-          className="flex-1 px-2.5 py-3 space-y-4 overflow-y-auto overflow-x-hidden sidebar-scrollbar"
+          className="flex-1 px-2.5 pt-3 pb-10 space-y-4 overflow-y-auto overflow-x-hidden sidebar-scrollbar"
         >
           {roleNavGroups.map((group) => (
             <div key={group.title} className="space-y-0.5">

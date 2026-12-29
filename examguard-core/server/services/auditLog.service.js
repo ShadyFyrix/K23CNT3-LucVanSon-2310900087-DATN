@@ -91,6 +91,12 @@ const getLogs = async ({ page: rawPage = 1, limit: rawLimit = 20, action = null,
       end.setHours(23, 59, 59, 999);
       query.createdAt.$lte = end;
     }
+    if (query.createdAt.$gte && query.createdAt.$lte && query.createdAt.$gte > query.createdAt.$lte) {
+      const err = new Error('Tham số startDate không được lớn hơn endDate!');
+      err.status = 400;
+      err.code = 'INVALID_DATE_RANGE';
+      throw err;
+    }
   }
 
   const total = await AuditLog.countDocuments(query);

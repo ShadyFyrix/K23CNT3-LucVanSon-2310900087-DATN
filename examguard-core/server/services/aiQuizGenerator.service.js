@@ -738,8 +738,16 @@ async function ensureDocumentIndexed({
 
     let extractedText = '';
     if (ext === '.docx' || ext === '.doc') {
-      const res = await mammoth.extractRawText({ path: filePath });
-      extractedText = String(res.value || '').trim();
+      try {
+        const res = await mammoth.extractRawText({ path: filePath });
+        extractedText = String(res.value || '').trim();
+      } catch (err) {
+        throw createServiceError(
+          'Tệp Word (.docx) bị hỏng hoặc không đúng định dạng tài liệu hợp lệ!',
+          422,
+          'INVALID_DOCX_FILE'
+        );
+      }
     } else {
       extractedText = fs.readFileSync(filePath, 'utf-8').trim();
     }

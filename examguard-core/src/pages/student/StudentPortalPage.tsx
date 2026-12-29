@@ -15,7 +15,9 @@ import {
   AlertCircle,
   Key,
   Edit3,
-  Info
+  Info,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../api/apiClient';
@@ -28,6 +30,7 @@ export default function StudentPortalPage() {
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<'SCHEDULE' | 'TRANSCRIPT' | 'PROFILE' | 'RULES'>('SCHEDULE');
+  const [showPwdFields, setShowPwdFields] = useState<{ cur: boolean; next: boolean; confirm: boolean }>({ cur: false, next: false, confirm: false });
   const [loading, setLoading] = useState(true);
   const [studentProfile, setStudentProfile] = useState<any>(null);
   const [scheduleData, setScheduleData] = useState<any>({ sessions: [], activeSession: null, nextUpcomingSession: null });
@@ -641,49 +644,79 @@ export default function StudentPortalPage() {
             <label htmlFor="student-current-password" className="text-xs font-bold text-[var(--color-ink)] block mb-1.5">
               Mật khẩu hiện tại (Do Admin cấp)
             </label>
-            <input
-              id="student-current-password"
-              type="password"
-              autoComplete="current-password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="Nhập mật khẩu hiện tại..."
-              required
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-            />
+            <div className="relative">
+              <input
+                id="student-current-password"
+                type={showPwdFields.cur ? 'text' : 'password'}
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Nhập mật khẩu hiện tại..."
+                required
+                className="w-full px-3.5 pr-11 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              />
+              <button
+                type="button"
+                aria-label={showPwdFields.cur ? 'Ẩn mật khẩu hiện tại' : 'Hiện mật khẩu hiện tại'}
+                onClick={() => setShowPwdFields((p) => ({ ...p, cur: !p.cur }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[var(--color-muted)] hover:text-[var(--color-ink)] cursor-pointer"
+              >
+                {showPwdFields.cur ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           <div>
             <label htmlFor="student-new-password" className="text-xs font-bold text-[var(--color-ink)] block mb-1.5">
               Mật khẩu mới
             </label>
-            <input
-              id="student-new-password"
-              type="password"
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Tối thiểu 8 ký tự..."
-              minLength={8}
-              required
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-            />
+            <div className="relative">
+              <input
+                id="student-new-password"
+                type={showPwdFields.next ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Tối thiểu 8 ký tự..."
+                minLength={8}
+                required
+                className="w-full px-3.5 pr-11 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              />
+              <button
+                type="button"
+                aria-label={showPwdFields.next ? 'Ẩn mật khẩu mới' : 'Hiện mật khẩu mới'}
+                onClick={() => setShowPwdFields((p) => ({ ...p, next: !p.next }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[var(--color-muted)] hover:text-[var(--color-ink)] cursor-pointer"
+              >
+                {showPwdFields.next ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           <div>
             <label htmlFor="student-confirm-password" className="text-xs font-bold text-[var(--color-ink)] block mb-1.5">
               Xác nhận mật khẩu mới
             </label>
-            <input
-              id="student-confirm-password"
-              type="password"
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Nhập lại mật khẩu mới..."
-              required
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-            />
+            <div className="relative">
+              <input
+                id="student-confirm-password"
+                type={showPwdFields.confirm ? 'text' : 'password'}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Nhập lại mật khẩu mới..."
+                required
+                className="w-full px-3.5 pr-11 py-2.5 rounded-xl border border-[var(--color-rule)] bg-[var(--color-paper-2)] text-[var(--color-ink)] text-base sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              />
+              <button
+                type="button"
+                aria-label={showPwdFields.confirm ? 'Ẩn xác nhận mật khẩu' : 'Hiện xác nhận mật khẩu'}
+                onClick={() => setShowPwdFields((p) => ({ ...p, confirm: !p.confirm }))}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[var(--color-muted)] hover:text-[var(--color-ink)] cursor-pointer"
+              >
+                {showPwdFields.confirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           <div className="flex gap-3 pt-2">

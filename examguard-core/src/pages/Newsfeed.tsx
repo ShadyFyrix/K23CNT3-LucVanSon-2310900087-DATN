@@ -15,9 +15,9 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Modal } from '../components/Modal';
 
 const CATEGORY_MAP: Record<string, { label: string; icon: any; color: string; badge: string }> = {
-  announcement: { label: 'Thông báo khảo thí & Lịch thi', icon: Megaphone, color: 'text-amber-500 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60', badge: 'bg-amber-500' },
-  event: { label: 'Sự kiện thi & Hướng dẫn', icon: Calendar, color: 'text-sky-500 bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/60', badge: 'bg-sky-500' },
-  policy: { label: 'Quy chế thi & Kỷ luật phòng thi', icon: FileText, color: 'text-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60', badge: 'bg-emerald-500' },
+  announcement: { label: 'Thông báo khảo thí & Lịch thi', icon: Megaphone, color: 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60', badge: 'bg-amber-600' },
+  event: { label: 'Sự kiện thi & Hướng dẫn', icon: Calendar, color: 'text-sky-700 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/60', badge: 'bg-sky-600' },
+  policy: { label: 'Quy chế thi & Kỷ luật phòng thi', icon: FileText, color: 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60', badge: 'bg-emerald-600' },
   recognition: { label: 'Công bố điểm & Khen thưởng', icon: Award, color: 'text-rose-500 bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/60', badge: 'bg-rose-500' },
   general: { label: 'Tin tức chung', icon: Newspaper, color: 'text-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800/60', badge: 'bg-indigo-500' }
 };
@@ -102,8 +102,10 @@ export default function Newsfeed() {
 
   const hasActiveFilter = Boolean(searchTerm.trim() || activeCategory !== 'all');
 
+  const createSubmittingRef = React.useRef(false);
   const handleCreatePost = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (createSubmittingRef.current) return;
     if (!newPost.title.trim() || !newPost.content.trim()) {
       return toast.error("Vui lòng nhập đầy đủ tiêu đề và nội dung thông báo");
     }
@@ -111,6 +113,7 @@ export default function Newsfeed() {
       return toast.error("Vui lòng chọn ít nhất một vai trò nhận thông báo");
     }
 
+    createSubmittingRef.current = true;
     try {
       setSubmitting(true);
       const payload = {
@@ -141,6 +144,7 @@ export default function Newsfeed() {
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Không thể đăng bản tin");
     } finally {
+      createSubmittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -379,8 +383,8 @@ export default function Newsfeed() {
       )}
 
       {/* ─── 3. FILTER TABS & SEARCH ─── */}
-      <motion.div variants={itemVariants} className="eg-cyber-card p-4 flex flex-col md:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto pb-1 md:pb-0">
+      <motion.div variants={itemVariants} className="eg-cyber-card p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto">
           <button
             type="button"
             aria-pressed={activeCategory === 'all'}
@@ -534,8 +538,8 @@ export default function Newsfeed() {
                         onClick={() => handleTogglePin(post._id, Boolean(post.isPinned))}
                         className={`p-2 rounded-xl border transition-all cursor-pointer ${
                           post.isPinned
-                            ? 'bg-amber-500/10 text-amber-500 border-amber-500/30'
-                            : 'text-slate-400 hover:text-amber-500 border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/5'
+                            ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-amber-700 dark:hover:text-amber-400 border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/5'
                         }`}
                         title={post.isPinned ? "Bỏ ghim" : "Ghim bài viết"}
                       >

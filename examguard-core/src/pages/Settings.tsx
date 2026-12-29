@@ -554,9 +554,50 @@ export default function Settings() {
     }
   };
 
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditTotalPages, setAuditTotalPages] = useState(1);
+  const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [auditStartDate, setAuditStartDate] = useState('');
+  const [auditEndDate, setAuditEndDate] = useState('');
+
+  const fetchAuditLogs = async (
+    pageNum = 1,
+    overrides?: { action?: string; startDate?: string; endDate?: string }
+  ) => {
+    const act = overrides?.action !== undefined ? overrides.action : auditActionFilter;
+    const sDate = overrides?.startDate !== undefined ? overrides.startDate : auditStartDate;
+    const eDate = overrides?.endDate !== undefined ? overrides.endDate : auditEndDate;
+    if (sDate && eDate && sDate > eDate) {
+      toast.error('Ngày bắt đầu không được lớn hơn ngày kết thúc!');
+      return;
+    }
+    setAuditLoading(true);
+    try {
+      const params = new URLSearchParams({ page: String(pageNum), limit: '20' });
+      if (act) params.set('action', act);
+      if (sDate) params.set('startDate', sDate);
+      if (eDate) params.set('endDate', eDate);
+      const res = await apiClient.get(`/audit-logs?${params.toString()}`);
+      if (res.data?.success) {
+        const d = res.data.data || {};
+        setAuditLogs(d.logs || []);
+        setAuditPage(d.page || pageNum);
+        setAuditTotalPages(Math.max(1, d.totalPages || 1));
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Không thể tải nhật ký kiểm toán');
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'system') {
       fetchSystemHealth();
+    } else if (activeTab === 'audit_logs') {
+      fetchAuditLogs(1);
     } else if (['ai_proctor', 'security', 'general', 'notifications'].includes(activeTab)) {
       fetchAdminAiConfig();
     }
@@ -568,6 +609,7 @@ export default function Settings() {
     { id: 'general', name: 'Thông tin chung', icon: Building2 },
     { id: 'notifications', name: 'Thông báo', icon: Bell },
     { id: 'security', name: 'Bảo mật & Xác thực', icon: Lock },
+    { id: 'audit_logs', name: 'Nhật ký kiểm toán', icon: ShieldCheck },
     { id: 'system', name: 'Trạng thái hệ thống', icon: Database },
   ];
 
@@ -737,7 +779,7 @@ export default function Settings() {
         </aside>
 
         {/* ── CONTENT AREA ── */}
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           {activeTab === 'appearance' && (
             <motion.div
               initial={{ opacity: 0, y: 15 }}
@@ -2649,6 +2691,170 @@ export default function Settings() {
                         ? `Kết nối dữ liệu ${systemHealth.core?.mongodbReady ? 'Sẵn sàng' : 'Đang kết nối'}`
                         : 'Đang hoạt động'}
                     </span>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+          {/* TAB 7: NHẬT KÝ KIỂM TOÁN (AUDIT LOGS) */}
+          {activeTab === 'audit_logs' && (
+            <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
+              <div className="eg-cyber-card p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <ShieldCheck className="w-5 h-5 text-[var(--color-electric)]" />
+                      Nhật Ký Kiểm Toán Hệ Thống (Audit Logs)
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                      Theo dõi lịch sử các sự kiện bảo mật và thao tác quản trị hệ thống (cưỡng chế đăng xuất, phân quyền, cấu hình).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fetchAuditLogs(auditPage)}
+                    disabled={auditLoading}
+                    className="eg-glass-pill px-4 py-2 min-h-[36px] rounded-full text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? 'animate-spin' : ''}`} />
+                    <span>Làm mới</span>
+                  </button>
+                </div>
+
+                {/* Bộ lọc hành động & khoảng ngày */}
+                <div className="flex flex-wrap items-end gap-2.5">
+                  <div className="min-w-[180px]">
+                    <label htmlFor="audit-filter-action" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      Loại hành động
+                    </label>
+                    <select
+                      id="audit-filter-action"
+                      value={auditActionFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAuditActionFilter(val);
+                        fetchAuditLogs(1, { action: val });
+                      }}
+                      className="w-full px-3 py-1.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100"
+                    >
+                      <option value="">Tất cả hành động</option>
+                      <option value="FORCE_LOGOUT_USER">Cưỡng chế đăng xuất người dùng</option>
+                      <option value="FORCE_LOGOUT_ALL">Cưỡng chế đăng xuất toàn hệ thống</option>
+                      <option value="UPDATE_ROLE">Cập nhật vai trò / phân quyền</option>
+                      <option value="DELETE_USER">Xóa tài khoản</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="audit-filter-start" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      Từ ngày
+                    </label>
+                    <input
+                      id="audit-filter-start"
+                      type="date"
+                      value={auditStartDate}
+                      onChange={(e) => setAuditStartDate(e.target.value)}
+                      className="px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="audit-filter-end" className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      Đến ngày
+                    </label>
+                    <input
+                      id="audit-filter-end"
+                      type="date"
+                      value={auditEndDate}
+                      onChange={(e) => setAuditEndDate(e.target.value)}
+                      className="px-2.5 py-1.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => fetchAuditLogs(1)}
+                    className="px-3.5 py-1.5 min-h-[36px] rounded-lg eg-btn-gradient text-white text-xs font-bold cursor-pointer"
+                  >
+                    Lọc nhật ký
+                  </button>
+                  {(auditActionFilter || auditStartDate || auditEndDate) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuditActionFilter('');
+                        setAuditStartDate('');
+                        setAuditEndDate('');
+                        fetchAuditLogs(1, { action: '', startDate: '', endDate: '' });
+                      }}
+                      className="px-3 py-1.5 min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      Xóa bộ lọc
+                    </button>
+                  )}
+                </div>
+
+                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-600 dark:text-slate-400 font-bold uppercase text-[11px] border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2.5 px-3">Thời gian</th>
+                        <th className="py-2.5 px-3">Hành động</th>
+                        <th className="py-2.5 px-3">Người thực hiện</th>
+                        <th className="py-2.5 px-3">Chi tiết</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {auditLoading ? (
+                        <tr>
+                          <td colSpan={4} className="py-8 text-center text-slate-500 dark:text-slate-400">
+                            Đang tải nhật ký kiểm toán...
+                          </td>
+                        </tr>
+                      ) : auditLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="py-8 text-center text-slate-500 dark:text-slate-400">
+                            Chưa có bản ghi nhật ký kiểm toán.
+                          </td>
+                        </tr>
+                      ) : (
+                        auditLogs.map((log: any, idx: number) => (
+                          <tr key={log._id || idx} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                            <td className="py-2.5 px-3 font-mono whitespace-nowrap text-slate-600 dark:text-slate-400">
+                              {log.createdAt ? new Date(log.createdAt).toLocaleString('vi-VN') : '—'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-[var(--color-electric)] whitespace-nowrap">
+                              {log.action || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-800 dark:text-slate-200">
+                              {log.userName || log.userEmail || log.actor || 'Hệ thống'}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600 dark:text-slate-400 max-w-md truncate" title={typeof log.details === 'string' ? log.details : JSON.stringify(log.details || '')}>
+                              {typeof log.details === 'string' ? log.details : (log.description || JSON.stringify(log.details || {}))}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                  <span>Trang {auditPage} / {auditTotalPages}</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={auditPage <= 1 || auditLoading}
+                      onClick={() => fetchAuditLogs(auditPage - 1)}
+                      className="px-3 py-1.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      Trang trước
+                    </button>
+                    <button
+                      type="button"
+                      disabled={auditPage >= auditTotalPages || auditLoading}
+                      onClick={() => fetchAuditLogs(auditPage + 1)}
+                      className="px-3 py-1.5 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                    >
+                      Trang sau
+                    </button>
                   </div>
                 </div>
               </div>

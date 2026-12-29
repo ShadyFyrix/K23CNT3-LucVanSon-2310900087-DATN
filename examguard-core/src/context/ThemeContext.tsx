@@ -22,6 +22,7 @@ export interface AccentThemeOption {
   darkPrimary: string;
   royal: string;
   azure: string;
+  darkAzure: string;
   colorSwatch: string;
 }
 
@@ -32,7 +33,8 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
     primary: '#8c1d35',
     darkPrimary: '#fb7185',
     royal: '#681326',
-    azure: '#fda4af',
+    azure: '#b42a48',
+    darkAzure: '#fda4af',
     colorSwatch: '#8c1d35'
   },
   {
@@ -42,6 +44,7 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
     darkPrimary: '#7aa2f7',
     royal: '#12284d',
     azure: '#2f5899',
+    darkAzure: '#93c5fd',
     colorSwatch: '#1b3a6b'
   },
   {
@@ -50,7 +53,8 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
     primary: '#195442',
     darkPrimary: '#4ade9d',
     royal: '#113a2e',
-    azure: '#23785f',
+    azure: '#1f6f58',
+    darkAzure: '#6ee7b7',
     colorSwatch: '#195442'
   },
   {
@@ -59,7 +63,8 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
     primary: '#1d4ed8',
     darkPrimary: '#60a5fa',
     royal: '#1e3a8a',
-    azure: '#3b82f6',
+    azure: '#2563eb',
+    darkAzure: '#93c5fd',
     colorSwatch: '#1d4ed8'
   },
   {
@@ -68,7 +73,8 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
     primary: '#9a3412',
     darkPrimary: '#fbbf24',
     royal: '#92400e',
-    azure: '#d97706',
+    azure: '#b45309',
+    darkAzure: '#fcd34d',
     colorSwatch: '#9a3412'
   },
   {
@@ -78,6 +84,7 @@ export const ACCENT_THEMES: AccentThemeOption[] = [
     darkPrimary: '#cbd5e1',
     royal: '#1e293b',
     azure: '#475569',
+    darkAzure: '#cbd5e1',
     colorSwatch: '#334155'
   }
 ];
@@ -190,7 +197,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     root.style.setProperty('--color-electric', activePrimary);
     root.style.setProperty('--color-accent', activePrimary);
     root.style.setProperty('--color-royal', activeRoyal);
-    root.style.setProperty('--color-azure', selected.azure);
+    root.style.setProperty('--color-azure', isDark ? selected.darkAzure : selected.azure);
     root.style.setProperty('--color-focus', isDark ? selected.darkPrimary : selected.primary);
     root.style.setProperty('--color-brand-primary', activePrimary);
 

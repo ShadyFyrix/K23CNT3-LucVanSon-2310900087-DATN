@@ -652,6 +652,26 @@ export function ExamRoom3D({
       )}
 
       {/* ── TOOLBAR ĐIỀU KHIỂN GÓC NHÌN CAMERA 3D ── */}
+      {/* ── CHÚ GIẢI TRẠNG THÁI 3D (GÓC TRÊN TRÁI — LUÔN HIỂN THỊ TRÊN FOLD 1366x768) ── */}
+      <div className="absolute top-4 left-4 z-20 flex flex-wrap items-center gap-2 bg-slate-900/90 border border-slate-700/80 px-3 py-1.5 rounded-xl text-[11px] font-semibold text-slate-200 backdrop-blur-md pointer-events-auto">
+        <span className="flex items-center space-x-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-xs"></span>
+          <span>Đang thi</span>
+        </span>
+        <span className="flex items-center space-x-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shadow-xs"></span>
+          <span>Cảnh báo</span>
+        </span>
+        <span className="flex items-center space-x-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-xs"></span>
+          <span>Vi phạm</span>
+        </span>
+        <span className="flex items-center space-x-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-purple-400 shadow-xs"></span>
+          <span>Giám thị</span>
+        </span>
+      </div>
+
       <div className="absolute top-4 right-4 flex items-center space-x-1.5 bg-slate-900/95 border border-slate-700/80 p-1.5 rounded-2xl shadow-lg backdrop-blur-md">
         <button
           type="button"
@@ -720,11 +740,11 @@ export function ExamRoom3D({
       </div>
 
       {/* ── TOOLTIP HOVER THÔNG TIN BÀN THI 3D ── */}
-      {hoveredDesk && (
+      {hoveredDesk && showLabels && (
         <div
           className="absolute pointer-events-none z-30 bg-slate-900/95 border border-cyan-500/40 rounded-xl p-3 shadow-2xl backdrop-blur-md text-xs text-white max-w-xs transition-opacity duration-150"
           style={{
-            left: Math.min(window.innerWidth - 240, mousePos.x + 15),
+            left: Math.max(12, Math.min((mountRef.current?.clientWidth || window.innerWidth) - 240, mousePos.x + 15)),
             top: Math.max(10, mousePos.y - 70)
           }}
         >
@@ -764,26 +784,20 @@ export function ExamRoom3D({
         </div>
       )}
 
-      {/* ── FOOTER CHÚ GIẢI TRẠNG THÁI 3D ── */}
+      {/* ── FOOTER HƯỚNG DẪN & BẬT/TẮT NHÃN 3D ── */}
       <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        <div className="flex items-center space-x-3 bg-slate-900/90 border border-slate-800 px-3 py-1.5 rounded-xl text-[11px] font-semibold text-slate-200 backdrop-blur-md pointer-events-auto">
-          <span className="flex items-center space-x-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-xs"></span>
-            <span>Đang thi</span>
-          </span>
-          <span className="flex items-center space-x-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shadow-xs"></span>
-            <span>Cảnh báo</span>
-          </span>
-          <span className="flex items-center space-x-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-xs"></span>
-            <span>Vi phạm</span>
-          </span>
-          <span className="flex items-center space-x-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-purple-400 shadow-xs"></span>
-            <span>Giám thị tại bàn</span>
-          </span>
-        </div>
+        <button
+          type="button"
+          aria-pressed={showLabels}
+          onClick={() => setShowLabels((v) => !v)}
+          className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold backdrop-blur-md pointer-events-auto border transition cursor-pointer ${
+            showLabels
+              ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
+              : 'bg-slate-900/90 border-slate-800 text-slate-400'
+          }`}
+        >
+          {showLabels ? 'Nhãn bàn: Bật' : 'Nhãn bàn: Tắt'}
+        </button>
 
         <div className="bg-slate-900/85 border border-slate-800 px-3 py-1.5 rounded-xl text-[11px] font-mono text-slate-400 backdrop-blur-md pointer-events-auto flex items-center space-x-2">
           <span>Kéo chuột trái để xoay 360° • Lăn chuột để Zoom</span>

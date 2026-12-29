@@ -367,6 +367,23 @@ app.use((err, req, res, next) => {
     return res.status(403).json({ success: false, message: "Yêu cầu không được phép từ nguồn truy cập này." });
   }
 
+  if (err.type === "entity.parse.failed" || (err instanceof SyntaxError && err.status === 400 && "body" in err)) {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_JSON",
+      message: "Dữ liệu JSON gửi lên không đúng cú pháp."
+    });
+  }
+
+  const status = err.status || err.statusCode;
+  if (Number.isInteger(status) && status >= 400 && status < 500) {
+    return res.status(status).json({
+      success: false,
+      code: err.code || "BAD_REQUEST",
+      message: "Yêu cầu không hợp lệ."
+    });
+  }
+
   res.status(500).json({ success: false, message: "Thao tác chưa thể hoàn tất lúc này. Vui lòng thử lại sau giây lát." });
 });
 

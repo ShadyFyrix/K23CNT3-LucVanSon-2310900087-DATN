@@ -296,8 +296,8 @@ export default function GradingReview() {
       />
       <div className="space-y-5">
         {/* ── 1. HEADER MONOGRAPH ── */}
-        <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-4 border-b border-[var(--color-rule)]">
-          <div className="space-y-2 flex-1">
+        <header className="flex flex-col 2xl:flex-row 2xl:items-end justify-between gap-4 pb-4 border-b border-[var(--color-rule)]">
+          <div className="space-y-2 flex-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--color-muted)]">
               <button
                 type="button"
@@ -367,7 +367,7 @@ export default function GradingReview() {
           </div>
 
           {/* Action Toolbar — Single Primary Plate */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleRecalculate}
@@ -534,7 +534,7 @@ export default function GradingReview() {
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-[1220px] text-left text-xs">
               <thead className="bg-[var(--color-paper)] text-[var(--color-muted)] font-semibold uppercase text-[11px] tracking-wider border-b border-[var(--color-rule)]">
                 <tr>
                   <th className="py-3 px-4">STT</th>
@@ -547,8 +547,8 @@ export default function GradingReview() {
                   <th className="py-3 px-4 text-right">Điểm Chốt</th>
                   <th className="py-3 px-4 text-center">Điểm Uy Tín</th>
                   <th className="py-3 px-4 text-center">Kỷ Luật Quy Chế</th>
-                  <th className="py-3 px-4 text-center">Bài Nộp &amp; Tệp</th>
-                  <th className="py-3 px-4 text-center">Trạng Thái</th>
+                  <th className="py-3 px-4 text-center whitespace-nowrap">Trạng Thái</th>
+                  <th className="py-3 px-4 text-center sticky right-0 z-20 bg-[var(--color-paper)] border-l border-[var(--color-rule)] shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.12)] whitespace-nowrap">Bài Nộp &amp; Tệp</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-rule)] text-[var(--color-ink-2)] font-medium">
@@ -569,7 +569,7 @@ export default function GradingReview() {
                     <td className="py-3 px-4 text-[var(--color-ink)] font-medium">
                       {st.studentName}
                       {!session.isIdentityRevealed && (
-                        <span className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-bold">
+                        <span className="ml-1.5 inline-block whitespace-nowrap text-[11px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-bold">
                           ẨN DANH
                         </span>
                       )}
@@ -608,7 +608,12 @@ export default function GradingReview() {
                                   ...prev,
                                   students: prev.students.map(row =>
                                     row.id === st.id
-                                      ? { ...row, disciplinePenalty: pen as any, adjustedScore: r.data.data.adjustedScore }
+                                      ? {
+                                          ...row,
+                                          disciplinePenalty: pen as any,
+                                          adjustedScore: r.data.data.adjustedScore,
+                                          status: r.data.data.status || row.status
+                                        }
                                       : row
                                   )
                                 };
@@ -627,7 +632,12 @@ export default function GradingReview() {
                       </select>
                     </td>
                     <td className="py-3 px-4 text-center">
-                      <div className="flex items-center justify-center gap-1.5">
+                      <span className="px-2 py-0.5 bg-[var(--color-paper-2)] text-[var(--color-ink-2)] rounded-full text-[11px] font-medium border border-[var(--color-rule)] whitespace-nowrap">
+                        {st.status === 'SUBMITTED' ? 'Đã nộp bài' : st.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-center sticky right-0 z-20 bg-[var(--color-paper-2)] border-l border-[var(--color-rule)] shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.12)]">
+                      <div className="flex items-center justify-center gap-1.5 whitespace-nowrap">
                         {st.wholeExamFile?.fileUrl && (() => {
                           const fCount = Array.isArray(st.wholeExamFile?.files) && st.wholeExamFile!.files!.length > 0
                             ? st.wholeExamFile!.files!.length
@@ -636,7 +646,7 @@ export default function GradingReview() {
                             <button
                               type="button"
                               onClick={() => navigate(`/exam-result/${st.id}?view=student&asLecturer=true&sessionId=${session.id}`)}
-                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              className="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                               title={`Xem & tải ${fCount} tệp bài làm`}
                             >
                               <Download className="w-3 h-3" />
@@ -667,7 +677,7 @@ export default function GradingReview() {
                                   toast.error('Không thể tải tệp bài làm chung!');
                                 }
                               }}
-                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              className="px-2 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Download className="w-3 h-3" />
                               <span>Tải tệp</span>
@@ -684,11 +694,6 @@ export default function GradingReview() {
                           <span>Xem bài</span>
                         </button>
                       </div>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <span className="px-2 py-0.5 bg-[var(--color-paper-2)] text-[var(--color-ink-2)] rounded-full text-[11px] font-medium border border-[var(--color-rule)]">
-                        {st.status === 'SUBMITTED' ? 'Đã nộp bài' : st.status}
-                      </span>
                     </td>
                   </tr>
                   );

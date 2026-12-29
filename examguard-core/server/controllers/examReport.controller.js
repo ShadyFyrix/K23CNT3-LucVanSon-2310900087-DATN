@@ -415,6 +415,9 @@ exports.createSessionReportVersion = async (req, res) => {
 exports.signSessionReportVersion = async (req, res) => {
   try {
     const { versionId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(versionId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_VERSION_ID', message: 'Mã phiên bản biên bản không hợp lệ!' });
+    }
     const { providerType = 'TEST_CERT', comment = '' } = req.body || {};
 
     const report = await ExamReportVersion.findById(versionId);
@@ -629,6 +632,9 @@ exports.signSessionReportVersion = async (req, res) => {
 exports.createAmendmentReport = async (req, res) => {
   try {
     const { versionId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(versionId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_VERSION_ID', message: 'Mã phiên bản biên bản không hợp lệ!' });
+    }
     const { amendmentNote = '' } = req.body || {};
 
     if (!String(amendmentNote || '').trim()) {
@@ -982,6 +988,9 @@ exports.createConsolidatedReport = async (req, res) => {
 exports.signConsolidatedReport = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, code: 'INVALID_REPORT_ID', message: 'Mã báo cáo tổng hợp không hợp lệ!' });
+    }
     const { providerType = 'TEST_CERT', comment = '' } = req.body || {};
 
     const report = await ConsolidatedReport.findById(id);

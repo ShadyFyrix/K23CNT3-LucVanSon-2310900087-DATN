@@ -67,9 +67,9 @@ export default function App() {
       <ThemeProvider>
         <AuthProvider>
           <Toaster
-            position="bottom-right"
+            position="top-center"
             gutter={8}
-            containerStyle={{ zIndex: 99999, bottom: 20, right: 20 }}
+            containerStyle={{ zIndex: 99999, top: 64 }}
             toastOptions={{
               duration: 3200,
               style: {
@@ -112,6 +112,8 @@ export default function App() {
                   <Route path="/exam/take" element={<ProtectedRoute><TakeExam /></ProtectedRoute>} />
                   <Route path="/take-exam/:sessionStudentId" element={<ProtectedRoute><TakeExam /></ProtectedRoute>} />
                   <Route path="/take-exam" element={<ProtectedRoute><TakeExam /></ProtectedRoute>} />
+                  <Route path="/exam-lobby/:sessionStudentId" element={<ProtectedRoute><TakeExam /></ProtectedRoute>} />
+                  <Route path="/exam-lobby" element={<ProtectedRoute><TakeExam /></ProtectedRoute>} />
 
                   {/* Tra cứu Kết quả & Đối chiếu Đáp án */}
                   <Route path="/exam/result" element={<ProtectedRoute><ExamResult /></ProtectedRoute>} />

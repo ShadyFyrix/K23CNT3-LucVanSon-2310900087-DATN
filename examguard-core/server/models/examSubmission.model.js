@@ -21,6 +21,14 @@ const ExamSubmissionSchema = new mongoose.Schema({
     type: Date, 
     default: Date.now 
   },
+  isAutoSubmitted: {
+    type: Boolean,
+    default: false
+  },
+  finalFlushed: {
+    type: Boolean,
+    default: false
+  },
   answers: { 
     type: Map, 
     of: mongoose.Schema.Types.Mixed, 

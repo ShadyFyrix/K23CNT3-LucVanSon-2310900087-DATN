@@ -210,7 +210,7 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
                     className="min-h-[44px] py-2.5 px-6 eg-btn-gradient text-xs sm:text-sm uppercase tracking-wider rounded-lg flex items-center justify-center space-x-2 group cursor-pointer"
                   >
                     <ScanFace className="w-4 h-4" />
-                    <span>{activeSession.waiting ? 'Quay lại phòng thi' : activeSession.isUpcoming ? 'Xem phòng chờ' : 'Vào phòng thi'}</span>
+                    <span>{activeSession.waiting ? 'Quay lại phòng thi' : activeSession.isUpcoming ? 'Xem phòng chờ' : 'Điểm danh & vào thi'}</span>
                     <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
                   </button>
                   <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium">
@@ -498,7 +498,7 @@ export const ExamWaitingLobby: React.FC<ExamWaitingLobbyProps> = ({
                 <span>Chọn ca thi đang mở</span>
               </div>
               <p className="text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
-                Kiểm tra số báo danh và phòng máy, bấm <b>Vào Quét Mặt &amp; Thi</b> để mở cổng điểm danh.
+                Kiểm tra số báo danh và phòng máy, bấm <b>Điểm danh &amp; vào thi</b> để mở cổng điểm danh.
               </p>
             </div>
 

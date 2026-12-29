@@ -37,15 +37,20 @@ export interface StudentExportItem {
 }
 
 const GENDER_MAP: Record<string, string> = {
+  M: 'Nam',
+  F: 'Nữ',
   male: 'Nam',
   female: 'Nữ',
   other: 'Khác',
 };
 
 const STATUS_MAP: Record<string, string> = {
+  active: 'Đang học',
   studying: 'Đang học',
   trial: 'Học thử',
   pause: 'Bảo lưu',
+  suspended: 'Đình chỉ',
+  inactive: 'Ngưng hoạt động',
   graduated: 'Đã tốt nghiệp',
   withdrawn: 'Đã thôi học',
 };
@@ -184,7 +189,7 @@ const HEADERS = [
   'Tài khoản Portal Phụ huynh',
   'Lead nguồn',
   'SĐT Lead',
-  'Nhân viên phụ trách (Sale/CSKH)',
+  'Cán bộ phụ trách',
   'Người giới thiệu',
   'Ghi chú',
   'Ngày tạo hồ sơ'
@@ -271,6 +276,12 @@ export const exportStudentsToExcel = (students: StudentExportItem[], filename = 
   // Đảm bảo số điện thoại và CCCD được lưu dưới dạng chuỗi (Text) để không mất số 0 đầu
   const range = XLSX.utils.decode_range(ws['!ref'] || 'A1:AC1');
   for (let R = 1; R <= range.e.r; ++R) {
+    // MSSV ở cột B (col index 1) — giữ nguyên số 0 ở đầu
+    const codeCell = ws[XLSX.utils.encode_cell({ r: R, c: 1 })];
+    if (codeCell && codeCell.v !== undefined && codeCell.v !== null) {
+      codeCell.t = 's';
+      codeCell.v = String(codeCell.v);
+    }
     // SĐT HV ở cột F (col index 5)
     const phoneCell = ws[XLSX.utils.encode_cell({ r: R, c: 5 })];
     if (phoneCell && phoneCell.v) {
@@ -298,7 +309,7 @@ export const exportStudentsToExcel = (students: StudentExportItem[], filename = 
   }
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Hoc_Vien_Sale');
+  XLSX.utils.book_append_sheet(wb, ws, 'Danh_Sach_Sinh_Vien');
 
   const cleanDateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   XLSX.writeFile(wb, `${filename}_${cleanDateStr}.xlsx`);
@@ -326,7 +337,7 @@ export const exportStudentsToCSV = (students: StudentExportItem[], filename = 'D
 
   const csvRows = rows.map(r => [
     r.stt,
-    escapeCSV(r.studentCode),
+    escapePhoneCSV(r.studentCode),
     escapeCSV(r.fullName),
     escapeCSV(r.gender),
     escapeCSV(r.birthday),

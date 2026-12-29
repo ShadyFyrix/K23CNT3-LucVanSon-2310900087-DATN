@@ -47,11 +47,13 @@ export const FloatingProctorCamera: React.FC<FloatingProctorCameraProps> = ({
 }) => {
   const [width, setWidth] = useState<number>(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    return vw < 640 ? MIN_WIDTH : SIZE_WIDTHS.M;
+    if (vw < 1024) return MIN_WIDTH;
+    if (vw < 1400) return MIN_WIDTH;
+    return SIZE_WIDTHS.M;
   });
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    return vw < 640;
+    return vw < 640 || vw < 1400;
   });
   const [mirrored, setMirrored] = useState<boolean>(defaultMirrored);
 
@@ -61,22 +63,25 @@ export const FloatingProctorCamera: React.FC<FloatingProctorCameraProps> = ({
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    if (vw < 640) {
+    // Trên laptop/tablet/mobile (< 1400px, gồm 1366x768 & 1280x720): ghim pill thu gọn sát dưới thanh header góc phải
+    // để không che danh sách câu hỏi (1, 2, 3...) ở cột trái lẫn đáp án C/D và nút điều hướng ở đáy
+    if (vw < 1400) {
       return {
         x: Math.max(8, vw - COLLAPSED_WIDTH - 12),
-        y: Math.max(72, vh - COLLAPSED_HEIGHT - 12),
+        y: 68,
       };
     }
+    // Trên màn hình rộng (>= 1400px): ghim cột trái phía trên thẻ trạng thái đồng bộ
     const initW = SIZE_WIDTHS.M;
     const boxH = Math.round((initW * 9) / 16) + 40;
     return {
-      x: Math.max(8, vw - initW - 16),
+      x: 16,
       y: Math.max(72, vh - boxH - 96),
     };
   });
 
   const prevIsMobileRef = useRef<boolean>(
-    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+    typeof window !== 'undefined' ? window.innerWidth < 1400 : false
   );
 
   const dragRef = useRef<{
@@ -106,26 +111,26 @@ export const FloatingProctorCamera: React.FC<FloatingProctorCameraProps> = ({
     };
   };
 
-  // Kẹp lại vị trí khi cửa sổ đổi kích thước hoặc vào/thoát Fullscreen (tự thu gọn khi sang mobile < 640px)
+  // Kẹp lại vị trí khi cửa sổ đổi kích thước hoặc vào/thoát Fullscreen (tự thu gọn khi sang laptop/tablet/mobile < 1400px)
   useEffect(() => {
     const handleWindowResize = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const nowMobile = vw < 640;
+      const nowMobile = vw < 1400;
       if (nowMobile !== prevIsMobileRef.current) {
         prevIsMobileRef.current = nowMobile;
         if (nowMobile) {
           const nextW = MIN_WIDTH;
           setWidth(nextW);
           setCollapsed(true);
-          setPos(clampPos(vw - COLLAPSED_WIDTH - 12, vh - COLLAPSED_HEIGHT - 12, nextW, true));
+          setPos(clampPos(vw - COLLAPSED_WIDTH - 12, 68, nextW, true));
           return;
         }
         const nextW = SIZE_WIDTHS.M;
         const boxH = Math.round((nextW * 9) / 16) + 40;
         setWidth(nextW);
         setCollapsed(false);
-        setPos(clampPos(vw - nextW - 16, vh - boxH - 96, nextW, false));
+        setPos(clampPos(16, vh - boxH - 96, nextW, false));
         return;
       }
       setPos((prev) => clampPos(prev.x, prev.y, width, collapsed));

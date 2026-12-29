@@ -53,6 +53,7 @@ import { apiClient } from '../../../api/apiClient';
 import { useQuizSound } from '../hooks/useQuizSound';
 import { useTheme } from '../../../context/ThemeContext';
 import { Modal } from '../../../components/Modal';
+import { ConfirmDialog } from '../../../components/ConfirmDialog';
 import { GeometryDiagramCanvas, computeGeometryMetrics } from './GeometryDiagramCanvas';
 import { extractQuestionImagesFromPdf } from '../../../utils/pdfQuestionImageExtractor';
 
@@ -733,6 +734,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
 
   // Selected Question ID (Layer Focus)
   const [selectedQuestionStt, setSelectedQuestionStt] = useState<number>(1);
+  const [pendingTypeSwitch, setPendingTypeSwitch] = useState<QuestionBlockType | null>(null);
 
   // Video Guide Modal
   const [videoGuideModal, setVideoGuideModal] = useState<{ open: boolean; title: string; desc: string } | null>(null);
@@ -1910,8 +1912,10 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
     }
   };
 
+  const saveLockRef = useRef(false);
   // Lưu đề thi vào CSDL thật qua API
   const handleSaveAll = async () => {
+    if (saveLockRef.current) return;
     if (!title.trim()) {
       toast.error('Vui lòng nhập tiêu đề đề thi!');
       return;
@@ -1925,6 +1929,24 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
       toast.error('Đề thi đang có dấu hiệu lạc chủ đề! Vui lòng chuyển sang đúng học phần hoặc tích xác nhận cảnh báo trước khi lưu.');
       return;
     }
+    const firstInvalidIdx = questions.findIndex(
+      (q) => !String(q.prompt || '').trim()
+    );
+    if (firstInvalidIdx !== -1) {
+      const badQ = questions[firstInvalidIdx];
+      setSelectedQuestionStt(badQ?.stt ?? firstInvalidIdx + 1);
+      setActiveRightTab('LAYERS');
+      toast.error(`Câu ${badQ?.stt ?? firstInvalidIdx + 1} đang bị trống nội dung! Vui lòng nhập đề bài trước khi lưu.`);
+      requestAnimationFrame(() => {
+        const promptEl = document.getElementById('builder-q-prompt') || document.querySelector('textarea');
+        if (promptEl instanceof HTMLElement) {
+          promptEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          promptEl.focus();
+        }
+      });
+      return;
+    }
+    saveLockRef.current = true;
     setIsSaving(true);
     try {
       await onSave({
@@ -1951,6 +1973,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
     } catch (err: any) {
       toast.error(err.response?.data?.message || err.message || 'Lỗi khi lưu đề thi');
     } finally {
+      saveLockRef.current = false;
       setIsSaving(false);
     }
   };
@@ -2088,8 +2111,8 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
       {/* ========================================================================= */}
       {/* 1. TOP MENU BAR (THANH TRÌNH ĐƠN STUDIO - CAPSULE BENTO GLASS)            */}
       {/* ========================================================================= */}
-      <header className="min-h-11 px-3 py-1.5 border-b border-[var(--color-rule)] bg-[var(--color-paper)] text-[var(--color-ink)] flex items-center justify-between gap-2 text-xs shrink-0 z-40 transition-colors">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
+      <header className="min-h-11 px-3 py-1.5 border-b border-[var(--color-rule)] bg-[var(--color-paper)] text-[var(--color-ink)] flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 text-xs shrink-0 z-40 transition-colors">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <div className="flex items-center gap-2 font-bold shrink-0 whitespace-nowrap">
             <div className="w-6 h-6 rounded-lg eg-btn-gradient flex items-center justify-center text-[11px] text-white font-black shadow-sm shrink-0">
               Eg
@@ -2097,11 +2120,11 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
             <span className="tracking-tight text-[var(--color-ink)] font-black whitespace-nowrap">Trình soạn đề</span>
           </div>
 
-          <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto sidebar-scrollbar py-0.5 text-[11px]">
+          <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1 py-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => examFileInputRef.current?.click()}
-              className="eg-glass-pill px-3 py-1 text-[var(--color-ink)] hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              className="eg-glass-pill px-2.5 py-1 text-[var(--color-ink)] hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
               title="Tải tệp Word (.docx) hoặc PDF để trích xuất câu hỏi"
             >
               <FolderUp className="w-3.5 h-3.5 text-blue-700 dark:text-[var(--color-azure)] shrink-0" aria-hidden="true" />
@@ -2110,7 +2133,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
             <button
               type="button"
               onClick={() => setIsInsertDrawerOpen(true)}
-              className="eg-glass-pill px-3 py-1 text-[var(--color-ink)] hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              className="eg-glass-pill px-2.5 py-1 text-[var(--color-ink)] hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <ListPlus className="w-3.5 h-3.5 text-blue-700 dark:text-[var(--color-azure)] shrink-0" aria-hidden="true" />
               <span>Thêm khối</span>
@@ -2118,7 +2141,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
             <button
               type="button"
               onClick={handleClearAllToBlank}
-              className="px-3 py-1 rounded-full text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)] transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-full text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)] transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
               title="Xóa các câu mẫu và soạn đề trắng"
             >
               <RefreshCw className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -2127,7 +2150,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
             <button
               type="button"
               onClick={handleLoadDemoPaper}
-              className="px-3 py-1 rounded-full text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)] transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-full text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)] transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
               title="Nạp bộ đề mẫu minh họa"
             >
               <FileText className="w-3 h-3 text-blue-700 dark:text-[var(--color-azure)] shrink-0" aria-hidden="true" />
@@ -2136,7 +2159,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
             <button
               type="button"
               onClick={() => setShowStudentPreview(true)}
-              className="px-3 py-1 rounded-full text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)] transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-full text-[var(--color-ink-2)] hover:text-[var(--color-ink)] hover:bg-[var(--color-paper-2)] transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <GraduationCap className="w-3.5 h-3.5 text-blue-700 dark:text-[var(--color-azure)] shrink-0" aria-hidden="true" />
               <span>Xem như thí sinh</span>
@@ -2148,7 +2171,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                 setAiGenError(null);
                 setShowQuizGeneratorModal(true);
               }}
-              className="px-3 py-1 rounded-full eg-glass-pill font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs text-purple-700 dark:text-purple-300 border border-purple-500/30 shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-full eg-glass-pill font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs text-purple-700 dark:text-purple-300 border border-purple-500/30 shrink-0 whitespace-nowrap"
               title="Dùng Gemini AI đọc slide PDF/DOCX và tạo câu hỏi Quiz tự động"
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -2157,7 +2180,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
             <button
               type="button"
               onClick={() => setShowQuizGeneratorModal(true)}
-              className="px-3 py-1 rounded-full eg-glass-pill-subtle font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs text-blue-700 dark:text-[var(--color-azure)] shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-full eg-glass-pill-subtle font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs text-blue-700 dark:text-[var(--color-azure)] shrink-0 whitespace-nowrap"
               title="Tạo nhanh đề đấu trường trắc nghiệm"
             >
               <Zap className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true" />
@@ -2171,7 +2194,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                 setIsQuizArenaMode(nextMode);
                 toast(nextMode ? 'Đã bật chế độ đấu trường' : 'Đã chuyển sang đề thi thường');
               }}
-              className={`px-3 py-1 rounded-full border transition flex items-center gap-1.5 cursor-pointer font-bold shrink-0 whitespace-nowrap ${
+              className={`px-2.5 py-1 rounded-full border transition flex items-center gap-1.5 cursor-pointer font-bold shrink-0 whitespace-nowrap ${
                 isQuizArenaMode
                   ? 'eg-glass-pill shadow-xs'
                   : 'border-[var(--color-rule)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)]'
@@ -2183,7 +2206,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
             <button
               type="button"
               onClick={() => handleOpenQuizSimulator(0)}
-              className="px-3 py-1 rounded-full eg-glass-pill font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-full eg-glass-pill font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
               title="Chạy thử chế độ đấu trường"
             >
               <Play className="w-3 h-3 fill-current text-blue-700 dark:text-[var(--color-azure)] shrink-0" aria-hidden="true" />
@@ -2193,7 +2216,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
         </div>
 
         {/* Nút lưu & thoát */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
           <button
             type="button"
             onClick={handleSaveAll}
@@ -2858,7 +2881,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
               canvasViewMode === 'PAPER_ONLY' ? 'w-full' : 'w-[45%]'
             } border-r border-[var(--color-rule)] flex flex-col h-full overflow-hidden bg-[var(--color-paper-2)]`}>
               {/* Header Canvas Left */}
-              <div className="h-8 px-3 border-b border-[var(--color-rule)] bg-[var(--color-paper)] flex items-center justify-between text-[11px] text-[var(--color-ink-2)] shrink-0">
+              <div className="min-h-8 py-1 px-3 border-b border-[var(--color-rule)] bg-[var(--color-paper)] flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--color-ink-2)] shrink-0">
                 <span className="flex items-center gap-1.5 font-semibold text-[var(--color-ink)]">
                   <FileText className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400" aria-hidden="true" />
                   <span>Đề gốc (Word / PDF)</span>
@@ -2947,7 +2970,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
           {(canvasViewMode === 'SPLIT' || canvasViewMode === 'CANVAS_ONLY') && (
             <div className="flex-1 flex flex-col h-full overflow-hidden bg-[var(--color-paper-2)]">
               {/* Header Canvas Right */}
-              <div className="h-8 px-4 border-b border-[var(--color-rule)] bg-[var(--color-paper)] flex items-center justify-between text-[11px] text-[var(--color-ink-2)] shrink-0">
+              <div className="min-h-8 py-1 px-4 border-b border-[var(--color-rule)] bg-[var(--color-paper)] flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--color-ink-2)] shrink-0">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-blue-700 dark:text-[var(--color-azure)] font-bold">Khối #{currentSelectedQuestion.stt}</span>
                   <span className="text-[var(--color-ink)] font-semibold">• {getBlockName(currentSelectedQuestion.type)}</span>
@@ -4010,9 +4033,9 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                       }}
                       className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-xs font-semibold text-[var(--color-ink)]"
                     >
-                      <option value="EASY">Dễ (EASY)</option>
-                      <option value="MEDIUM">Trung bình (MEDIUM)</option>
-                      <option value="HARD">Khó (HARD)</option>
+                      <option value="EASY">Dễ</option>
+                      <option value="MEDIUM">Trung bình</option>
+                      <option value="HARD">Khó</option>
                     </select>
                   </div>
                   <div>
@@ -4100,7 +4123,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                         }}
                         className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition cursor-pointer ${
                           (currentSelectedQuestion.timeLimitSeconds || 20) === sec
-                            ? 'bg-[var(--color-azure)] text-white shadow-sm ring-2 ring-[var(--color-azure)]/40'
+                            ? 'bg-[var(--color-royal)] text-white shadow-sm ring-2 ring-[var(--color-royal)]/40'
                             : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
                         }`}
                       >
@@ -4111,7 +4134,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                 </div>
 
                 {/* Options List (For Multiple Choice, Geometry, Image MCQ, Audio) */}
-                {currentSelectedQuestion.options?.length > 0 && (
+                {(['MULTIPLE_CHOICE', 'IMAGE_MCQ', 'AUDIO_LISTENING', 'GEOMETRY_CANVAS'].includes(currentSelectedQuestion.type) || currentSelectedQuestion.options?.length > 0) && (
                   <div className="bg-[var(--color-paper)] p-4 rounded-xl border border-[var(--color-rule)] space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--color-ink)]">
                       <div className="flex items-center gap-2">
@@ -4222,8 +4245,8 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                                   String.fromCharCode(65 + oIdx)
                                 )}
                               </button>
-                              <input
-                                type="text"
+                              <textarea
+                                rows={opt.includes('\n') ? Math.min(4, opt.split('\n').length) : 1}
                                 aria-label={`Nội dung phương án ${String.fromCharCode(65 + oIdx)}`}
                                 value={opt}
                                 placeholder={`Nhập phương án ${String.fromCharCode(65 + oIdx)}...`}
@@ -4235,7 +4258,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                                     return next;
                                   });
                                 }}
-                                className={`text-base sm:text-xs bg-transparent focus:outline-none flex-1 ${
+                                className={`text-base sm:text-xs bg-transparent focus:outline-none flex-1 resize-y leading-relaxed ${
                                   isCorrect ? 'text-blue-700 dark:text-[var(--color-azure)] font-semibold' : 'text-[var(--color-ink)]'
                                 }`}
                               />
@@ -4470,9 +4493,44 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                   value={currentSelectedQuestion.type}
                   onChange={(e) => {
                     const t = e.target.value as QuestionBlockType;
+                    const optionBasedTypes: QuestionBlockType[] = ['MULTIPLE_CHOICE', 'IMAGE_MCQ', 'AUDIO_LISTENING', 'GEOMETRY_CANVAS'];
+                    const isCurOptionBased = optionBasedTypes.includes(currentSelectedQuestion.type);
+                    const isNextOptionBased = optionBasedTypes.includes(t);
+                    const hasCustomOptions =
+                      isCurOptionBased &&
+                      !isNextOptionBased &&
+                      Array.isArray(currentSelectedQuestion.options) &&
+                      currentSelectedQuestion.options.some((o) => String(o || '').trim() && !/^Phương án [A-Z]$/.test(String(o).trim()));
+
+                    if (hasCustomOptions) {
+                      setPendingTypeSwitch(t);
+                      return;
+                    }
+
                     setQuestions(prev => {
                       const next = [...prev];
-                      next[currentSelectedIdx].type = t;
+                      const cur = next[currentSelectedIdx];
+                      const normalized: BuilderQuestion = {
+                        ...cur,
+                        type: t,
+                      };
+                      if (isNextOptionBased) {
+                        if (!Array.isArray(normalized.options) || normalized.options.length < 2) {
+                          normalized.options = ['Phương án A', 'Phương án B', 'Phương án C', 'Phương án D'];
+                        }
+                        if (!Array.isArray(normalized.correctAnswers) || normalized.correctAnswers.length === 0) {
+                          normalized.correctAnswers = [0];
+                        }
+                        normalized.selectionMode = normalized.selectionMode || 'SINGLE';
+                      } else {
+                        normalized.options = [];
+                        normalized.correctAnswers = [];
+                        if (t === 'FILL_IN_BLANK' && (!normalized.blankAnswers || normalized.blankAnswers.length === 0)) {
+                          normalized.blankTemplate = normalized.blankTemplate || 'Điền đáp án đúng vào chỗ trống: [blank_1]';
+                          normalized.blankAnswers = [''];
+                        }
+                      }
+                      next[currentSelectedIdx] = normalized;
                       return next;
                     });
                   }}
@@ -5447,7 +5505,7 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--color-rule)]">
+                    <div className="sticky bottom-0 z-10 bg-[var(--color-paper-2)] flex flex-wrap items-center justify-between gap-3 pt-3 pb-1 border-t border-[var(--color-rule)]">
                       <span className="text-[11px] text-[var(--color-ink-2)]">
                         {aiSourceMode === 'KNOWLEDGE'
                           ? 'Chế độ RAG Hit: không upload lại file, chỉ tốn token cho cụm ngữ liệu liên quan.'
@@ -5957,6 +6015,36 @@ export const EduTechExamBuilder: React.FC<EduTechExamBuilderProps> = ({
           </div>
         )}
       </AnimatePresence>
+
+      <ConfirmDialog
+        isOpen={pendingTypeSwitch !== null}
+        onClose={() => setPendingTypeSwitch(null)}
+        onConfirm={() => {
+          if (!pendingTypeSwitch) return;
+          const t = pendingTypeSwitch;
+          setQuestions(prev => {
+            const next = [...prev];
+            const cur = next[currentSelectedIdx];
+            const normalized: BuilderQuestion = {
+              ...cur,
+              type: t,
+              options: [],
+              correctAnswers: [],
+            };
+            if (t === 'FILL_IN_BLANK' && (!normalized.blankAnswers || normalized.blankAnswers.length === 0)) {
+              normalized.blankTemplate = normalized.blankTemplate || 'Điền đáp án đúng vào chỗ trống: [blank_1]';
+              normalized.blankAnswers = [''];
+            }
+            next[currentSelectedIdx] = normalized;
+            return next;
+          });
+          setPendingTypeSwitch(null);
+        }}
+        title="Xác nhận đổi loại câu hỏi?"
+        description="Câu hỏi hiện tại đang có các phương án trắc nghiệm đã soạn. Chuyển sang loại câu hỏi không có lựa chọn sẽ xóa các phương án này. Bạn có chắc muốn tiếp tục?"
+        confirmLabel="Đổi loại câu hỏi"
+        variant="warning"
+      />
     </div>
   );
 

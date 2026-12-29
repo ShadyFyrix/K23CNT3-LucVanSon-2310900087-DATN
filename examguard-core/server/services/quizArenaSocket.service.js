@@ -98,11 +98,31 @@ async function getOrCreateArena(sessionId) {
 /**
  * Đánh giá câu trả lời điền khuyết (FILL_IN_BLANK) không phân biệt hoa/thường & khoảng trắng thừa
  */
+function getArenaBlankSlotCount(q) {
+  const expectedList = Array.isArray(q?.blankAnswers)
+    ? q.blankAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
+    : [];
+  if (expectedList.length === 0) return 0;
+
+  const tpl = String(q?.blankTemplate || q?.content || '');
+  const numberedMatches = tpl.match(/\[blank_\d+\]/gi);
+  if (numberedMatches && numberedMatches.length > 0) {
+    return new Set(numberedMatches.map((m) => m.toLowerCase())).size;
+  }
+  const underscoreMatches = tpl.match(/_{3,}/g);
+  if (underscoreMatches && underscoreMatches.length > 0) {
+    return underscoreMatches.length;
+  }
+  return expectedList.length;
+}
+
 function evaluateArenaFillInBlank(q, { textAnswer, blankValues, selectedOption } = {}) {
   const expectedList = Array.isArray(q?.blankAnswers)
     ? q.blankAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
     : [];
   if (expectedList.length === 0) return false;
+
+  const slotCount = getArenaBlankSlotCount(q);
 
   const normalize = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
   const matchesSlot = (candidate, expectedPattern) => {
@@ -114,6 +134,20 @@ function evaluateArenaFillInBlank(q, { textAnswer, blankValues, selectedOption }
       .filter(Boolean);
     return accepted.includes(normCand);
   };
+
+  // Khi câu hỏi chỉ có 1 chỗ trống nhưng danh sách blankAnswers chứa nhiều từ đồng nghĩa (VD: ['HTTPS', 'https'])
+  if (slotCount === 1) {
+    const singleInput =
+      Array.isArray(blankValues) && blankValues.length > 0
+        ? blankValues[0]
+        : typeof textAnswer === 'string'
+        ? textAnswer
+        : typeof selectedOption === 'string'
+        ? selectedOption
+        : '';
+    if (!String(singleInput || '').trim()) return false;
+    return expectedList.some((exp) => matchesSlot(singleInput, exp));
+  }
 
   if (Array.isArray(blankValues) && blankValues.length > 0) {
     if (blankValues.length < expectedList.length) return false;
@@ -141,7 +175,7 @@ function evaluateArenaFillInBlank(q, { textAnswer, blankValues, selectedOption }
  */
 function registerQuizArenaHandlers(io, socket) {
   // 1. Tham gia phòng đấu trường (hỗ trợ cả người dùng đăng nhập và Khách nhập đúng mã PIN 6 số)
-  socket.on('arena:join', async ({ sessionId, role, studentId, studentName, candidateCode, pin } = {}) => {
+  socket.on('arena:join', async ({ sessionId, role, studentId, guestId, studentName, candidateCode, pin } = {}) => {
     try {
       if (!sessionId) {
         socket.emit('arena:error', { message: 'Thiếu mã phòng đấu trường Quiz!' });
@@ -175,11 +209,15 @@ function registerQuizArenaHandlers(io, socket) {
         }
       }
 
-      // Gắn định danh đã xác thực (User._id nếu đăng nhập, hoặc guest_<socket.id> duy nhất nếu khách PIN)
+      // Gắn định danh đã xác thực (User._id nếu đăng nhập, hoặc guestId bền vững từ sessionStorage nếu khách PIN)
+      const safeGuestId =
+        typeof guestId === 'string' && /^guest_[a-zA-Z0-9_-]{6,64}$/.test(guestId.trim())
+          ? guestId.trim()
+          : `guest_${String(socket.id || Date.now())}`;
       const verifiedStudentId = effectiveRole === 'student'
         ? (socket.isAuthenticated
             ? String(socket.userId || socket.user?._id || '')
-            : `guest_${String(socket.id || Date.now())}`)
+            : safeGuestId)
         : null;
       const cleanGuestName = String(studentName || '').trim().slice(0, 60);
       const verifiedName = socket.isAuthenticated
@@ -366,6 +404,28 @@ function registerQuizArenaHandlers(io, socket) {
     }
   });
 
+  // 3b. Host chủ động mở đáp án (chuyển QUESTION_ACTIVE -> QUESTION_REVEALED) trước khi qua câu tiếp
+  socket.on('arena:host_reveal', ({ sessionId } = {}) => {
+    if (!isArenaHostAuthorized(socket)) return;
+    const arena = activeArenas.get(sessionId);
+    if (!arena || arena.status !== 'QUESTION_ACTIVE') return;
+
+    if (arena.timerInterval) clearInterval(arena.timerInterval);
+    arena.status = 'QUESTION_REVEALED';
+    arena.timeRemaining = 0;
+
+    const q = arena.questions[arena.currentQuestionIndex];
+    if (!q) return;
+
+    io.to(`arena_${arena.sessionId}`).emit('arena:question_timeup', {
+      correctAnswer: q.correctAnswer,
+      blankAnswers: Array.isArray(q.blankAnswers) ? q.blankAnswers : [],
+      explanation: q.explanation || '',
+      distribution: arena.distribution,
+      leaderboard: getLeaderboardData(arena)
+    });
+  });
+
   // 4. Host phát lệnh Chuyển sang câu tiếp theo
   socket.on('arena:host_next', async ({ sessionId }) => {
     try {
@@ -445,16 +505,44 @@ function registerQuizArenaHandlers(io, socket) {
     });
   });
 
-  // 7. Host Sửa đề nóng (Hot-fix Answer) — Công nhận thêm đáp án hợp lệ
-  socket.on('arena:host_hotfix_answer', async ({ sessionId, questionIndex, validOptions }) => {
+  // 7. Host Sửa đề nóng (Hot-fix Answer) — Công nhận thêm đáp án hợp lệ (luôn giữ đáp án đúng gốc của câu hỏi)
+  socket.on('arena:host_hotfix_answer', async ({ sessionId, questionIndex, validOptions, extraOptionIndex } = {}) => {
     try {
       if (!isArenaHostAuthorized(socket)) return;
       const arena = activeArenas.get(sessionId);
       if (!arena) return;
 
-      arena.validOptions = Array.isArray(validOptions) ? validOptions : [];
+      const qIdx = Number.isInteger(questionIndex) ? questionIndex : arena.currentQuestionIndex;
+      const q = arena.questions[qIdx];
+      const merged = new Set();
+
+      // Luôn bảo toàn đáp án đúng gốc của câu hỏi (tránh client gửi [undefined, opt] khi QUESTION_ACTIVE)
+      if (q) {
+        if (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0) {
+          q.correctAnswers.forEach((v) => {
+            if (Number.isInteger(Number(v))) merged.add(Number(v));
+          });
+        } else if (q.correctAnswer !== undefined && q.correctAnswer !== null && Number.isInteger(Number(q.correctAnswer))) {
+          merged.add(Number(q.correctAnswer));
+        }
+      }
+      if (Array.isArray(arena.validOptions)) {
+        arena.validOptions.forEach((v) => {
+          if (Number.isInteger(Number(v))) merged.add(Number(v));
+        });
+      }
+      if (Array.isArray(validOptions)) {
+        validOptions.forEach((v) => {
+          if (v !== undefined && v !== null && Number.isInteger(Number(v))) merged.add(Number(v));
+        });
+      }
+      if (extraOptionIndex !== undefined && extraOptionIndex !== null && Number.isInteger(Number(extraOptionIndex))) {
+        merged.add(Number(extraOptionIndex));
+      }
+
+      arena.validOptions = Array.from(merged).sort((a, b) => a - b);
       io.to(`arena_${sessionId}`).emit('arena:hotfix_applied', {
-        questionIndex,
+        questionIndex: qIdx,
         validOptions: arena.validOptions,
         message: 'Giảng viên đã công nhận thêm đáp án hợp lệ cho câu hỏi này!'
       });
@@ -478,9 +566,15 @@ function registerQuizArenaHandlers(io, socket) {
       io.to(`arena_${sessionId}`).emit('arena:participant_left', { studentId });
     } else if (action === 'PENALTY_HEART') {
       p.hearts = Math.max(0, p.hearts - 1);
+      if (p.hearts <= 0) {
+        p.isKnockedOut = true;
+      }
       io.to(p.socketId).emit('arena:warned', {
-        message: 'Bạn bị phạt trừ 1 Tim do vi phạm nội quy!',
-        hearts: p.hearts
+        message: p.isKnockedOut
+          ? 'Bạn bị phạt trừ 1 Tim và đã hết tim (chuyển sang chế độ khán giả)!'
+          : 'Bạn bị phạt trừ 1 Tim do vi phạm nội quy!',
+        hearts: p.hearts,
+        isKnockedOut: p.isKnockedOut
       });
     }
   });
@@ -567,7 +661,7 @@ function sanitizeArenaQuestion(q, revealAnswer = false) {
     content: q.content,
     options: q.options || [],
     blankTemplate: q.blankTemplate || '',
-    blankCount: Array.isArray(q.blankAnswers) ? q.blankAnswers.length : 0,
+    blankCount: getArenaBlankSlotCount(q),
     score: q.score || 0.5,
     imageUrl: q.imageUrl || null
   };
@@ -597,7 +691,7 @@ function updateRanks(arena) {
  */
 function getLeaderboardData(arena) {
   const sorted = Array.from(arena.participants.values())
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score || b.streak - a.streak)
     .slice(0, 10);
 
   return sorted.map(p => ({
@@ -617,7 +711,7 @@ function getLeaderboardData(arena) {
  */
 function getPodiumData(arena) {
   const sorted = Array.from(arena.participants.values())
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score || b.streak - a.streak);
 
   return {
     top1: sorted[0] || null,

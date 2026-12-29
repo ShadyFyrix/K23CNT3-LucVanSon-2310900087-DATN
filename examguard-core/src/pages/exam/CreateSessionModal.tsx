@@ -744,8 +744,10 @@ export function CreateSessionModal({
       .reduce((sum, c) => sum + (Array.isArray(c.students) ? c.students.length : 0), 0);
   }, [classes, selectedClassIds]);
 
+  const submitLockRef = React.useRef(false);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     const isRoomOptional = examType === 'ONLINE_EXAM' || examType === 'ONLINE_QUIZ';
     if (!code || !title || !selectedSubject || !selectedPaper || (!isRoomOptional && !selectedRoom) || !startTime) {
       toast.error('Vui lòng điền đầy đủ các thông tin bắt buộc (*)');
@@ -757,6 +759,7 @@ export function CreateSessionModal({
       return;
     }
 
+    submitLockRef.current = true;
     try {
       setLoading(true);
       const start = new Date(startTime);
@@ -809,6 +812,7 @@ export function CreateSessionModal({
       }
       toast.error(err.response?.data?.message || err.message || 'Lỗi khi lưu ca thi');
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   };
@@ -1833,8 +1837,8 @@ export function CreateSessionModal({
             </div>
           )}
 
-          {/* Buttons Action */}
-          <div className="pt-4 border-t border-[var(--color-rule)] flex items-center justify-between space-x-3">
+          {/* Buttons Action (sticky bottom để luôn bấm được trên màn hình di động 390x844) */}
+          <div className="sticky bottom-0 z-10 bg-[var(--color-paper)] py-3 -mx-1 px-1 border-t border-[var(--color-rule)] flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-[var(--color-ink-2)]">
               {checkingConflicts ? 'Đang kiểm tra xung đột phòng & giám thị...' : conflicts.length === 0 ? '✓ Không có xung đột lịch' : ''}
             </span>

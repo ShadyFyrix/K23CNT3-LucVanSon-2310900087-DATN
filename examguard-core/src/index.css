@@ -94,6 +94,17 @@
   @apply w-full px-3.5 py-2.5 bg-[var(--color-paper-2)] dark:bg-[var(--color-paper-3)] border border-[var(--color-rule)] rounded-lg text-[var(--color-ink)] placeholder-[var(--color-muted)] focus:ring-2 focus:ring-[var(--color-accent)]/15 focus:border-[var(--color-focus)] outline-none transition-all text-sm;
 }
 
+/* Đảm bảo dropdown <select> & <option> luôn có nền tối rõ chữ trên Windows Chrome Dark Mode */
+.dark select {
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+.dark select option,
+.dark select optgroup {
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+
 /* Shake feedback for QuizArenaPlayer */
 @keyframes eg-shake {
   0%, 100% { transform: translateX(0); }

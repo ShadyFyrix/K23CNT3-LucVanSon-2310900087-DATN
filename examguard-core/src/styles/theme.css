@@ -509,11 +509,11 @@
   transition: width 0.8s linear, background-color 0.3s ease;
 }
 
-/* Active Navigation Item (Committed Rail Context) */
+/* Active Navigation Item (Committed Rail Context — đồng bộ theo 6 Accent Themes) */
 .eg-nav-active {
-  background: var(--color-rail-2, #3d1d28);
+  background: var(--color-royal);
   color: #ffffff;
-  border: 1px solid rgba(255, 245, 240, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   font-weight: 600;
 }
 

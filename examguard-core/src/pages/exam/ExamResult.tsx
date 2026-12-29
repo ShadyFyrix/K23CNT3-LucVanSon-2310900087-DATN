@@ -22,7 +22,8 @@ import {
   SlidersHorizontal,
   ChevronRight,
   BookOpen,
-  Download
+  Download,
+  AlertCircle
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../../api/apiClient';
@@ -216,6 +217,7 @@ export default function ExamResult() {
   // ──────────────────────────────────────────────────────────
   const [studentLoading, setStudentLoading] = useState(false);
   const [studentResult, setStudentResult] = useState<StudentResultData | null>(null);
+  const [studentNotFoundError, setStudentNotFoundError] = useState<string | null>(null);
   const [isPublished, setIsPublished] = useState(false);
   const [showAppealModal, setShowAppealModal] = useState(false);
   const [appealReason, setAppealReason] = useState('');
@@ -349,16 +351,23 @@ export default function ExamResult() {
             const urlStudentId =
               searchParams.get('sessionStudentId') ||
               (sessionStudentId && sessionStudentId !== 'latest' ? sessionStudentId : null);
-            const defaultSt =
-              (urlStudentId && students.find((s: any) => (s.examStudentId || s.id) === urlStudentId)) ||
-              students.find((s: any) => s.candidateCode === 'SBD-001') ||
-              students[0];
-            setPreviewStudentInfo({
-              id: defaultSt.examStudentId || defaultSt.id,
-              name: defaultSt.studentName,
-              code: defaultSt.studentCode || defaultSt.candidateCode
-            });
-            fetchStudentResult(defaultSt.examStudentId || defaultSt.id);
+            const matchedUrlSt = urlStudentId
+              ? students.find((s: any) => (s.examStudentId || s.id) === urlStudentId)
+              : null;
+            if (urlStudentId && !matchedUrlSt) {
+              fetchStudentResult(urlStudentId);
+            } else {
+              const defaultSt =
+                matchedUrlSt ||
+                students.find((s: any) => s.candidateCode === 'SBD-001') ||
+                students[0];
+              setPreviewStudentInfo({
+                id: defaultSt.examStudentId || defaultSt.id,
+                name: defaultSt.studentName,
+                code: defaultSt.studentCode || defaultSt.candidateCode
+              });
+              fetchStudentResult(defaultSt.examStudentId || defaultSt.id);
+            }
           }
         }
       }
@@ -374,6 +383,7 @@ export default function ExamResult() {
   const fetchStudentResult = async (customStudentId?: string) => {
     try {
       setStudentLoading(true);
+      setStudentNotFoundError(null);
       const querySessionStudentId = searchParams.get('sessionStudentId');
       const targetId = customStudentId || previewStudentInfo?.id || querySessionStudentId || sessionStudentId || 'fallback_student';
       const isLecturerView = !!previewStudentInfo || !isStudentRole;
@@ -389,7 +399,13 @@ export default function ExamResult() {
       }
     } catch (err: any) {
       console.error('Lỗi tải kết quả sinh viên:', err);
-      toast.error('Không thể tải kết quả thi của thí sinh');
+      const errMsg =
+        err?.response?.data?.message ||
+        'Không tìm thấy kết quả bài thi hoặc mã thí sinh không tồn tại trong hệ thống.';
+      setStudentResult(null);
+      setIsPublished(false);
+      setStudentNotFoundError(errMsg);
+      toast.error(errMsg);
     } finally {
       setStudentLoading(false);
     }
@@ -587,15 +603,19 @@ export default function ExamResult() {
   };
 
   // Giảng viên sửa trực tiếp tổng điểm chính thức của thí sinh
+  const [overrideScoreError, setOverrideScoreError] = useState<string | null>(null);
   const handleConfirmOverrideTotalScore = async () => {
     const targetId = previewStudentInfo?.id || sessionStudentId;
     if (!targetId) return;
 
     const num = parseFloat(overrideScoreInput);
     if (isNaN(num) || num < 0 || num > 10) {
-      toast.error('Vui lòng nhập điểm số hợp lệ từ 0 đến 10!');
+      const msg = 'Vui lòng nhập điểm số hợp lệ từ 0 đến 10!';
+      setOverrideScoreError(msg);
+      toast.error(msg);
       return;
     }
+    setOverrideScoreError(null);
 
     try {
       setIsOverridingScore(true);
@@ -1089,7 +1109,7 @@ export default function ExamResult() {
                                   }`}>
                                     {letter}
                                   </span>
-                                  <span className="flex-1 truncate">{opt}</span>
+                                  <span className="flex-1 whitespace-pre-line break-words">{opt}</span>
                                   {isCorrect && (
                                     <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold flex items-center space-x-1 shrink-0">
                                       <Check className="w-3 h-3" />
@@ -1269,24 +1289,26 @@ export default function ExamResult() {
                 </span>
               </button>
 
-              <button
-                type="button"
-                aria-pressed={studentSubTab === 'CLASS_GRADEBOOK'}
-                onClick={() => {
-                  setStudentSubTab('CLASS_GRADEBOOK');
-                  if (!workspaceData?.students && (studentResult?.session?.code || selectedSessionId)) {
-                    fetchLecturerWorkspace(selectedSessionId || studentResult?.session?.code);
-                  }
-                }}
-                className={`px-4 py-2 min-h-[36px] rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer shrink-0 ${
-                  studentSubTab === 'CLASS_GRADEBOOK'
-                    ? 'bg-[var(--color-electric)] text-white shadow-xs'
-                    : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
-                }`}
-              >
-                <Award className="w-4 h-4" />
-                <span>Bảng Điểm Ca Thi ({classStudentsList.length} Thí Sinh)</span>
-              </button>
+              {!isStudentRole && (
+                <button
+                  type="button"
+                  aria-pressed={studentSubTab === 'CLASS_GRADEBOOK'}
+                  onClick={() => {
+                    setStudentSubTab('CLASS_GRADEBOOK');
+                    if (!workspaceData?.students && (studentResult?.session?.code || selectedSessionId)) {
+                      fetchLecturerWorkspace(selectedSessionId || studentResult?.session?.code);
+                    }
+                  }}
+                  className={`px-4 py-2 min-h-[36px] rounded-full text-xs font-bold transition flex items-center space-x-2 cursor-pointer shrink-0 ${
+                    studentSubTab === 'CLASS_GRADEBOOK'
+                      ? 'bg-[var(--color-electric)] text-white shadow-xs'
+                      : 'bg-[var(--color-paper-2)] text-[var(--color-ink-2)] hover:text-[var(--color-ink)] border border-[var(--color-rule)]'
+                  }`}
+                >
+                  <Award className="w-4 h-4" />
+                  <span>Bảng Điểm Ca Thi ({classStudentsList.length} Thí Sinh)</span>
+                </button>
+              )}
             </div>
 
             {/* TAB CON 1: BẢNG ĐIỂM TỔNG HỢP CÁC MÔN THI ĐÃ HOÀN THÀNH */}
@@ -1420,18 +1442,20 @@ export default function ExamResult() {
                                     <Eye className="w-3 h-3" />
                                     <span>Bài làm</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      fetchStudentResult(exam.id);
-                                      setStudentSubTab('CLASS_GRADEBOOK');
-                                    }}
-                                    className="px-2.5 py-1.5 min-h-[32px] rounded-lg bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-royal)] dark:text-[var(--color-azure)] text-[11px] font-bold transition flex items-center space-x-1 cursor-pointer"
-                                    title="Xem bảng điểm và thứ hạng toàn ca thi"
-                                  >
-                                    <Award className="w-3 h-3" />
-                                    <span>Ca thi</span>
-                                  </button>
+                                  {!isStudentRole && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        fetchStudentResult(exam.id);
+                                        setStudentSubTab('CLASS_GRADEBOOK');
+                                      }}
+                                      className="px-2.5 py-1.5 min-h-[32px] rounded-lg bg-[var(--color-paper-2)] hover:bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-royal)] dark:text-[var(--color-azure)] text-[11px] font-bold transition flex items-center space-x-1 cursor-pointer"
+                                      title="Xem bảng điểm và thứ hạng toàn ca thi"
+                                    >
+                                      <Award className="w-3 h-3" />
+                                      <span>Ca thi</span>
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -1459,29 +1483,50 @@ export default function ExamResult() {
                 <div className="w-10 h-10 border-4 border-[var(--color-azure)]/20 border-t-[var(--color-azure)] rounded-full animate-spin mx-auto mb-3" />
                 <p className="text-xs font-medium">Đang nạp dữ liệu bài thi...</p>
               </div>
+            ) : studentNotFoundError || !studentResult ? (
+              /* TRƯỜNG HỢP 0: KHÔNG TÌM THẤY KẾT QUẢ / 404 */
+              <div className="max-w-lg mx-auto bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-6 text-center shadow-sm space-y-3">
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-400 flex items-center justify-center">
+                  <AlertCircle className="w-7 h-7" aria-hidden="true" />
+                </div>
+                <h2 className="text-lg font-bold text-[var(--color-ink)]">Không tìm thấy kết quả bài thi</h2>
+                <p className="text-xs text-[var(--color-ink-2)] leading-relaxed">
+                  {studentNotFoundError || 'Mã kết quả bài thi không tồn tại hoặc bạn không có quyền truy cập.'}
+                </p>
+                <div className="pt-2 flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigate(isStudentRole ? '/student' : '/exam-sessions')}
+                    className="px-4 py-2.5 eg-btn-gradient text-white text-xs font-bold rounded-xl transition cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{isStudentRole ? 'Về Cổng Sinh Viên' : 'Về Danh Sách Ca Thi'}</span>
+                  </button>
+                </div>
+              </div>
             ) : (!isPublished && !previewStudentInfo) ? (
               /* TRƯỜNG HỢP 1: CHƯA CÔNG BỐ ĐIỂM (BẢO MẬT KHẢO THÍ) */
-              <div className="max-w-lg mx-auto bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-8 text-center shadow-sm">
-                <div className="relative w-20 h-20 mx-auto mb-5">
-                  <div className="w-20 h-20 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shadow-sm">
-                    <CheckCircle2 className="w-10 h-10" />
+              <div className="max-w-lg mx-auto bg-[var(--color-paper-2)] border border-[var(--color-rule)] rounded-2xl p-5 sm:p-6 text-center shadow-sm">
+                <div className="relative w-14 h-14 mx-auto mb-3">
+                  <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shadow-sm">
+                    <CheckCircle2 className="w-7 h-7" />
                   </div>
-                  <div className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-400 flex items-center justify-center bg-[var(--color-paper-2)]">
-                    <Lock className="w-4 h-4" />
+                  <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-400 flex items-center justify-center bg-[var(--color-paper-2)]">
+                    <Lock className="w-3.5 h-3.5" />
                   </div>
                 </div>
 
-                <div className="inline-block px-3 py-1 bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 rounded-full text-[11px] font-bold mb-3">
+                <div className="inline-block px-3 py-1 bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-300 rounded-full text-[11px] font-bold mb-2">
                   Chờ công bố kết quả
                 </div>
 
-                <h2 className="text-2xl font-bold text-[var(--color-ink)] mb-2">Đã nộp bài thi</h2>
-                <p className="text-xs text-[var(--color-ink-2)] leading-relaxed mb-6">
+                <h2 className="text-xl font-bold text-[var(--color-ink)] mb-1.5">Đã nộp bài thi</h2>
+                <p className="text-xs text-[var(--color-ink-2)] leading-relaxed mb-4">
                   Bài làm đã được ghi nhận trên hệ thống. <b>Điểm số và đáp án chỉ hiển thị sau khi giảng viên công bố kết quả.</b>
                 </p>
 
                 {/* Phiếu Biên Nhận Nộp Bài */}
-                <div className="bg-[var(--color-paper)] rounded-2xl p-4 text-xs text-left space-y-2.5 mb-6 border border-[var(--color-rule)]">
+                <div className="bg-[var(--color-paper)] rounded-2xl p-3.5 text-xs text-left space-y-2 mb-4 border border-[var(--color-rule)]">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--color-muted)] border-b border-[var(--color-rule)] pb-1.5 flex items-center justify-between">
                     <span>Biên nhận nộp bài</span>
                     <span className="text-emerald-700 dark:text-emerald-400 font-mono">Đã niêm phong</span>
@@ -1539,10 +1584,10 @@ export default function ExamResult() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => navigate('/')}
+                    onClick={() => navigate(isStudentRole ? '/student' : '/')}
                     className="w-full sm:flex-1 py-3 min-h-[40px] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink)] text-xs font-semibold rounded-xl transition cursor-pointer"
                   >
-                    Trở về Trang chủ
+                    {isStudentRole ? 'Về Cổng thí sinh' : 'Trở về Trang chủ'}
                   </button>
                 </div>
               </div>
@@ -1835,6 +1880,9 @@ export default function ExamResult() {
                       (maxScoreNum <= 0 || scoreNum < maxScoreNum);
 
                     const hasOptions = Array.isArray(q.options) && q.options.length > 0;
+                    const isCancelledQuestion =
+                      q.correctAnswer === 'ALL_CORRECT' ||
+                      (Array.isArray(q.correctAnswers) && (q.correctAnswers as any[]).includes('ALL_CORRECT'));
 
                     const correctOptionIndices: number[] = (() => {
                       if (Array.isArray(q.correctAnswers) && q.correctAnswers.length > 0) {
@@ -1921,7 +1969,9 @@ export default function ExamResult() {
                     }
 
                     let officialDisplay = 'Chấm thủ công';
-                    if (hasOptions && correctOptionIndices.length > 0) {
+                    if (isCancelledQuestion) {
+                      officialDisplay = 'Tất cả phương án đều được tính đúng (Câu hỏi đã hủy)';
+                    } else if (hasOptions && correctOptionIndices.length > 0) {
                       officialDisplay = correctOptionIndices.map((n) => String.fromCharCode(65 + n)).join(', ');
                     } else if (q.type === 'FILL_IN_BLANK' && Array.isArray(q.correctAnswer) && q.correctAnswer.length > 0) {
                       officialDisplay = q.correctAnswer.join(' | ');
@@ -2007,7 +2057,18 @@ export default function ExamResult() {
                                 </button>
                               </div>
                             )}
-                            <span className="text-[11px] text-[var(--color-muted)] uppercase tracking-wider">{q.type}</span>
+                            <span className="text-[11px] text-[var(--color-muted)] tracking-wider">
+                              {({
+                                MULTIPLE_CHOICE: 'Trắc nghiệm',
+                                ESSAY: 'Tự luận',
+                                CODING_PROBLEM: 'Lập trình',
+                                CODE_DEBUG: 'Sửa lỗi mã',
+                                FILL_IN_BLANK: 'Điền khuyết',
+                                GEOMETRY_CANVAS: 'Hình học',
+                                AUDIO_LISTENING: 'Nghe hiểu',
+                                TRUE_FALSE: 'Đúng / Sai',
+                              } as Record<string, string>)[String(q.type || '').toUpperCase()] || q.type}
+                            </span>
                           </div>
                         </div>
 
@@ -2023,7 +2084,11 @@ export default function ExamResult() {
                               const isActualCorrect = correctOptionIndices.includes(optIdx);
 
                               let badgeClass = 'bg-[var(--color-paper)] border-[var(--color-rule)] text-[var(--color-ink-2)]';
-                              if (isActualCorrect) {
+                              if (isCancelledQuestion) {
+                                badgeClass = isUserPicked
+                                  ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300 font-medium'
+                                  : 'bg-[var(--color-paper)] border-[var(--color-rule)] text-[var(--color-ink-2)]';
+                              } else if (isActualCorrect) {
                                 badgeClass = 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300 font-medium';
                               } else if (isUserPicked && !isActualCorrect) {
                                 badgeClass = 'bg-rose-500/10 border-rose-500/40 text-rose-800 dark:text-rose-300';
@@ -2034,13 +2099,13 @@ export default function ExamResult() {
                                   <span className="font-bold w-5 h-5 rounded flex items-center justify-center bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[11px] shrink-0">
                                     {optLetter}
                                   </span>
-                                  <span className="flex-1 truncate">{opt}</span>
+                                  <span className="flex-1 whitespace-pre-line break-words">{opt}</span>
                                   {isUserPicked && (
                                     <span className="text-[11px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 shrink-0">
                                       {(!isStudentRole || previewStudentInfo) ? 'Thí sinh chọn' : 'Lựa chọn của bạn'}
                                     </span>
                                   )}
-                                  {isActualCorrect && (
+                                  {((!isCancelledQuestion && isActualCorrect) || (isCancelledQuestion && isUserPicked)) && (
                                     <Check className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                                   )}
                                 </div>
@@ -2441,11 +2506,21 @@ export default function ExamResult() {
         {/* ── MODAL ĐIỀU CHỈNH ĐIỂM CHÍNH THỨC DÀNH CHO GIẢNG VIÊN ── */}
         <Modal
           isOpen={showOverrideModal}
-          onClose={() => setShowOverrideModal(false)}
+          onClose={() => {
+            setShowOverrideModal(false);
+            setOverrideScoreError(null);
+          }}
           title="Điều chỉnh điểm thí sinh"
           maxWidth="max-w-md"
         >
-          <div className="space-y-4">
+          <form
+            noValidate
+            onSubmit={e => {
+              e.preventDefault();
+              handleConfirmOverrideTotalScore();
+            }}
+            className="space-y-4"
+          >
             <div className="flex items-center space-x-2 text-xs text-[var(--color-ink-2)]">
               <div className="w-8 h-8 rounded-lg bg-[var(--color-electric)]/15 text-[var(--color-royal)] dark:text-[var(--color-azure)] flex items-center justify-center shrink-0">
                 <SlidersHorizontal className="w-4 h-4" />
@@ -2464,10 +2539,22 @@ export default function ExamResult() {
                 min="0"
                 max="10"
                 value={overrideScoreInput}
-                onChange={e => setOverrideScoreInput(e.target.value)}
+                onChange={e => {
+                  setOverrideScoreInput(e.target.value);
+                  if (overrideScoreError) setOverrideScoreError(null);
+                }}
                 placeholder="VD: 8.5"
-                className="w-full bg-[var(--color-paper)] border border-[var(--color-rule)] rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-[var(--color-royal)] dark:text-[var(--color-azure)] font-bold font-mono focus:outline-none focus:ring-2 focus:ring-[var(--color-azure)]/40"
+                className={`w-full bg-[var(--color-paper)] border rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-[var(--color-royal)] dark:text-[var(--color-azure)] font-bold font-mono focus:outline-none focus:ring-2 ${
+                  overrideScoreError
+                    ? 'border-rose-500 focus:ring-rose-500/40'
+                    : 'border-[var(--color-rule)] focus:ring-[var(--color-azure)]/40'
+                }`}
               />
+              {overrideScoreError && (
+                <p role="alert" className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
+                  {overrideScoreError}
+                </p>
+              )}
             </div>
 
             <div>
@@ -2487,22 +2574,24 @@ export default function ExamResult() {
             <div className="flex items-center space-x-3 pt-2">
               <button
                 type="button"
-                onClick={() => setShowOverrideModal(false)}
+                onClick={() => {
+                  setShowOverrideModal(false);
+                  setOverrideScoreError(null);
+                }}
                 disabled={isOverridingScore}
                 className="flex-1 py-2.5 min-h-[40px] bg-[var(--color-paper-3)] hover:bg-[var(--color-paper)] border border-[var(--color-rule)] text-[var(--color-ink)] text-xs font-medium rounded-xl transition disabled:opacity-50"
               >
                 Đóng
               </button>
               <button
-                type="button"
-                onClick={handleConfirmOverrideTotalScore}
+                type="submit"
                 disabled={isOverridingScore}
                 className="flex-1 py-2.5 min-h-[40px] bg-[var(--color-accent)] hover:opacity-90 text-white font-bold text-xs rounded-xl shadow-sm transition disabled:opacity-50 cursor-pointer"
               >
                 {isOverridingScore ? 'Đang lưu…' : 'Lưu Điểm Mới'}
               </button>
             </div>
-          </div>
+          </form>
         </Modal>
 
         {/* ── XÁC NHẬN CÔNG BỐ HOẶC NIÊM PHONG KẾT QUẢ CA THI ── */}

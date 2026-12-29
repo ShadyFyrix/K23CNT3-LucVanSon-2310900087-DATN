@@ -54,6 +54,9 @@ exports.resolveArenaByPin = async (req, res) => {
 exports.getArenaState = async (req, res) => {
   try {
     const { sessionId } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(sessionId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_SESSION_ID', message: 'Mã ca thi không hợp lệ!' });
+    }
     const isStaff = isStaffOrAdminUser(req.user);
     const session = await ExamSession.findById(sessionId)
       .populate('subject')

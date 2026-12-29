@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { apiClient } from '../../api/apiClient';
+import { useAuth } from '../../context/AuthContext';
 import { Modal } from '../Modal';
 
 interface ReportSignature {
@@ -71,6 +72,7 @@ export const ReportSigningModal: React.FC<Props> = ({
   sessionCode,
   onUpdated,
 }) => {
+  const { user, hasRole } = useAuth();
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [versions, setVersions] = useState<ReportVersion[]>([]);
@@ -82,6 +84,7 @@ export const ReportSigningModal: React.FC<Props> = ({
   const [showRevisionForm, setShowRevisionForm] = useState(false);
   const [amendmentNote, setAmendmentNote] = useState('');
   const [amendmentTargetId, setAmendmentTargetId] = useState<string | null>(null);
+  const busyActionRef = React.useRef(false);
 
   const loadVersions = useCallback(async () => {
     if (!sessionId) return;
@@ -136,6 +139,8 @@ export const ReportSigningModal: React.FC<Props> = ({
   };
 
   const handleSign = async (versionId: string) => {
+    if (busyActionRef.current) return;
+    busyActionRef.current = true;
     setBusyAction(`sign:${versionId}`);
     try {
       const res = await apiClient.post(`/reports/versions/${versionId}/sign`, {
@@ -149,6 +154,7 @@ export const ReportSigningModal: React.FC<Props> = ({
     } catch (err: any) {
       toast.error(err?.response?.data?.message || 'Ký số thất bại');
     } finally {
+      busyActionRef.current = false;
       setBusyAction(null);
     }
   };
@@ -330,6 +336,31 @@ export const ReportSigningModal: React.FC<Props> = ({
                     ? 'Ký cấp 2 (Giám thị 2)'
                     : 'Ký duyệt cấp 3 (Phòng khảo thí)';
 
+                const isExamOffice =
+                  hasRole('admin') || hasRole('superadmin') || hasRole('academic') || hasRole('giao_vu') || hasRole('academic_staff');
+                const myEmail = String(user?.email || '').trim().toLowerCase();
+                const myId = String(user?._id || '');
+                const matchesProctor = (p: any) => {
+                  if (!p) return false;
+                  const pId = String(p._id || p.id || p || '');
+                  const pEmail = String(p.email || '').trim().toLowerCase();
+                  return (myId && pId === myId) || (myEmail && pEmail && pEmail === myEmail);
+                };
+                const canCurrentUserSignNext =
+                  v.status === 'LOCKED_FOR_SIGNING'
+                    ? matchesProctor(sessionInfo?.proctor1)
+                    : v.status === 'SIGNED_P1'
+                    ? matchesProctor(sessionInfo?.proctor2)
+                    : v.status === 'SIGNED_P2'
+                    ? isExamOffice
+                    : false;
+                const nextSignerHint =
+                  v.status === 'LOCKED_FOR_SIGNING'
+                    ? `Đang chờ Giám thị 1 (${sessionInfo?.proctor1?.fullName || 'chưa phân công'}) ký cấp 1`
+                    : v.status === 'SIGNED_P1'
+                    ? `Đang chờ Giám thị 2 (${sessionInfo?.proctor2?.fullName || 'chưa phân công'}) ký cấp 2`
+                    : 'Đang chờ Phòng khảo thí / Admin ký duyệt cấp 3';
+
                 return (
                   <div
                     key={v._id}
@@ -352,12 +383,13 @@ export const ReportSigningModal: React.FC<Props> = ({
                       <div className="flex flex-wrap items-center gap-1.5">
                         {canSign && (
                           <button
-                            disabled={busyAction !== null}
+                            disabled={busyAction !== null || !canCurrentUserSignNext}
+                            title={!canCurrentUserSignNext ? nextSignerHint : nextLevelLabel}
                             onClick={() => handleSign(v._id)}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                            className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                           >
                             <PenTool className="w-3.5 h-3.5" />
-                            {nextLevelLabel}
+                            {canCurrentUserSignNext ? nextLevelLabel : `Chờ ${v.status === 'SIGNED_P1' ? 'Giám thị 2' : v.status === 'SIGNED_P2' ? 'Phòng khảo thí' : 'Giám thị 1'} ký`}
                           </button>
                         )}
                         <button

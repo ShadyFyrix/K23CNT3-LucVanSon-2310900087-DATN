@@ -1376,12 +1376,12 @@ export default function LiveProctor() {
                   <span className="w-2 h-2 rounded-full bg-[var(--color-azure)]"></span>
                   <span>Bục giảng & trạm điều khiển giám thị</span>
                 </div>
-                <div className="flex items-center space-x-2 text-[11px] font-mono">
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold">
+                <div className="flex items-center space-x-2 text-[11px] font-mono shrink-0">
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold whitespace-nowrap">
                     CCTV: {Array.isArray(room?.cameras) && room.cameras.length > 0 ? `${room.cameras.length} Cam` : (room?.rtspCameraUrl ? '1 Cam' : '0 Cam')}
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-[var(--color-electric)]/15 text-[var(--color-royal)] dark:text-[var(--color-azure)] font-bold">
-                    Anti-Overload: Active
+                  <span className="px-2 py-0.5 rounded bg-[var(--color-electric)]/15 text-[var(--color-royal)] dark:text-[var(--color-azure)] font-bold whitespace-nowrap">
+                    Chống quá tải: Bật
                   </span>
                 </div>
               </div>
@@ -1475,18 +1475,26 @@ export default function LiveProctor() {
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
-                        <span className="font-bold truncate">{customLabel}</span>
+                        <span title={customLabel} className="font-bold truncate">{customLabel}</span>
                         {st && (
                           <span className="font-bold shrink-0">{st.trustScore}đ</span>
                         )}
                       </div>
-                      <div className="text-[11px] font-semibold truncate mt-0.5">
+                      <div
+                        title={st ? (st.student?.fullName || st.student?.name || st.candidateCode) : undefined}
+                        className="text-[11px] font-semibold truncate mt-0.5"
+                      >
                         {isDisabled
                           ? 'Khóa / Hỏng'
                           : st
                           ? (st.student?.fullName || st.student?.name || st.candidateCode)
                           : 'Trống'}
                       </div>
+                      {st && Number(st.extraTimeMinutes) > 0 && (
+                        <div className="mt-0.5 inline-flex items-center px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 text-[10px] font-bold font-mono">
+                          +{st.extraTimeMinutes}p
+                        </div>
+                      )}
                     </button>
                   );
                 })}
@@ -1574,15 +1582,23 @@ export default function LiveProctor() {
 
                       {st ? (
                         <div className="pt-1.5 space-y-1 w-full">
-                          <p className="font-bold text-xs truncate text-slate-900 dark:text-white">{st.student?.fullName || st.student?.name || 'Thí sinh'}</p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{st.candidateCode}</p>
+                          <p title={st.student?.fullName || st.student?.name || 'Thí sinh'} className="font-bold text-xs truncate text-slate-900 dark:text-white">{st.student?.fullName || st.student?.name || 'Thí sinh'}</p>
+                          <p title={st.candidateCode} className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">{st.candidateCode}</p>
 
-                          <div className="flex items-center justify-between pt-1">
+                          <div className="flex items-center justify-between pt-1 gap-1 flex-wrap">
                             <span className={`text-[11px] font-bold tabular-nums ${
                               st.trustScore >= 80 ? 'text-emerald-700 dark:text-emerald-400' : st.trustScore >= 60 ? 'text-amber-700 dark:text-amber-400' : 'text-rose-700 dark:text-rose-400'
                             }`}>
                               {st.trustScore}đ
                             </span>
+                            {Number(st.extraTimeMinutes) > 0 && (
+                              <span
+                                data-testid="seat-extra-time-badge"
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 font-mono font-bold"
+                              >
+                                +{st.extraTimeMinutes}p
+                              </span>
+                            )}
 
                             {activePosture ? (
                               activePosture.event === 'POSTURE_ABSENT' ? (
@@ -1961,10 +1977,20 @@ export default function LiveProctor() {
                   )}
 
                   {/* Thanh trạng thái góc trên bên phải */}
-                  <div className="absolute top-2.5 right-2.5 z-20 bg-slate-950/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[11px] text-emerald-400 font-mono">
-                    {postureAlerts[selectedSeat._id]
-                      ? `AI: ${postureAlerts[selectedSeat._id].event}`
-                      : `Uy tín: ${liveSelectedSeat?.trustScore ?? selectedSeat.trustScore}đ`}
+                  <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
+                    {Number(liveSelectedSeat?.extraTimeMinutes ?? selectedSeat.extraTimeMinutes) > 0 && (
+                      <div
+                        data-testid="modal-extra-time-badge"
+                        className="bg-cyan-950/90 backdrop-blur-md px-2 py-1 rounded-lg border border-cyan-600/50 text-[11px] text-cyan-300 font-mono font-bold"
+                      >
+                        +{liveSelectedSeat?.extraTimeMinutes ?? selectedSeat.extraTimeMinutes}p bù giờ
+                      </div>
+                    )}
+                    <div className="bg-slate-950/90 backdrop-blur-md px-2.5 py-1 rounded-lg border border-slate-800 text-[11px] text-emerald-400 font-mono">
+                      {postureAlerts[selectedSeat._id]
+                        ? `AI: ${postureAlerts[selectedSeat._id].event}`
+                        : `Uy tín: ${liveSelectedSeat?.trustScore ?? selectedSeat.trustScore}đ`}
+                    </div>
                   </div>
 
                   {/* Nút Chụp Snapshot Nhanh lưu bằng chứng thật */}
@@ -2046,7 +2072,14 @@ export default function LiveProctor() {
                         ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30'
                         : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
                     }`}>
-                      {liveSelectedSeat?.isCheckInLocked ? 'Khóa Check-in' : (liveSelectedSeat?.biometricMonitorMode || 'KYC_1_TO_1')}
+                      {liveSelectedSeat?.isCheckInLocked
+                        ? 'Khóa Check-in'
+                        : ({
+                            KYC_1_TO_1: 'Đối chiếu KYC 1-1',
+                            SESSION_ANCHOR_1_TO_1: 'Neo ảnh phiên 1-1',
+                            POSE_AND_BROWSER_ONLY: 'Tư thế & Trình duyệt',
+                            MANUAL_PROCTOR_ONLY: 'Giám thị thủ công',
+                          }[liveSelectedSeat?.biometricMonitorMode || 'KYC_1_TO_1'] || 'Đối chiếu KYC 1-1')}
                     </span>
                   </div>
                   <div className="flex justify-between items-center">
@@ -2119,7 +2152,9 @@ export default function LiveProctor() {
                 {(() => {
                   const sStartTime = session?.startTime ? new Date(session.startTime).getTime() : 0;
                   const lateMins = sStartTime > 0 ? Math.floor((Date.now() - sStartTime) / 60000) : 0;
-                  const isLateLocked = (selectedSeat.status === 'ASSIGNED' || selectedSeat.status === 'ABSENT') && lateMins >= 15 && !selectedSeat.isLateUnlocked;
+                  const currentStatus = liveSelectedSeat?.status || selectedSeat.status;
+                  const alreadyEntered = ['CHECKED_IN', 'IN_EXAM', 'SUSPICIOUS', 'SUBMITTED', 'COMPLETED'].includes(currentStatus);
+                  const isLateLocked = !alreadyEntered && (currentStatus === 'ASSIGNED' || currentStatus === 'ABSENT') && lateMins >= 15 && !selectedSeat.isLateUnlocked;
 
                   return (
                     <div className="bg-[var(--color-paper)] p-3.5 rounded-2xl border border-[var(--color-rule)] space-y-2">
@@ -2128,14 +2163,27 @@ export default function LiveProctor() {
                           <Unlock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                           <span>4. Mở bàn thí sinh đi muộn (Đặc cách):</span>
                         </span>
-                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded ${
-                          isLateLocked ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30' : 'bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-ink-2)]'
+                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded whitespace-nowrap ${
+                          alreadyEntered
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                            : isLateLocked
+                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30'
+                            : 'bg-[var(--color-paper-3)] border border-[var(--color-rule)] text-[var(--color-ink-2)]'
                         }`}>
-                          {lateMins >= 15 ? `Muộn ${lateMins}p (Bàn bị khóa)` : `Muộn ${lateMins}p (<15p)`}
+                          {alreadyEntered
+                            ? (currentStatus === 'SUBMITTED' || currentStatus === 'COMPLETED' ? 'Đã nộp bài' : 'Đã vào thi')
+                            : lateMins >= 15
+                            ? `Muộn ${lateMins}p (Bàn bị khóa)`
+                            : `Muộn ${Math.max(0, lateMins)}p (<15p)`}
                         </span>
                       </div>
 
-                      {selectedSeat.isLateUnlocked ? (
+                      {alreadyEntered ? (
+                        <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/25 rounded-xl text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center space-x-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Thí sinh đã vào phòng thi ({currentStatus === 'SUBMITTED' || currentStatus === 'COMPLETED' ? 'đã nộp bài' : 'đang làm bài'}), không cần mở khóa đi muộn.</span>
+                        </div>
+                      ) : selectedSeat.isLateUnlocked ? (
                         <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/25 rounded-xl text-emerald-700 dark:text-emerald-300 text-[11px] flex items-center space-x-1.5">
                           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                           <span>Bàn thi này đã được mở đặc cách lúc {selectedSeat.lateUnlockedAt ? new Date(selectedSeat.lateUnlockedAt).toLocaleTimeString('vi-VN') : 'trước đó'}.</span>

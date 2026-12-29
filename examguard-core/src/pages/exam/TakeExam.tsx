@@ -1642,8 +1642,19 @@ export default function TakeExam() {
     });
 
     // Nhận thông báo Kết thúc ca thi & Đóng buồng thi từ Giám thị
-    socket.on('session:ended', (data: any) => {
+    socket.on('session:ended', async (data: any) => {
       playQuizSound('finish');
+      // Flush ngay nội dung đang gõ dở trong cửa sổ debounce 1.5s trước khi đóng buồng thi
+      try {
+        const snapshot = answersRef.current;
+        if (examStudentRecordId && snapshot && Object.keys(snapshot).length > 0) {
+          await apiClient.post('/api/exam/save-progress', {
+            sessionStudentId: examStudentRecordId,
+            answers: snapshot,
+            finalFlush: true,
+          });
+        }
+      } catch (_) {}
       toast.success(data.message || 'Giám thị đã kết thúc ca thi.', { duration: 10000 });
       setIsSessionEnded(true);
       fetchExam();
@@ -2417,9 +2428,11 @@ export default function TakeExam() {
     }
   };
 
+  const finalSubmitLockRef = useRef(false);
   // Nộp bài thi chính thức
   const handleFinalSubmit = async (isTimeout = false) => {
-    if (!examData || isSubmitting) return;
+    if (!examData || isSubmitting || finalSubmitLockRef.current) return;
+    finalSubmitLockRef.current = true;
     setIsSubmitting(true);
     setShowSubmitModal(false);
 
@@ -2439,9 +2452,13 @@ export default function TakeExam() {
         setTimeout(() => {
           navigate(`/exam-result/${examData.examStudent.id}`);
         }, 900);
+      } else {
+        finalSubmitLockRef.current = false;
+        setIsSubmitting(false);
       }
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Có lỗi khi nộp bài. Vui lòng thử lại!');
+      finalSubmitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -3918,13 +3935,18 @@ export default function TakeExam() {
                     {examData.examPaper?.title || examData.session.title}
                   </span>
                   {examData.examPaper?.fileName && (
-                    <span className="hidden sm:inline-flex px-2 py-0.5 rounded text-[11px] font-mono bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border border-cyan-500/25 truncate max-w-[140px]">
+                    <span
+                      title={examData.examPaper.fileName}
+                      className="hidden sm:inline-flex px-2 py-0.5 rounded text-[11px] font-mono bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border border-cyan-500/25 truncate max-w-[140px]"
+                    >
                       {examData.examPaper.fileName}
                     </span>
                   )}
                   {examData.examPaper?.fileSize ? (
                     <span className="hidden md:inline text-[11px] text-[var(--color-muted)] font-mono tabular-nums">
-                      ({(examData.examPaper.fileSize / 1024 / 1024).toFixed(1)} MB)
+                      ({examData.examPaper.fileSize < 1024 * 1024
+                        ? `${Math.max(1, Math.round(examData.examPaper.fileSize / 1024))} KB`
+                        : `${(examData.examPaper.fileSize / 1024 / 1024).toFixed(1)} MB`})
                     </span>
                   ) : null}
                 </div>
@@ -4156,7 +4178,7 @@ export default function TakeExam() {
               className="w-full lg:w-[var(--split-omr-w)] shrink-0 flex flex-col bg-[var(--color-paper-2)] lg:overflow-hidden border-t lg:border-t-0 border-[var(--color-rule)]"
             >
               {/* OMR Header & Segmented Filter */}
-              <div className="px-4 py-3 bg-[var(--color-paper-2)] border-b border-[var(--color-rule)] space-y-2.5 shrink-0">
+              <div className="px-4 pt-14 2xl:pt-3 pb-3 bg-[var(--color-paper-2)] border-b border-[var(--color-rule)] space-y-2.5 shrink-0">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center space-x-2 min-w-0">
                     <CheckSquare className="w-4 h-4 text-[var(--color-accent)] shrink-0" />
@@ -5618,9 +5640,9 @@ export default function TakeExam() {
                               {letter}
                             </span>
 
-                            {/* Option text (áp dụng cỡ chữ động + gạch loại trừ) */}
+                            {/* Option text (áp dụng cỡ chữ động + giữ xuống dòng + gạch loại trừ) */}
                             <span
-                              className={`flex-1 leading-relaxed font-normal ${
+                              className={`flex-1 leading-relaxed font-normal whitespace-pre-line ${
                                 examFontSize === 'sm'
                                   ? 'text-xs sm:text-sm'
                                   : examFontSize === 'lg'
@@ -5878,6 +5900,18 @@ export default function TakeExam() {
                             <span>Code Sandbox ({(currentQ.codeLanguage || 'python').toUpperCase()})</span>
                           </label>
                           <div className="flex items-center gap-2">
+                            <span className="hidden sm:inline text-[10px] text-slate-400 font-sans">
+                              Tab: thụt lề · Esc: thoát ô code
+                            </span>
+                            {initialStarter && codeVal !== initialStarter && (
+                              <button
+                                type="button"
+                                onClick={() => handleTextChange(qId, initialStarter)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-semibold cursor-pointer"
+                              >
+                                Khôi phục code mẫu
+                              </button>
+                            )}
                             {currentQ.testCases && currentQ.testCases.length > 0 && (
                               <button
                                 type="button"
@@ -5902,9 +5936,38 @@ export default function TakeExam() {
                         )}
                         <textarea
                           id={`code-sandbox-${qId}`}
-                          rows={9}
+                          rows={8}
                           value={codeVal}
                           onChange={e => handleTextChange(qId, e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Tab') {
+                              e.preventDefault();
+                              const target = e.currentTarget;
+                              const start = target.selectionStart;
+                              const end = target.selectionEnd;
+                              if (e.shiftKey) {
+                                const before = codeVal.slice(0, start);
+                                const lineStart = before.lastIndexOf('\n') + 1;
+                                const linePrefix = codeVal.slice(lineStart, start);
+                                const removeCount = linePrefix.startsWith('  ') ? 2 : linePrefix.startsWith('\t') ? 1 : 0;
+                                if (removeCount > 0) {
+                                  const next = codeVal.slice(0, lineStart) + codeVal.slice(lineStart + removeCount);
+                                  handleTextChange(qId, next);
+                                  requestAnimationFrame(() => {
+                                    target.selectionStart = target.selectionEnd = Math.max(lineStart, start - removeCount);
+                                  });
+                                }
+                              } else {
+                                const next = codeVal.slice(0, start) + '  ' + codeVal.slice(end);
+                                handleTextChange(qId, next);
+                                requestAnimationFrame(() => {
+                                  target.selectionStart = target.selectionEnd = start + 2;
+                                });
+                              }
+                            } else if (e.key === 'Escape') {
+                              e.currentTarget.blur();
+                            }
+                          }}
                           placeholder="// Viết mã nguồn giải thuật của bạn tại đây..."
                           className="w-full bg-transparent p-4 text-cyan-200 font-mono text-base sm:text-xs focus:outline-none resize-y leading-relaxed"
                         ></textarea>
@@ -5915,7 +5978,7 @@ export default function TakeExam() {
                           <span className="font-sans text-[11px] font-bold text-[var(--color-ink-2)] block">
                             Bộ kiểm thử mẫu công khai ({currentQ.testCases.length} testcase):
                           </span>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto custom-scrollbar pr-1">
                             {currentQ.testCases.map((tc, tIdx) => (
                               <div key={tIdx} className="p-2 rounded-lg bg-[var(--color-paper-2)] border border-[var(--color-rule)] text-[11px] flex justify-between gap-2">
                                 <span className="text-[var(--color-ink)] truncate">In: {tc.input}</span>
@@ -5927,7 +5990,7 @@ export default function TakeExam() {
                       )}
 
                       {testState && !testState.running && (
-                        <div className="space-y-1.5 font-mono text-xs">
+                        <div className="space-y-1.5 font-mono text-xs max-h-48 overflow-y-auto custom-scrollbar pr-1">
                           {testState.compilerUnavailable && (
                             <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-800 dark:text-amber-300 font-sans text-[11px]">
                               {testState.message}

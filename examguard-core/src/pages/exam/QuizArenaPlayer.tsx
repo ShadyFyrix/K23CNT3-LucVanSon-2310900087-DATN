@@ -51,7 +51,9 @@ export default function QuizArenaPlayer() {
   // Student Personal Gameplay Stats
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
+  const [maxStreak, setMaxStreak] = useState(0);
   const [hearts, setHearts] = useState(3);
+  const [maxHearts, setMaxHearts] = useState(3);
   const [rank, setRank] = useState(1);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [isAnswered, setIsAnswered] = useState(false);
@@ -121,10 +123,22 @@ export default function QuizArenaPlayer() {
       (u?.email
         ? String(u.email).split('@')[0].toUpperCase()
         : (u?._id || u?.id ? `SV-${String(u?._id || u?.id).slice(-6).toUpperCase()}` : 'GUEST'));
+    let persistentGuestId: string | undefined;
+    if (!u?._id && !u?.id && typeof window !== 'undefined') {
+      const storageKey = `eg_arena_guest_${sessionId}`;
+      try {
+        persistentGuestId = window.sessionStorage.getItem(storageKey) || undefined;
+        if (!persistentGuestId) {
+          persistentGuestId = `guest_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+          window.sessionStorage.setItem(storageKey, persistentGuestId);
+        }
+      } catch (_) {}
+    }
     socket.emit('arena:join', {
       sessionId,
       role: 'student',
       studentId: u?._id || u?.id || undefined,
+      guestId: persistentGuestId,
       studentName: u?.fullName || u?.name || urlGuestName.trim() || 'Khách Quiz',
       candidateCode: fallbackCandidateCode,
       pin: urlPin.trim() || undefined
@@ -139,12 +153,19 @@ export default function QuizArenaPlayer() {
       setCurrentIdx(data.currentQuestionIndex);
       setTotalQ(data.totalQuestions);
       setTimeRemaining(data.timeRemaining);
+      if (data.rules?.maxHearts) {
+        setMaxHearts(Math.max(1, Number(data.rules.maxHearts) || 3));
+      }
       if (data.currentQuestion) setCurrentQuestion(data.currentQuestion);
       if (data.myStats) {
         setScore(data.myStats.score || 0);
         setStreak(data.myStats.streak || 0);
-        setHearts(data.myStats.hearts !== undefined ? data.myStats.hearts : 3);
+        setMaxStreak((prev) => Math.max(prev, data.myStats.maxStreak || data.myStats.streak || 0));
+        setHearts(data.myStats.hearts !== undefined ? data.myStats.hearts : (data.rules?.maxHearts || 3));
         setRank(data.myStats.rank || 1);
+        if (typeof data.myStats.isKnockedOut === 'boolean') {
+          setIsKnockedOut(data.myStats.isKnockedOut);
+        }
       }
     });
 
@@ -170,10 +191,24 @@ export default function QuizArenaPlayer() {
       }
     });
 
+    socket.on('arena:time_added', (data) => {
+      if (typeof data?.timeRemaining === 'number') {
+        setTimeRemaining(data.timeRemaining);
+      }
+      if (data?.added) {
+        toast.success(`Giảng viên vừa cộng thêm +${data.added} giây!`);
+      }
+    });
+
+    socket.on('arena:pause_toggled', (data) => {
+      toast(data?.isPaused ? 'Giảng viên đã tạm dừng đồng hồ.' : 'Đồng hồ đã tiếp tục chạy.');
+    });
+
     socket.on('arena:answer_feedback', (fb) => {
       setAnswerFeedback(fb);
       setScore(fb.currentScore);
       setStreak(fb.currentStreak);
+      setMaxStreak((prev) => Math.max(prev, fb.currentStreak || 0));
       setHearts(fb.heartsRemaining);
       setRank(fb.rank);
       setIsKnockedOut(fb.isKnockedOut);
@@ -217,12 +252,13 @@ export default function QuizArenaPlayer() {
 
     socket.on('arena:warned', (data) => {
       if (typeof data.hearts === 'number') setHearts(data.hearts);
+      if (typeof data.isKnockedOut === 'boolean') setIsKnockedOut(data.isKnockedOut);
       toast.error(data.message || 'Bạn nhận cảnh báo từ Giảng viên');
     });
 
     socket.on('arena:kicked', (data) => {
       toast.error(`Bạn đã bị Giảng viên trục xuất khỏi trận đấu! Lý do: ${data.reason}`, { duration: 6000 });
-      navigate('/student-portal');
+      navigate(user ? '/student-portal' : '/quiz-arena/play');
     });
 
     return () => {
@@ -313,10 +349,10 @@ export default function QuizArenaPlayer() {
         <div className="flex items-center gap-4 flex-wrap">
           {/* Hearts remaining */}
           <div
-            aria-label={`Còn ${hearts} trên 3 tim`}
+            aria-label={`Còn ${hearts} trên ${maxHearts} tim`}
             className="flex items-center gap-1 bg-slate-800/80 px-3 py-1.5 rounded-full border border-slate-700"
           >
-            {[1, 2, 3].map(h => (
+            {Array.from({ length: maxHearts }, (_, idx) => idx + 1).map(h => (
               <Heart
                 key={h}
                 className={`w-4 h-4 ${h <= hearts ? 'text-rose-500 fill-rose-500' : 'text-slate-600'}`}
@@ -436,8 +472,18 @@ export default function QuizArenaPlayer() {
               </h2>
             </div>
 
-            {/* Power-up Button (only for multiple-choice questions) */}
-            {!used5050 && currentQuestion?.type !== 'FILL_IN_BLANK' && (
+            {/* Spectator Banner when knocked out */}
+            {isKnockedOut && (
+              <div
+                role="status"
+                className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs sm:text-sm font-bold text-center"
+              >
+                Bạn đã hết tim — Chế độ khán giả (chỉ theo dõi, không thể trả lời thêm)
+              </div>
+            )}
+
+            {/* Power-up Button (only for active non-knocked-out multiple-choice questions) */}
+            {!used5050 && !isKnockedOut && !isAnswered && currentQuestion?.type !== 'FILL_IN_BLANK' && (
               <div className="flex justify-end">
                 <button
                   type="button"
@@ -499,12 +545,14 @@ export default function QuizArenaPlayer() {
                       type="button"
                       disabled={isAnswered || isEliminated || isKnockedOut}
                       onClick={() => handleSelectOption(idx)}
-                      className={`p-6 rounded-2xl border-2 text-left font-bold text-lg md:text-xl transition-all transform active:scale-95 flex items-center gap-4 shadow-xl cursor-pointer ${
-                        isEliminated
+                      className={`p-6 rounded-2xl border-2 text-left font-bold text-lg md:text-xl transition-all transform active:scale-95 flex items-center gap-4 shadow-xl ${
+                        isKnockedOut
+                          ? 'opacity-40 cursor-not-allowed bg-slate-900 border-slate-800 text-slate-400'
+                          : isEliminated
                           ? 'opacity-20 pointer-events-none bg-slate-900 border-slate-800 text-slate-500'
                           : isSelected
-                          ? `${theme.activeBg} scale-[1.02] shadow-2xl`
-                          : `${theme.bg}`
+                          ? `${theme.activeBg} scale-[1.02] shadow-2xl cursor-pointer`
+                          : `${theme.bg} cursor-pointer`
                       }`}
                     >
                       <span className="w-10 h-10 rounded-xl bg-black/20 flex items-center justify-center font-black text-xl shrink-0">
@@ -602,7 +650,7 @@ export default function QuizArenaPlayer() {
               <div className="text-xs text-slate-400 font-bold uppercase mb-1">Tổng điểm</div>
               <div className="text-2xl font-mono tabular-nums font-black text-cyan-300 mb-4">{score.toLocaleString()} đ</div>
               <div className="text-xs text-slate-400 tabular-nums">
-                Chuỗi đúng dài nhất: <strong className="text-rose-400">{streak} câu</strong>
+                Chuỗi đúng dài nhất: <strong className="text-rose-400">{maxStreak} câu</strong>
               </div>
             </div>
 

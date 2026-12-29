@@ -707,22 +707,22 @@ export function RoomLayoutConfigModal({
           className="relative w-full max-w-6xl max-h-[92vh] bg-[var(--color-paper)] rounded-2xl shadow-2xl border border-[var(--color-rule)] flex flex-col overflow-hidden z-10"
         >
           {/* HEADER */}
-          <div className="px-6 py-4 border-b border-[var(--color-rule)] bg-[var(--color-paper-2)] flex items-center justify-between">
-            <div className="flex items-center space-x-3">
-              <div className="p-2.5 rounded-2xl bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border border-cyan-500/20">
+          <div className="px-3 py-2.5 sm:px-6 sm:py-4 border-b border-[var(--color-rule)] bg-[var(--color-paper-2)] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center space-x-2.5 sm:space-x-3 min-w-0 flex-1">
+              <div className="hidden sm:flex p-2.5 rounded-2xl bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border border-cyan-500/20 shrink-0">
                 <Settings2 className="w-6 h-6" aria-hidden="true" />
               </div>
-              <div>
-                <div className="flex items-center space-x-2">
-                  <h2 id="room-layout-config-title" className="text-lg font-black text-[var(--color-ink)]">
-                    Cấu Hình Sơ Đồ Phòng Thi & Chỗ Ngồi Trực Quan
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                  <h2 id="room-layout-config-title" className="text-sm sm:text-lg font-black text-[var(--color-ink)] leading-snug">
+                    Cấu Hình Sơ Đồ Phòng Thi
                   </h2>
-                  <span className="px-2 py-0.5 rounded-lg bg-cyan-100 dark:bg-cyan-950/80 text-cyan-800 dark:text-cyan-300 font-mono font-bold text-xs border border-cyan-300 dark:border-cyan-800">
+                  <span className="px-2 py-0.5 rounded-lg bg-cyan-100 dark:bg-cyan-950/80 text-cyan-800 dark:text-cyan-300 font-mono font-bold text-xs border border-cyan-300 dark:border-cyan-800 whitespace-nowrap">
                     {room.code}
                   </span>
-                  <span className="text-xs text-[var(--color-ink-2)]">({room.name})</span>
+                  <span className="hidden sm:inline text-xs text-[var(--color-ink-2)]">({room.name})</span>
                 </div>
-                <p className="text-xs text-[var(--color-ink-2)] mt-0.5">
+                <p className="hidden sm:block text-xs text-[var(--color-ink-2)] mt-0.5">
                   Tự động sinh sơ đồ, tải ảnh chụp phòng thực tế hoặc thêm/tắt chỗ ngồi thủ công.
                 </p>
               </div>
@@ -836,7 +836,7 @@ export function RoomLayoutConfigModal({
           </div>
 
           {/* MAIN CONTENT AREA */}
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <div className="flex-1 overflow-y-auto overflow-x-auto p-3 sm:p-6 space-y-5 sm:space-y-6">
             {/* TAB 1: TỰ ĐỘNG SINH SƠ ĐỒ (AUTO GENERATOR) */}
             {activeTab === 'AUTO' && (
               <div className="space-y-5">

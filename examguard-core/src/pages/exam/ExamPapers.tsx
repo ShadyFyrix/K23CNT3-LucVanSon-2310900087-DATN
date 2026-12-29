@@ -2170,7 +2170,10 @@ export default function ExamPapers() {
                               <div>
                                 <h4 className="font-bold text-[var(--color-ink)] text-base">{fileName}</h4>
                                 <p className="text-xs text-[var(--color-ink-2)] mt-1">
-                                  Tệp Word (.docx) hoặc tài liệu văn bản • Dung lượng: {(fileSize / 1024 / 1024).toFixed(2)} MB
+                                  Tệp Word (.docx) hoặc tài liệu văn bản • Dung lượng:{' '}
+                                  {fileSize < 1024 * 1024
+                                    ? `${Math.max(1, Math.round(fileSize / 1024))} KB`
+                                    : `${(fileSize / 1024 / 1024).toFixed(2)} MB`}
                                 </p>
                               </div>
                               <p className="text-xs text-[var(--color-ink-2)] bg-[var(--color-paper-2)] p-3 rounded-xl border border-[var(--color-rule)]">
@@ -2444,7 +2447,9 @@ export default function ExamPapers() {
                           <div className="min-w-0">
                             <p className="font-bold text-[var(--color-ink)] text-sm truncate">{fileName}</p>
                             <p className="text-[11px] text-[var(--color-ink-2)]">
-                              Dung lượng: {(fileSize / 1024 / 1024).toFixed(2)} MB
+                              Dung lượng: {fileSize < 1024 * 1024
+                                ? `${Math.max(1, Math.round(fileSize / 1024))} KB`
+                                : `${(fileSize / 1024 / 1024).toFixed(2)} MB`}
                             </p>
                           </div>
                         </div>
@@ -2784,7 +2789,7 @@ export default function ExamPapers() {
                 </div>
 
                 {/* Lưới câu hỏi chi tiết */}
-                <div className="max-h-64 overflow-y-auto custom-scrollbar grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1 pr-1">
+                <div className="max-h-64 overflow-y-auto custom-scrollbar grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 gap-2.5 pt-1 pr-1">
                   {filteredConfigQuestions.map((q) => {
                     const originalIdx = configuredQuestions.findIndex(item => item.stt === q.stt);
                     const isEssay = q.type === 'ESSAY';

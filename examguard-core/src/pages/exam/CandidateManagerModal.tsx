@@ -1203,7 +1203,7 @@ export function CandidateManagerModal({
                 <thead>
                   <tr className="bg-[var(--color-paper-2)] border-b border-[var(--color-rule)] text-[var(--color-ink-2)] uppercase font-semibold text-[11px] tracking-wider">
                     <th className="py-3 px-4 w-12 text-center">STT</th>
-                    <th className="py-3 px-4 w-36">Số Báo Danh (SBD)</th>
+                    <th className="py-3 px-4 w-36 whitespace-nowrap">Số Báo Danh (SBD)</th>
                     <th className="py-3 px-4">Thí Sinh</th>
                     <th className="py-3 px-4 w-28 text-center">Bàn Thi</th>
                     <th className="py-3 px-4 w-48 text-center">Xác thực khuôn mặt</th>
@@ -1224,7 +1224,7 @@ export function CandidateManagerModal({
                         <td className="py-3 px-4 text-center font-mono text-[var(--color-ink-2)]">{idx + 1}</td>
 
                         {/* SBD */}
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 whitespace-nowrap">
                           {isEditing ? (
                             <div className="flex items-center space-x-1">
                               <input

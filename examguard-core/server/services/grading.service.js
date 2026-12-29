@@ -802,6 +802,19 @@ class GradingService {
     examStudent.adjustedScore = newAdjustedScore;
     if (disciplinePenalty === 'SUSPENSION_0') {
       examStudent.status = 'SUSPENDED';
+    } else if (examStudent.status === 'SUSPENDED') {
+      if (examStudent.submittedAt) {
+        examStudent.status = 'SUBMITTED';
+      } else {
+        const hasSubmission = await ExamSubmission.exists({ examStudent: examStudent._id });
+        if (hasSubmission) {
+          examStudent.status = 'SUBMITTED';
+        } else if (examStudent.session?.status === 'IN_PROGRESS') {
+          examStudent.status = 'IN_EXAM';
+        } else {
+          examStudent.status = 'ABSENT';
+        }
+      }
     }
     await examStudent.save();
 
@@ -809,6 +822,7 @@ class GradingService {
       examStudentId: examStudent._id,
       blindCode: examStudent.blindCode,
       disciplinePenalty,
+      status: examStudent.status,
       baseScore,
       adjustedScore: newAdjustedScore,
       trustScore: examStudent.trustScore,

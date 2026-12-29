@@ -42,7 +42,10 @@ interface Participant {
 
 interface Question {
   stt: number;
+  type?: string;
   content: string;
+  blankTemplate?: string;
+  blankAnswers?: string[];
   options: string[];
   score: number;
   correctAnswer?: number;
@@ -208,6 +211,7 @@ export default function QuizArenaHost() {
           ? {
               ...prev,
               correctAnswer: data.correctAnswer,
+              blankAnswers: Array.isArray(data.blankAnswers) ? data.blankAnswers : prev.blankAnswers,
               explanation: data.explanation
             }
           : prev
@@ -248,7 +252,8 @@ export default function QuizArenaHost() {
     socketRef.current?.emit('arena:host_hotfix_answer', {
       sessionId,
       questionIndex: currentIdx,
-      validOptions: [currentQuestion?.correctAnswer, optionIdx].filter(v => v !== undefined)
+      extraOptionIndex: optionIdx,
+      validOptions: [currentQuestion?.correctAnswer, optionIdx].filter((v) => v !== undefined && v !== null)
     });
     toast.success(`Đã công nhận thêm phương án [${String.fromCharCode(65 + optionIdx)}] là đáp án hợp lệ!`);
     setSelectedHotfixOption(null);
@@ -429,11 +434,23 @@ export default function QuizArenaHost() {
                 </div>
 
                 {/* Question Text */}
-                <h2 className="text-xl md:text-2xl font-bold text-white leading-relaxed mb-6">
+                <h2 className="text-xl md:text-2xl font-bold text-white leading-relaxed mb-4">
                   {currentQuestion?.content || 'Đang tải câu hỏi...'}
                 </h2>
 
-                {/* 4 Interactive Answer Cards with Distribution */}
+                {currentQuestion?.type === 'FILL_IN_BLANK' ? (
+                  <div className="p-4 rounded-xl bg-slate-950/80 border border-cyan-500/30 space-y-2 mb-2">
+                    {currentQuestion.blankTemplate && (
+                      <p className="text-sm text-cyan-200 font-mono">{currentQuestion.blankTemplate}</p>
+                    )}
+                    {status === 'QUESTION_REVEALED' && Array.isArray(currentQuestion.blankAnswers) && currentQuestion.blankAnswers.length > 0 && (
+                      <div className="pt-2 border-t border-slate-800 text-sm text-emerald-300 font-bold">
+                        Đáp án chấp nhận: {currentQuestion.blankAnswers.join(' / ')}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                /* 4 Interactive Answer Cards with Distribution */
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {(currentQuestion?.options || ['Lựa chọn A', 'Lựa chọn B', 'Lựa chọn C', 'Lựa chọn D']).map((opt, idx) => {
                     const theme = OPTION_THEMES[idx % OPTION_THEMES.length];
@@ -480,6 +497,7 @@ export default function QuizArenaHost() {
                     );
                   })}
                 </div>
+                )}
 
                 {/* Explanation Box (when revealed) */}
                 {status === 'QUESTION_REVEALED' && currentQuestion?.explanation && (
@@ -514,39 +532,52 @@ export default function QuizArenaHost() {
                       <Clock className="w-4 h-4 text-cyan-400" /> +15s Bù giờ
                     </button>
 
-                    {/* Hotfix Option Dropdown */}
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        aria-label="Công nhận thêm đáp án hợp lệ"
-                        className="bg-slate-800 border border-slate-700 text-xs rounded-xl px-2.5 py-2 text-slate-200"
-                        onChange={(e) => setSelectedHotfixOption(e.target.value === '' ? null : Number(e.target.value))}
-                        value={selectedHotfixOption !== null ? selectedHotfixOption : ''}
-                      >
-                        <option value="">Công nhận thêm...</option>
-                        <option value="0">Công nhận Đáp án A</option>
-                        <option value="1">Công nhận Đáp án B</option>
-                        <option value="2">Công nhận Đáp án C</option>
-                        <option value="3">Công nhận Đáp án D</option>
-                      </select>
-                      {selectedHotfixOption !== null && (
-                        <button
-                          type="button"
-                          onClick={() => handleHotfixAnswer(selectedHotfixOption)}
-                          className="px-2.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition cursor-pointer"
+                    {/* Hotfix Option Dropdown (chỉ hiện với câu trắc nghiệm) */}
+                    {currentQuestion?.type !== 'FILL_IN_BLANK' && (
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          aria-label="Công nhận thêm đáp án hợp lệ"
+                          className="bg-slate-800 border border-slate-700 text-xs rounded-xl px-2.5 py-2 text-slate-200"
+                          onChange={(e) => setSelectedHotfixOption(e.target.value === '' ? null : Number(e.target.value))}
+                          value={selectedHotfixOption !== null ? selectedHotfixOption : ''}
                         >
-                          Lưu
-                        </button>
-                      )}
-                    </div>
+                          <option value="">Công nhận thêm...</option>
+                          <option value="0">Công nhận Đáp án A</option>
+                          <option value="1">Công nhận Đáp án B</option>
+                          <option value="2">Công nhận Đáp án C</option>
+                          <option value="3">Công nhận Đáp án D</option>
+                        </select>
+                        {selectedHotfixOption !== null && (
+                          <button
+                            type="button"
+                            onClick={() => handleHotfixAnswer(selectedHotfixOption)}
+                            className="px-2.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition cursor-pointer"
+                          >
+                            Lưu
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleNextQuestion}
-                    className="px-6 py-2.5 rounded-xl eg-btn-gradient text-white font-black text-sm flex items-center gap-2 shadow-lg shadow-[var(--accent-glow)] transition transform hover:-translate-y-0.5 cursor-pointer"
-                  >
-                    CÂU TIẾP THEO <FastForward className="w-4 h-4 fill-white" />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {status === 'QUESTION_ACTIVE' && (
+                      <button
+                        type="button"
+                        onClick={() => socketRef.current?.emit('arena:host_reveal', { sessionId })}
+                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                      >
+                        <Check className="w-4 h-4" /> MỞ ĐÁP ÁN
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleNextQuestion}
+                      className="px-6 py-2.5 rounded-xl eg-btn-gradient text-white font-black text-sm flex items-center gap-2 shadow-lg shadow-[var(--accent-glow)] transition transform hover:-translate-y-0.5 cursor-pointer"
+                    >
+                      CÂU TIẾP THEO <FastForward className="w-4 h-4 fill-white" />
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -661,7 +692,7 @@ export default function QuizArenaHost() {
                 <div className="w-16 h-16 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center font-black shadow-xl mb-2">
                   <Trophy className="w-8 h-8" />
                 </div>
-                <span className="font-black text-base text-amber-200 truncate max-w-[140px]">
+                <span title={podium?.top1?.name || 'Nhà Vô Địch'} className="font-black text-base text-amber-200 truncate max-w-[180px]">
                   {podium?.top1?.name || 'Nhà Vô Địch'}
                 </span>
                 <span className="text-xs text-amber-400 font-mono tabular-nums font-bold mb-3">
@@ -672,21 +703,23 @@ export default function QuizArenaHost() {
                 </div>
               </div>
 
-              {/* Bronze (Top 3) */}
-              <div className="flex-1 flex flex-col items-center">
-                <div className="w-14 h-14 rounded-2xl bg-amber-700 text-amber-100 flex items-center justify-center font-black shadow-lg mb-2">
-                  <Award className="w-6 h-6" />
+              {/* Bronze (Top 3 — chỉ hiển thị khi có từ 3 thí sinh trở lên) */}
+              {podium?.top3 && (
+                <div className="flex-1 flex flex-col items-center">
+                  <div className="w-14 h-14 rounded-2xl bg-amber-700 text-amber-100 flex items-center justify-center font-black shadow-lg mb-2">
+                    <Award className="w-6 h-6" />
+                  </div>
+                  <span title={podium.top3.name} className="font-bold text-sm text-slate-200 truncate max-w-[160px]">
+                    {podium.top3.name}
+                  </span>
+                  <span className="text-xs text-cyan-400 font-mono tabular-nums font-bold mb-3">
+                    {(podium.top3.score ?? 0).toLocaleString()} đ
+                  </span>
+                  <div className="w-full h-24 bg-gradient-to-t from-amber-950 to-amber-900/60 rounded-t-2xl border-t border-amber-700 flex items-center justify-center font-black text-2xl text-amber-400">
+                    #3
+                  </div>
                 </div>
-                <span className="font-bold text-sm text-slate-200 truncate max-w-[120px]">
-                  {podium?.top3?.name || 'Top 3'}
-                </span>
-                <span className="text-xs text-cyan-400 font-mono tabular-nums font-bold mb-3">
-                  {(podium?.top3?.score ?? 0).toLocaleString()} đ
-                </span>
-                <div className="w-full h-24 bg-gradient-to-t from-amber-950 to-amber-900/60 rounded-t-2xl border-t border-amber-700 flex items-center justify-center font-black text-2xl text-amber-400">
-                  #3
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Sync Official Grades Buttons */}

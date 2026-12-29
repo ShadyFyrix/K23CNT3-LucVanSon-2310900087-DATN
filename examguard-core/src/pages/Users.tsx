@@ -92,6 +92,24 @@ const getRoleStyle = (roleName: string) => {
   return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
 };
 
+const getRoleViLabel = (roleName: string) => {
+  const key = String(roleName || '').trim().toLowerCase();
+  const map: Record<string, string> = {
+    superadmin: 'Quản trị hệ thống',
+    admin: 'Quản trị viên',
+    academic: 'Giáo vụ',
+    giao_vu: 'Giáo vụ',
+    academic_staff: 'Giáo vụ',
+    inspector: 'Thanh tra khảo thí',
+    thanh_tra: 'Thanh tra khảo thí',
+    teacher: 'Giảng viên',
+    lecturer: 'Giảng viên',
+    proctor: 'Giám thị',
+    student: 'Sinh viên',
+  };
+  return map[key] || roleName;
+};
+
 const DEPT_MAP: Record<string, string> = {
   khao_thi: 'Phòng Khảo thí & ĐBCL',
   dao_tao: 'Phòng Quản lý Đào tạo',
@@ -364,9 +382,9 @@ export default function Users() {
         <h2 className="text-sm font-bold text-slate-800 dark:text-slate-100">
           Danh sách tài khoản người dùng
         </h2>
-        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {/* Ô tìm kiếm */}
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-[240px]">
             <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
             <input
               type="text"
@@ -626,9 +644,10 @@ export default function Users() {
                           {userRolesList.map((rName: string, i: number) => (
                             <span
                               key={i}
-                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-black uppercase tracking-wider shadow-2xs ${getRoleStyle(rName)}`}
+                              title={getRoleViLabel(rName)}
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-black tracking-wider shadow-2xs ${getRoleStyle(rName)}`}
                             >
-                              {rName}
+                              {getRoleViLabel(rName)}
                             </span>
                           ))}
                         </div>
@@ -640,7 +659,10 @@ export default function Users() {
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-0.5 flex items-center gap-1">
                             <Briefcase className="w-3 h-3 text-slate-500 dark:text-slate-400" /> Bộ phận
                           </p>
-                          <p className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                          <p
+                            title={DEPT_MAP[user.department] || user.department || 'Chưa chọn'}
+                            className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate"
+                          >
                             {DEPT_MAP[user.department] || user.department || 'Chưa chọn'}
                           </p>
                         </div>
@@ -649,7 +671,7 @@ export default function Users() {
                             Trạng thái
                           </p>
                           <span className={`inline-flex items-center gap-1 text-[11px] font-black ${
-                            user.status === 'active' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'
+                            user.status === 'active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
                           }`}>
                             <span className={`w-1.5 h-1.5 rounded-full ${user.status === 'active' ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                             {user.status === 'active' ? 'HOẠT ĐỘNG' : 'ĐÃ KHÓA'}
@@ -671,13 +693,16 @@ export default function Users() {
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mb-0.5 leading-none">
                               Khuôn mặt
                             </p>
-                            <p className="text-xs font-black truncate">
+                            <p
+                              title={user.isFaceRegistered || user.facePhoto ? 'Đã đăng ký' : 'Chưa đăng ký'}
+                              className="text-xs font-black truncate"
+                            >
                               {user.isFaceRegistered || user.facePhoto ? (
                                 <span className="text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
-                                  <CheckCircle className="w-3 h-3 text-emerald-600 dark:text-emerald-400 inline" /> Đã đăng ký
+                                  <CheckCircle className="w-3 h-3 text-emerald-700 dark:text-emerald-400 inline" /> Đã đăng ký
                                 </span>
                               ) : (
-                                <span className="text-slate-500 dark:text-slate-400 font-semibold">Chưa đăng ký</span>
+                                <span className="text-slate-600 dark:text-slate-400 font-semibold">Chưa đăng ký</span>
                               )}
                             </p>
                           </div>
